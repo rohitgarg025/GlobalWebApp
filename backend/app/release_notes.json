@@ -1,6 +1,20 @@
 [
   {
     "date": null,
+    "title": "BBS: AutoCAD drawings now convert reliably",
+    "area": "Bar Bending Schedule",
+    "summary": "Uploaded DWG files failed with \"The DXF couldn't be opened\". The DWG converter on the server was missing system libraries, so a weaker fallback converter was used and its output couldn't be read. The converter now has everything it needs, and the server build checks a real conversion before it goes live.",
+    "sections": [
+      {
+        "heading": "What to do",
+        "points": [
+          "Press Retry on drawings that failed, or upload them again."
+        ]
+      }
+    ]
+  },
+  {
+    "date": null,
     "title": "New Bar Bending Schedule module, per project",
     "area": "Bar Bending Schedule",
     "summary": "The BBS module has been rebuilt around projects. Drawings and members belong to a project, every number comes from a fixed calculation engine that follows Indian standards, and an engineer approves each schedule before it can be exported. The old single-drawing BBS screen has been replaced.",
