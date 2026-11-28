@@ -21,7 +21,7 @@ from fastapi import HTTPException, UploadFile
 from sqlalchemy.orm import Session
 
 from app.db.models import AuthUser, BbsDrawing, BbsMember, BbsMemberFact, BbsSheet, BbsTask
-from app.services.bbs import convert, reader, service, tasks
+from app.services.bbs import ai_reader, convert, llm, reader, service, tasks
 
 log = logging.getLogger(__name__)
 
@@ -54,6 +54,7 @@ def drawing_dict(db: Session, d: BbsDrawing) -> dict:
             "converter_version": d.converter_version, "status": d.status, "error": d.error,
             "warnings": d.warnings_json or [], "sheets": sheets, "members_found": members,
             "drawing_revision_id": d.drawing_revision_id,
+            "claude": llm.usage_summary(db, drawing_id=d.id),
             "uploaded_by": service._user_names(db, [d.uploaded_by_id]).get(d.uploaded_by_id),
             "created_at": d.created_at.isoformat() if d.created_at else None,
             "task": tasks.task_dict(task) if task else None}
@@ -319,11 +320,33 @@ def _pipeline(db: Session, d: BbsDrawing, task_id: int) -> None:
         sheets[lay.name] = s
     db.flush()
 
-    _set(db, d, task_id, "linking", 75)
-    scale = units_to_m(doc) * 1000
-    model_sheet = sheets.get("Model")
-    link_beams(db, d, strips, scale, floor, model_sheet.id if model_sheet else None)
-    if not strips:
+    _set(db, d, task_id, "reading with Claude", 60)
+    read_by_claude = False
+    try:
+        result = ai_reader.read_drawing(db, d, doc, sheets, floor)
+        read_by_claude = True
+        if result["members"] == 0:
+            warnings.append({"code": "nothing_read", "message": "Claude found no reinforced members on this drawing."})
+        for w in result["warnings"][:30]:
+            warnings.append({"code": "claude", "message": w})
+        current = service.get_settings(db, d.project_id)
+        suggested = ai_reader.suggested_settings(result["notes"], current)
+        if suggested:
+            warnings.append({"code": "notes", "message": "The general notes differ from the project's BBS settings: "
+                             + ", ".join(sorted(suggested)) + ". An admin can apply them.",
+                             "suggested_settings": suggested})
+        d.warnings_json = warnings
+    except llm.LlmError as e:
+        warnings.append({"code": "claude_off", "message": f"Not read by Claude ({e}). Beam elevations were read by "
+                                                          "rules; add other members by hand."})
+        d.warnings_json = warnings
+
+    _set(db, d, task_id, "linking", 85)
+    if not read_by_claude:
+        scale = units_to_m(doc) * 1000
+        model_sheet = sheets.get("Model")
+        link_beams(db, d, strips, scale, floor, model_sheet.id if model_sheet else None)
+    if not read_by_claude and not strips:
         d.warnings_json = warnings + [{"code": "nothing_read", "message":
                                        "No beam elevations were recognised. Members can still be added "
                                        "by hand; schedules, columns, footings and slabs come next."}]
@@ -396,3 +419,21 @@ def link_beams(db: Session, d: BbsDrawing, strips, scale: float, floor: str, she
     db.flush()
     for m in touched.values():
         service.refresh_status(db, m)
+
+
+def apply_notes(db: Session, drawing_id: int, user: AuthUser) -> dict:
+    """Admin applies the settings the drawing's general notes call for."""
+    d = db.get(BbsDrawing, drawing_id)
+    if not d:
+        raise HTTPException(404, "Drawing not found")
+    note = next((w for w in d.warnings_json or [] if w.get("code") == "notes"), None)
+    if not note:
+        raise HTTPException(409, "This drawing has no settings to apply.")
+    current = service.get_settings(db, d.project_id).model_dump()
+    row = service.settings_dict(db, d.project_id)
+    consultant = (row.get("consultant") or {}).get("id")
+    out = service.save_settings(db, d.project_id, {**current, **note["suggested_settings"]}, consultant, user)
+    d.warnings_json = [w for w in d.warnings_json if w.get("code") != "notes"] + [
+        {"code": "notes_applied", "message": "General notes applied to the project's BBS settings."}]
+    db.commit()
+    return out

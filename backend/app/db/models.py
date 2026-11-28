@@ -458,3 +458,23 @@ class BbsCorrection(Base):
     drawing_id = Column(Integer, ForeignKey("bbs_drawings.id"))
     user_id = Column(Integer, ForeignKey("auth_users.id"), nullable=False)
     created_at = Column(DateTime, default=datetime.utcnow)
+
+
+class BbsLlmCall(Base):
+    """Every Claude call made for the BBS module: cached by content hash, with tokens and cost."""
+    __tablename__ = "bbs_llm_calls"
+    id = Column(Integer, primary_key=True)
+    cache_key = Column(String(64), nullable=False, index=True)
+    project_id = Column(Integer, ForeignKey("projects.id"), index=True)
+    drawing_id = Column(Integer, ForeignKey("bbs_drawings.id"))
+    purpose = Column(String, nullable=False)        # e.g. read_sheet
+    model = Column(String, nullable=False)
+    prompt_version = Column(String, nullable=False)
+    status = Column(String, nullable=False, default="ok")  # ok | error | refused | skipped
+    input_tokens = Column(Integer, nullable=False, default=0)
+    output_tokens = Column(Integer, nullable=False, default=0)
+    cache_read_tokens = Column(Integer, nullable=False, default=0)
+    cost_usd = Column(Float, nullable=False, default=0)
+    response_json = Column(Json)
+    error = Column(Text)
+    created_at = Column(DateTime, default=datetime.utcnow)

@@ -55,7 +55,8 @@ class _Base(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.tmp = tempfile.mkdtemp()
-        cls._env = {k: os.environ.get(k) for k in ("BBS_DIR", "DRAWINGS_DIR")}
+        cls._env = {k: os.environ.get(k) for k in ("BBS_DIR", "DRAWINGS_DIR", "BBS_LLM_MONTHLY_BUDGET_USD")}
+        os.environ["BBS_LLM_MONTHLY_BUDGET_USD"] = "0"   # rule-based reading unless a test turns Claude on
         os.environ["BBS_DIR"] = str(Path(cls.tmp) / "files")
         os.environ["DRAWINGS_DIR"] = str(Path(cls.tmp) / "register")
         engine = create_engine(f"sqlite:///{cls.tmp}/test.db", connect_args={"check_same_thread": False})

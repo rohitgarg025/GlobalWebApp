@@ -134,6 +134,20 @@ def retry_drawing(drawing_id: int, db: Session = Depends(get_db)):
     return drawings.retry(db, drawing_id)
 
 
+@router.post("/drawings/{drawing_id}/apply-notes")
+def apply_notes(drawing_id: int, db: Session = Depends(get_db), user: AuthUser = Depends(require_admin)):
+    """Apply the covers / grades / lap table the drawing's general notes give to the project settings."""
+    return drawings.apply_notes(db, drawing_id, user)
+
+
+@router.get("/projects/{project_id}/claude-usage")
+def claude_usage(project_id: int, db: Session = Depends(get_db), _: AuthUser = Depends(require_admin)):
+    from app.services.bbs import llm
+    svc.project(db, project_id)
+    return {**llm.usage_summary(db, project_id=project_id), "model": llm.model(),
+            "month_spent_usd": round(llm.spent_this_month(db), 2), "monthly_budget_usd": llm.monthly_budget()}
+
+
 @router.get("/jobs/{job_id}")
 def get_job(job_id: int, db: Session = Depends(get_db)):
     return drawings.get_task(db, job_id)

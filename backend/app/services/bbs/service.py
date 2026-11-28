@@ -55,6 +55,8 @@ ROLE_FACT = {
     ("slab", "top_x"): "mesh_top", ("slab", "top_y"): "mesh_top",
 }
 MANUAL_FACT_TYPES = {"geometry", "custom_bars", *ROLE_FACT.values()}
+# facts that aren't bar groups: what a drawing says is missing, links to other drawings
+NON_GROUP_FACTS = {"footing_link", "missing_info"}
 
 
 def fact_type_for(member_type: str, role: str) -> str:
@@ -239,7 +241,7 @@ def member_spec(m: BbsMember, facts: list[BbsMemberFact]) -> MemberSpec:
             continue
         if f.fact_type == "geometry":
             geometry.update(f.value_json or {})
-        elif f.fact_type != "footing_link":
+        elif f.fact_type not in NON_GROUP_FACTS:
             groups.append(RebarGroup(**{**f.value_json, "confidence": f.confidence, "source_fact_id": f.id}))
     return MemberSpec(member_type=m.member_type, member_code=m.member_code, floor_level=m.floor_level,
                       count=m.count, geometry=geometry, groups=groups)
@@ -256,7 +258,8 @@ def refresh_status(db: Session, m: BbsMember) -> None:
     facts = _active_facts(db, m.id)
     by_key: dict[tuple, list[BbsMemberFact]] = defaultdict(list)
     for f in facts:
-        by_key[_fact_key(f)].append(f)
+        if f.fact_type != "missing_info":
+            by_key[_fact_key(f)].append(f)
     conflicts = []
     for key, fs in by_key.items():
         values = {json.dumps(f.value_json, sort_keys=True) for f in fs}
@@ -271,6 +274,15 @@ def refresh_status(db: Session, m: BbsMember) -> None:
     missing = [{"fact_type": r.fact_type, "needs": r.description,
                 "typical_sheet_types": r.typical_sheet_types_json}
                for r in reqs if r.fact_type not in present]
+    # what a drawing said is missing stays open until a later drawing tells more about the member
+    for f in facts:
+        if f.fact_type != "missing_info":
+            continue
+        later = any(x.id > f.id and x.fact_type != "missing_info" and x.source_drawing_id != f.source_drawing_id
+                    for x in facts)
+        if not later:
+            missing.append({"fact_type": "missing_info", "needs": f.value_json.get("needs"),
+                            "typical_sheet_types": f.value_json.get("typical_sheet_types") or []})
     m.missing_json = missing
     if conflicts:
         m.status = "conflict"
