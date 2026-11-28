@@ -57,14 +57,17 @@ def answer(h: dict, cite: bool = True) -> dict:
             "geometry": [{"key": "size_x", "value_mm": 4000}, {"key": "size_y", "value_mm": 4000},
                          {"key": "raft_depth", "value_mm": 400}, {"key": "drop", "value_mm": 500}],
             "groups": [
-                {**{k: None for k in ai_reader._GROUP["required"]}, "role": "bottom_x", "dia": 16, "spacing_mm": 200,
-                 "params": [], "alternate_cranked": False, "description": "Bottom X",
+                {"role": "bottom_x", "dia": 16, "values": [{"field": "spacing_mm", "value": 200}], "shape": "none",
+                 "end_left": "none", "end_right": "none", "params": [], "alternate_cranked": False,
+                 "description": "Bottom X",
                  "source_handles": hs("bars"), "confidence": 0.95},
-                {**{k: None for k in ai_reader._GROUP["required"]}, "role": "bottom_y", "dia": 16, "spacing_mm": 200,
-                 "params": [], "alternate_cranked": False, "description": "Bottom Y",
+                {"role": "bottom_y", "dia": 16, "values": [{"field": "spacing_mm", "value": 200}], "shape": "none",
+                 "end_left": "none", "end_right": "none", "params": [], "alternate_cranked": False,
+                 "description": "Bottom Y",
                  "source_handles": hs("bars"), "confidence": 0.95},
-                {**{k: None for k in ai_reader._GROUP["required"]}, "role": "stirrup", "dia": 8, "spacing_mm": 200,
-                 "params": [], "alternate_cranked": False, "description": "wrong role",
+                {"role": "stirrup", "dia": 8, "values": [{"field": "spacing_mm", "value": 200}], "shape": "none",
+                 "end_left": "none", "end_right": "none", "params": [], "alternate_cranked": False,
+                 "description": "wrong role",
                  "source_handles": hs("bars"), "confidence": 0.9},
             ],
             "missing": [{"needs": "top pedestal height", "typical_sheet_types": ["section"]}],
@@ -158,6 +161,7 @@ class ReaderTests(unittest.TestCase):
         full = self.client.get(f"/api/bbs/members/{m['id']}").json()
         roles = [g["role"] for g in full["spec"]["groups"]]
         self.assertEqual(roles, ["bottom_x", "bottom_y"])
+        self.assertEqual(full["spec"]["groups"][0]["spacing_mm"], 200)
         fact = next(f for f in full["facts"] if f["fact_type"] != "geometry" and f["fact_type"] != "missing_info")
         self.assertEqual((fact["extractor"], fact["source_handles"]), ("llm", [h["bars"]]))
         warns = " ".join(w["message"] for w in d["warnings"])
@@ -226,8 +230,10 @@ class ReaderTests(unittest.TestCase):
                     walk(v)
         walk(ai_reader.OUTPUT_SCHEMA)
         text = json.dumps(ai_reader.OUTPUT_SCHEMA)
-        self.assertNotIn('"type": [', text)          # no type arrays: anyOf [value, null] instead
-        self.assertNotIn("null]", text.replace('{"type": "null"}]', ""))  # no null inside an enum
+        # the API allows at most 16 union / nullable parameters; this schema uses none
+        self.assertNotIn("anyOf", text)
+        self.assertNotIn('"null"', text)
+        self.assertNotIn('"type": [', text)
         self.assertIn("pedestal", ai_reader.SYSTEM)
         self.assertIn("ring", ai_reader.ALL_ROLES)
 
