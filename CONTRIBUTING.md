@@ -32,7 +32,7 @@ Run it on http://127.0.0.1:8765. With no settings it uses a local SQLite file, `
 .venv/bin/python3 -m uvicorn app.main_api:app --port 8765 --reload
 ```
 
-Converting DWG drawings (Quantity Takeoff, BBS, Drawing Register previews) needs LibreDWG's `dwg2dxf` on your PATH. Everything else works without it.
+Converting DWG drawings (Quantity Takeoff, BBS, Drawing Register previews) needs LibreDWG's `dwg2dxf` on your PATH. The BBS module prefers [ODA File Converter](https://www.opendesign.com/guestfiles/oda_file_converter) (free, with `xvfb` for running it headless) and falls back to LibreDWG; the Docker image installs both. Everything else works without them, and `.dxf` files can always be uploaded. Settings are listed in `backend/.env.example`.
 
 **Web app** (Flutter 3.x)
 
@@ -53,7 +53,7 @@ On the sign-in page, **Skip — Enter as Dev / Admin** logs you in locally.
 ## Before you open a pull request
 
 1. **Backend tests:** run `.venv/bin/python3 -m unittest discover -s tests` from `backend/`.
-2. **Web app:** `flutter analyze` from `flutter_app/` shows no new warnings. The app is web-only, so check it in the browser, at desktop width and at phone width (375 px).
+2. **Web app:** `flutter analyze` from `flutter_app/` shows no new warnings, and `flutter test --platform chrome` passes (the app is web-only, so tests run in Chrome). The app is web-only, so check it in the browser, at desktop width and at phone width (375 px).
 3. **Database changes:** if you changed a model in `backend/app/db/models.py`, add a migration:
    ```bash
    .venv/bin/python3 -m alembic revision --autogenerate -m "what changed"

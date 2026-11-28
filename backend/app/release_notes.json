@@ -1,5 +1,47 @@
 [
   {
+    "date": null,
+    "title": "New Bar Bending Schedule module, per project",
+    "area": "Bar Bending Schedule",
+    "summary": "The BBS module has been rebuilt around projects. Drawings and members belong to a project, every number comes from a fixed calculation engine that follows Indian standards, and an engineer approves each schedule before it can be exported. The old single-drawing BBS screen has been replaced.",
+    "sections": [
+      {
+        "heading": "What you can do",
+        "points": [
+          "Add a project's structural DWG files by uploading several at once, dropping them on the page, or picking them from the Drawing Register. You can keep adding drawings while others are being read. Claude reads every sheet — rafts, pedestals, lift pits, sumps, basement walls, footings, columns, beams, slabs — and lists the members it found; the rule engine then works out every bar. Values Claude can't trace to the drawing are not used.",
+          "The engine details pedestals (interior, edge, corner and top-only), walls with lap lifts, lift pits and sumps with rings and closing laps, and chairs under raft top mats, using the company BBS shape codes (S, L, U, PD, RG, CH).",
+          "Add any beam, column, footing or slab by hand, with its size and bars.",
+          "See which members are Ready, Partial (and which drawing is missing), Not detectable, or in Conflict when two drawings disagree.",
+          "Generate a BBS for the members you pick: bar mark, shape with sketch, diameter, numbers, cut length, total length and weight, with totals per member and per diameter.",
+          "Open any row to see exactly which rule and values produced each number."
+        ]
+      },
+      {
+        "heading": "Review and approval",
+        "points": [
+          "Doubtful values and disagreements are highlighted and must be resolved before approval.",
+          "Every edit asks for a reason and is saved, so the reader can learn each consultant's drafting style.",
+          "Only roles with the new 'BBS — approve schedules' permission (and admins) can approve. Set this in User Management.",
+          "Approved schedules are locked. Changes create revision 2, 3 and so on. The Excel export follows the company BBS layout (Summary, BBS, Inputs, Notes & Checks, Shape Codes) and shows the approver, date, engine version and revision on every sheet."
+        ]
+      },
+      {
+        "heading": "Settings",
+        "points": [
+          "Admins set the project's rules on the Settings tab. Defaults follow IS 456, IS 13920:2016, IS 2502 and SP 34 (moderate exposure covers, M25, Fe500D, laps by IS 456). Enter the drawing's own covers, lap table (e.g. 49d for M25) and grades per member type — the drawing governs.",
+          "When a drawing's general notes give different covers, grades or lap lengths, the drawing shows them and an admin can apply them to the project settings with one click.",
+          "Schedules made with the old BBS screen are no longer shown. Their data is kept in the database."
+        ]
+      },
+      {
+        "heading": "Coming next",
+        "points": [
+          "Reading beam and column schedules, footings and slabs from drawings, drawing previews with highlighted sources, and PDF export."
+        ]
+      }
+    ]
+  },
+  {
     "date": "2026-11-17",
     "title": "Database moved to Amazon RDS PostgreSQL",
     "area": "Platform",

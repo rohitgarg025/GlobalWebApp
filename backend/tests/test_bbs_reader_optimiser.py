@@ -1,57 +1,11 @@
-"""BBS arithmetic and cutting optimisation. Run: python -m unittest discover -s tests"""
+"""Beam reader parsing (drawing → beam callouts) and the cutting-stock optimiser.
+
+Run: python -m unittest discover -s tests
+"""
 import unittest
 
-from app.services.bbs.engine import (
-    Bar, bar_weight_kg, split_at_laps, stirrup_count, stirrups, unit_weight,
-)
 from app.services.bbs.optimiser import Piece, optimise
-
-
-class EngineTests(unittest.TestCase):
-    def test_unit_weight(self):
-        self.assertAlmostEqual(unit_weight(12), 0.889, places=3)
-        self.assertAlmostEqual(unit_weight(16), 1.580, places=3)
-
-    def test_bent_bar_cut_length(self):
-        # 2 × 90° bends: 300 + 5000 + 300 − 2 × 2 × 16
-        b = Bar(mark="T1", member="B1", member_type="beam", location="", description="Top",
-                dia=16, legs=[300, 5000, 300], bends=[90, 90])
-        self.assertEqual(b.cut_length, 5536)
-        self.assertEqual(b.shape[0], "21")
-
-    def test_two_legged_stirrup(self):
-        # 230×450 beam, 25 cover, 8 dia: a=180, b=400
-        # 2(180+400) + 2×max(80,75) − 3×16 − 2×24 = 1160 + 160 − 48 − 48
-        s = stirrups(mark="S1", member="B1", member_type="beam", location="", dia=8,
-                     breadth=230, depth=450, cover=25, count=10)
-        self.assertEqual(len(s), 1)
-        self.assertEqual(s[0].cut_length, 1224)
-        self.assertEqual(s[0].shape[0], "51")
-
-    def test_four_legged_adds_inner_ring_and_missing_cover_is_flagged(self):
-        s = stirrups(mark="S1", member="B1", member_type="beam", location="", dia=8,
-                     breadth=450, depth=600, cover=None, count=10, legs=4)
-        self.assertEqual(len(s), 2)
-        self.assertTrue(any("Cover not stated" in f for f in s[0].flags))
-
-    def test_stirrup_count(self):
-        self.assertEqual(stirrup_count(4131, 200), 21)
-        self.assertEqual(stirrup_count(1000, 100), 11)
-
-    def test_lap_split(self):
-        # 20 m bar from 12 m stock with 48×16 = 768 lap → 1 lap
-        pieces, n = split_at_laps(20000, 12000, 768)
-        self.assertEqual(n, 1)
-        self.assertEqual(pieces, [12000, 8768])
-        self.assertEqual(split_at_laps(8000, 12000, 768), ([8000], 0))
-
-    def test_unknown_lap_leaves_bar_whole(self):
-        self.assertEqual(split_at_laps(20000, 12000, None), ([20000], 0))
-
-    def test_weight(self):
-        b = Bar(mark="B", member="B1", member_type="beam", location="", description="",
-                dia=12, legs=[6000], nos_per_member=3, members=2)
-        self.assertAlmostEqual(bar_weight_kg(b), 6 * 6 * 144 / 162, places=2)
+from app.services.bbs.reader import CALLOUT_RE, MARK_RE, STIRRUP_RE, _poly_legs
 
 
 class OptimiserTests(unittest.TestCase):
@@ -93,14 +47,6 @@ class OptimiserTests(unittest.TestCase):
         self.assertEqual(len(plan.unfit), 1)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
-from app.services.bbs.reader import CALLOUT_RE, MARK_RE, STIRRUP_RE, _poly_legs  # noqa: E402
-from app.services.bbs.export import _allocate  # noqa: E402
-
-
 class ReaderParsingTests(unittest.TestCase):
     def test_callouts(self):
         m = CALLOUT_RE.match("2-12# Cont.")
@@ -133,20 +79,5 @@ class ReaderParsingTests(unittest.TestCase):
         self.assertEqual(bends, [])
 
 
-class AllocationTests(unittest.TestCase):
-    def test_every_piece_goes_to_a_mark_once(self):
-        lines = [
-            {"mark": "A", "dia": 12, "total_nos": 5, "pieces": [4850]},
-            {"mark": "B", "dia": 12, "total_nos": 3, "pieces": [4850]},
-            {"mark": "C", "dia": 12, "total_nos": 4, "pieces": [2100]},
-        ]
-        plan = optimise(12, [Piece(4850, 8), Piece(2100, 4)])
-        from dataclasses import asdict
-        plans = {"12": asdict(plan)}
-        alloc = _allocate(lines, plans)
-        got = {}
-        for per in alloc.values():
-            for L, marks in per.items():
-                for m, n in marks.items():
-                    got[m] = got.get(m, 0) + n
-        self.assertEqual(got, {"A": 5, "B": 3, "C": 4})
+if __name__ == "__main__":
+    unittest.main()

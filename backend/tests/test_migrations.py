@@ -45,7 +45,7 @@ class MigrationTests(unittest.TestCase):
     def test_fresh_database_matches_models(self):
         eng = self._use("fresh.db")
         database.init_db()
-        self.assertEqual(self._version(eng), database.BASELINE_REVISION)
+        self.assertEqual(self._version(eng), database.head_revision())
         self.assertEqual(self._schema_diff(eng), [])
         with eng.connect() as c:
             roles = {r[0] for r in c.execute(text("SELECT name FROM auth_roles"))}
@@ -54,7 +54,7 @@ class MigrationTests(unittest.TestCase):
     def test_pre_alembic_database_is_stamped_and_keeps_data(self):
         eng = self._use("old.db")
         # how start-up used to build the database, before Alembic
-        Base.metadata.create_all(eng)
+        Base.metadata.create_all(eng, tables=database.baseline_tables())
         database._migrate_pm_activities()
         database._migrate_takeoff_jobs()
         with eng.begin() as c:
@@ -64,7 +64,7 @@ class MigrationTests(unittest.TestCase):
 
         database.init_db()
 
-        self.assertEqual(self._version(eng), database.BASELINE_REVISION)
+        self.assertEqual(self._version(eng), database.head_revision())
         with eng.connect() as c:
             self.assertEqual(c.execute(text("SELECT name FROM projects")).scalar_one(), "JWC Commercial")
             self.assertEqual(c.execute(text("SELECT count(*) FROM qs_floors")).scalar_one(), 1)
@@ -75,10 +75,28 @@ class MigrationTests(unittest.TestCase):
         with eng.begin() as c:
             c.execute(text("INSERT INTO projects (name, status) VALUES ('P1', 'active')"))
         database.init_db()
-        self.assertEqual(self._version(eng), database.BASELINE_REVISION)
+        self.assertEqual(self._version(eng), database.head_revision())
         with eng.connect() as c:
             self.assertEqual(c.execute(text("SELECT count(*) FROM projects")).scalar_one(), 1)
             self.assertEqual(c.execute(text("SELECT count(*) FROM auth_roles")).scalar_one(), 2)
+
+    def test_bbs_migration_is_reversible_and_keeps_data(self):
+        from alembic import command
+
+        eng = self._use("bbs.db")
+        database.init_db()
+        with eng.connect() as c:
+            self.assertGreater(c.execute(text("SELECT count(*) FROM bbs_requirements")).scalar_one(), 10)
+        with eng.begin() as c:
+            c.execute(text("INSERT INTO projects (name, status) VALUES ('Keep me', 'active')"))
+        command.downgrade(database._alembic_config(), "0001")
+        names = set(inspect(eng).get_table_names())
+        self.assertFalse({n for n in names if n.startswith("bbs_") and n != "bbs_jobs"})
+        self.assertIn("bbs_jobs", names)
+        database.init_db()
+        self.assertEqual(self._schema_diff(eng), [])
+        with eng.connect() as c:
+            self.assertEqual(c.execute(text("SELECT name FROM projects")).scalar_one(), "Keep me")
 
     def test_sqlite_foreign_keys_enforced(self):
         eng = self._use("fk.db")
@@ -113,7 +131,7 @@ class PostgresMigrationTests(unittest.TestCase):
         database.init_db()  # second start-up is harmless
         with self.eng.connect() as c:
             self.assertEqual(c.execute(text("SELECT version_num FROM alembic_version")).scalar_one(),
-                             database.BASELINE_REVISION)
+                             database.head_revision())
             self.assertEqual(compare_metadata(MigrationContext.configure(c), Base.metadata), [])
             roles = {r[0] for r in c.execute(text("SELECT name FROM auth_roles"))}
         self.assertEqual(roles, {"admin", "guest"})

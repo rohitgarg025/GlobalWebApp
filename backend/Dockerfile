@@ -11,6 +11,19 @@ RUN curl -fsSL "https://ftp.gnu.org/gnu/libredwg/libredwg-${LIBREDWG_VERSION}.ta
  && make install
 
 FROM python:3.11-slim
+# ODA File Converter (free download, Open Design Alliance licence) for the BBS module's DWG → DXF,
+# run headless under xvfb-run. LibreDWG below stays as the fallback. Build with
+# --build-arg ODA_DEB_URL= to leave ODA out.
+ARG ODA_DEB_URL="https://www.opendesign.com/guestfiles/get?filename=ODAFileConverter_QT6_lnxX64_11dll.deb"
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends curl ca-certificates xvfb xauth \
+ && if [ -n "$ODA_DEB_URL" ]; then \
+      curl -fsSL -o /tmp/oda.deb "$ODA_DEB_URL" \
+      && apt-get install -y --no-install-recommends /tmp/oda.deb \
+      && dpkg-query -W -f='${Version}' odafileconverter > /etc/oda-version \
+      && rm -f /tmp/oda.deb; \
+    fi \
+ && rm -rf /var/lib/apt/lists/*
 COPY --from=libredwg /opt/libredwg /opt/libredwg
 ENV PATH="/opt/libredwg/bin:${PATH}" \
     LD_LIBRARY_PATH="/opt/libredwg/lib"

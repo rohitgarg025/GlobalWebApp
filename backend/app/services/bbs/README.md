@@ -1,0 +1,140 @@
+# BBS module
+
+Turns a project's structural drawings into an engineer-approved bar bending schedule (BBS).
+AI never calculates: drawings are *read* into facts, and every quantity comes from the pure
+engine in `calc/`, which follows IS 456, IS 2502, SP 34, IS 13920 and IS 1786.
+
+## Where things are
+
+| Path | What |
+|---|---|
+| `calc/` | The calculation engine. Pure Python, no database, no AI. `MemberSpec` + `BbsSettings` → `BarRow`s with a trace. `ENGINE_VERSION` is stored on every run |
+| `calc/rules.py` | Ld, laps, bend deductions, hooks, spacing counts, rounding, laps over stock length |
+| `calc/shapes.py` | Straight, L, U, crank, closed link: dimensions, cut length, SVG sketch |
+| `calc/members.py` | Detailing rules per member type (beam, column, footing, slab, custom bars) |
+| `service.py` | Settings, consultants, members and facts, availability, runs, overrides, approval, revisions |
+| `drawings.py` | Upload (SHA-256 reuse), the processing pipeline, sheets, beam linking |
+| `convert.py` | DWG → DXF: ODA File Converter under `xvfb-run`, LibreDWG fallback |
+| `tasks.py` | Background work in the API process, tracked in `bbs_tasks` |
+| `ai_reader.py` | Claude reads each sheet (image + every text/dimension with its handle) into member specs; validation and linking |
+| `llm.py` | The only Claude gateway: model, structured output, cache by content hash, cost log, monthly budget |
+| `reader.py` | Rule-based beam elevation reader, used when Claude reading is off |
+| `optimiser.py` | Cutting-stock optimiser (OR-Tools), kept for Phase 5 |
+| `xlsx.py` | Excel export of approved runs |
+| `app/routers/bbs.py` | API under `/api/bbs` |
+| `flutter_app/lib/screens/bbs/` | Drawings, Members, Schedules (review), Settings |
+
+## Mapping to the existing app
+
+| Needed | Uses | Notes |
+|---|---|---|
+| Users | `auth_users` | Foreign keys on every "by" column |
+| Projects | `projects` | Every BBS record has `project_id`; archived projects are read-only |
+| Roles | `auth_roles.modules` | `bbs` uses the module; `bbs_approve` may approve; settings and consultant profiles are admin-only |
+| Consultants | new `bbs_consultants` | The app had no consultant table; projects only have a free-text client name |
+| Files | `BBS_DIR` on the data disk | The app has no file table; paths stored relative to `BBS_DIR` |
+| Drawing register | `bbs_drawings.drawing_revision_id` (optional) | Drawings tab → "From Drawing Register" copies the chosen DWG revision and reads it |
+| Background jobs | `bbs_tasks` (the PRD's `bbs_job`) | Named to avoid confusion with the legacy `bbs_jobs` table |
+| Legacy `bbs_jobs` | Kept, unused | Holds schedules from the old screen; drop it in a later migration once no longer needed |
+
+All new tables are prefixed `bbs_`, created by migration `0002` (reversible, seeds
+`bbs_requirements`). JSON columns are JSONB on PostgreSQL and JSON on SQLite.
+
+## How a drawing is read
+
+1. DWG → DXF (ODA File Converter), audit, XREF/proxy warnings.
+2. Sheets: each paper-space layout (its viewport's model-space window), else the model space; very
+   dense sheets are split into tiles.
+3. **Claude** gets each sheet as a rendered image plus every text, block attribute and dimension
+   with its CAD handle and position (dimensions converted to mm in code). It answers in the
+   engine's vocabulary — member type, geometry keys, bar-group roles — with values **as drawn**
+   and the handles it read them from. It never subtracts covers, adds laps or works out lengths.
+4. Code checks every group: it must cite a handle that exists on the sheet, use a role that member
+   type has, and a standard dia; anything else is dropped and listed on the drawing.
+5. Members link across drawings (same type, mark and floor). Two drawings that disagree make the
+   member a Conflict; what a sheet says is missing keeps it Partial until a later drawing adds to it.
+6. General notes (grades, covers, lap table) become suggested settings; an admin applies them.
+
+Claude calls are cached by a hash of their full input, logged with tokens and cost
+(`bbs_llm_calls`), and stop at `BBS_LLM_MONTHLY_BUDGET_USD`. Without an API key or budget the
+rule-based beam reader runs instead. Smoke test on the server:
+`python -m app.services.bbs.ai_reader some-drawing.dwg`.
+
+## Element types the engine details
+
+Beams, columns, footings, rafts (with chairs), **pedestals** (raft drops: interior, edge, corner,
+combined, top-only; PD bars, slope ties, bottom extras, top pedestal U-bars and side ties), slabs,
+**walls** (verticals lapped at construction lifts, horizontals anchored into returns), **pits and
+sumps** (base mat, perimeter verticals, RG rings with a closing lap, cover slab), and a general
+**bars** group that takes a site BBS row's fields (spread length, covers deducted, +1, faces,
+laps) for anything else. Shapes: S, L, U, CR, ST, PD, RG, CH.
+
+## Background work
+
+There is no Redis or Celery: the infrastructure is unchanged. Work runs in a small thread pool inside
+the API process (like the rest of the app), with conversion limited to one at a time, and is
+tracked in `bbs_tasks`. Work interrupted by a restart is marked failed at start-up so it can be
+retried. Tasks take ids and write their own status, so moving to Celery later only means
+replacing `tasks.submit`.
+
+## Status against the PRD
+
+Done (Phase 0 plus the start of Phase 1):
+
+- Engine with shapes, trace, versioning; hand-calculated unit tests; golden-sheet harness
+- Project settings, manual members, availability, conflicts, runs, overrides with reason codes,
+  approval with locking and revisions, Excel export with approver, date, engine and revision
+- DWG upload (several at once, drag and drop, while others process) or pick from the Drawing
+  Register; ODA conversion, audit, XREF and proxy warnings, beam elevations read into members
+
+Not yet:
+
+- **Golden tests against 10 past company BBS sheets.** One (a raft mesh) is checked;
+  nine more are needed. Company data can't go in this public repo: put the sheets as JSON (format
+  in `tests/test_bbs_golden.py`) in a private folder and set `BBS_GOLDEN_DIR`.
+- **Claude reading has not been run against the live API from here** (no key in this environment);
+  run the smoke test above on the server with a real drawing before relying on it
+- SVG previews with source highlighting (facts already carry the CAD handles to highlight)
+- PDF export, consultant profile suggestions, example library (few-shot from corrections),
+  evaluation set and CI
+
+## Default rules (Indian standards)
+
+Defaults follow the codes; where a code leaves a choice open the default is the usual Indian site
+practice. **The drawing's general notes govern**: enter its covers, lap table and grades in the
+project's Settings tab.
+
+| Rule | Default | Basis |
+|---|---|---|
+| Exposure / covers | Moderate: beam, slab, staircase 30; column 40; footing, raft 50; earth-face walls 40 mm | IS 456 Table 3, Table 16, cl. 26.4.2.1–26.4.2.2 |
+| Concrete / steel | M25 (other grades per member type allowed), Fe500D | IS 456 Table 5 (M25 minimum, moderate); IS 1786 |
+| Development length | Ld = φ·0.87fy / 4τbd, τbd +60 % deformed, +25 % compression | IS 456 cl. 26.2.1 |
+| Laps | Tension max(Ld, 30φ), compression max(Ld,c, 24φ); or the drawing's lap table by grade (e.g. 49d M25, 46d M30) | IS 456 cl. 26.2.5.1 |
+| Bend deductions | 45° 1d, 90° 2d, 135° 3d, 180° 4d | IS 2502, SP 34 |
+| Hooks | 180° hook 9d; stirrups/ties 135° with 6d ≥ 65 mm (10d ≥ 75 mm for the 1993 edition) | IS 2502; IS 13920:2016 |
+| Beam end supports | 90° bend, leg = max(Ld + 10φ − (support − cover), 8φ) | IS 13920:2016 cl. 6.2.5 |
+| Beam stirrups | First 50 mm from the face; closer spacing over 2d; flag if end zone > min(d/4, 6φ, 100) or middle > d/2 | IS 13920:2016 cl. 6.3.5 |
+| Column ties | Confinement over lo = max(D, B, hc/6, 450) and through the joint; flag if > min(B/4, 6φ, 100); other ties ≤ min(least dimension, 16φ, 300) | IS 13920:2016 cl. 8; IS 456 cl. 26.5.3.2 |
+| Column bars | Floor height + lap; top storey anchored Ld into the roof beam/slab (leg ≥ 12φ) | IS 456 cl. 26.2 |
+| Slabs | Spacing ≤ 3d/300 main, 5d/450 distribution; bar ≤ D/8; cranks 0.42H | IS 456 cl. 26.3.3, 26.5.2.2; SP 34 |
+| Extra top bars | 0.33 × clear span beyond the support face | SP 34 practice (set per drawing) |
+| Footing / raft mesh | Bars ⌈(W − 2c)/s⌉ + 1, ends bent D − 2c unless the project sets a leg (site BBS used 200) | SP 34 practice |
+| Stock, rounding, weight | 12 m bars, cut length to 5 mm, d²/162 kg/m | IS 1786 |
+| Shape codes | S, L, U, CR, ST (company BBS) | IS 2502 shapes |
+
+## Excel export
+
+Same layout as the company's site-reviewed BBS workbooks: **Summary** (element × dia abstract,
+dia-wise abstract with the 12 m bar requirement), **BBS** (a, b, c, bends, lap length, laps, cutting
+length, total length, weight and weight by dia, sub-totals per element group, grand total),
+**Inputs** (every setting with its code basis), **Notes & Checks** (resolved flags, engineer
+edits) and **Shape Codes**. Every sheet shows the revision, approver, date and engine version.
+
+## Checked against a company BBS
+
+A complete site-reviewed raft and basement BBS (167 rows: raft mesh, top extras, every pedestal
+type, lift pit, sumps, basement walls with lifts, step-zone bars, chairs) was rebuilt from member
+descriptions as the drawings state them, with that project's settings (Fe550D, lap 49d M25 / 46d
+M30, covers 50/40/25): every row is within 5 mm on cutting length with the same bar count, and the
+total weight differs by 0.001 %. The case is kept outside this public repository; add it and further approved BBS to
+the `BBS_GOLDEN_DIR` folder.

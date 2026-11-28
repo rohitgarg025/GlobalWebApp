@@ -2,8 +2,9 @@ from datetime import datetime, date
 
 from sqlalchemy import (
     Column, Integer, String, Float, DateTime, Date, ForeignKey, Text,
-    UniqueConstraint, Boolean,
+    UniqueConstraint, Boolean, JSON,
 )
+from sqlalchemy.dialects.postgresql import JSONB
 
 from app.db.database import Base
 
@@ -183,7 +184,8 @@ class TakeoffJob(Base):
 
 
 class BbsJob(Base):
-    """A reinforcement drawing processed into a bar bending schedule + cutting plan."""
+    """Legacy (pre-project) BBS upload. No longer used by the app; the table is kept so
+    existing rows aren't lost. Superseded by the bbs_* tables below."""
     __tablename__ = "bbs_jobs"
     id = Column(Integer, primary_key=True)
     created_by = Column(String)
@@ -229,3 +231,250 @@ class DrawingRevision(Base):
     uploaded_at = Column(DateTime, default=datetime.utcnow)
     preview_status = Column(String, nullable=False, default="none")  # none | pending | ready | failed
     __table_args__ = (UniqueConstraint("drawing_id", "rev_no"),)
+
+
+# ─── BBS module (bar bending schedules per project) ────────────────────────────
+# JSON columns are JSONB on PostgreSQL and JSON (text) on SQLite.
+Json = JSON().with_variant(JSONB(), "postgresql")
+
+
+class BbsConsultant(Base):
+    """A structural consultant whose drafting style the BBS reader learns."""
+    __tablename__ = "bbs_consultants"
+    id = Column(Integer, primary_key=True)
+    name = Column(String, nullable=False, unique=True)
+    notes = Column(Text)
+    created_by_id = Column(Integer, ForeignKey("auth_users.id"))
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+
+class BbsConsultantProfile(Base):
+    """Versioned drafting conventions of a consultant (layers, ID patterns, callouts)."""
+    __tablename__ = "bbs_consultant_profiles"
+    id = Column(Integer, primary_key=True)
+    consultant_id = Column(Integer, ForeignKey("bbs_consultants.id"), nullable=False, index=True)
+    version = Column(Integer, nullable=False)
+    status = Column(String, nullable=False, default="active")  # proposed | active | rejected | retired
+    layer_map_json = Column(Json, nullable=False, default=dict)
+    id_patterns_json = Column(Json, nullable=False, default=list)
+    abbreviations_json = Column(Json, nullable=False, default=dict)
+    callout_rules_json = Column(Json, nullable=False, default=dict)
+    note = Column(Text)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    approved_by_id = Column(Integer, ForeignKey("auth_users.id"))
+    approved_at = Column(DateTime)
+    __table_args__ = (UniqueConstraint("consultant_id", "version"),)
+
+
+class BbsProjectSettings(Base):
+    """BBS rules for one project (covers, grades, laps, hooks…). One row per project."""
+    __tablename__ = "bbs_project_settings"
+    id = Column(Integer, primary_key=True)
+    project_id = Column(Integer, ForeignKey("projects.id"), nullable=False, unique=True)
+    consultant_id = Column(Integer, ForeignKey("bbs_consultants.id"))
+    concrete_grade = Column(String, nullable=False)
+    steel_grade = Column(String, nullable=False)
+    cover_json = Column(Json, nullable=False)
+    lap_rule_json = Column(Json, nullable=False)
+    hook_rules_json = Column(Json, nullable=False)
+    bend_deductions_json = Column(Json, nullable=False)
+    code_edition = Column(String, nullable=False)
+    stock_length_mm = Column(Float, nullable=False)
+    rounding_mm = Column(Float, nullable=False)
+    other_json = Column(Json, nullable=False, default=dict)  # remaining engine settings
+    updated_by_id = Column(Integer, ForeignKey("auth_users.id"))
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
+class BbsDrawing(Base):
+    """One uploaded DWG for a project's BBS, with its converted DXF."""
+    __tablename__ = "bbs_drawings"
+    id = Column(Integer, primary_key=True)
+    project_id = Column(Integer, ForeignKey("projects.id"), nullable=False, index=True)
+    drawing_revision_id = Column(Integer, ForeignKey("drawing_revisions.id"))  # if taken from the register
+    filename = Column(String, nullable=False)
+    dwg_path = Column(String)   # relative to BBS_DIR
+    dxf_path = Column(String)
+    sha256 = Column(String(64), nullable=False, index=True)
+    size_bytes = Column(Integer, nullable=False, default=0)
+    dwg_version = Column(String)
+    converter = Column(String)
+    converter_version = Column(String)
+    # queued → converting → reading → classifying → linking → done | failed
+    status = Column(String, nullable=False, default="queued")
+    error = Column(Text)
+    warnings_json = Column(Json, nullable=False, default=list)
+    uploaded_by_id = Column(Integer, ForeignKey("auth_users.id"))
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
+class BbsSheet(Base):
+    """A sheet (layout or region) inside a BBS drawing."""
+    __tablename__ = "bbs_sheets"
+    id = Column(Integer, primary_key=True)
+    drawing_id = Column(Integer, ForeignKey("bbs_drawings.id"), nullable=False, index=True)
+    layout_name = Column(String)
+    title = Column(String)
+    bbox_json = Column(Json)
+    sheet_type = Column(String, nullable=False, default="unknown")
+    floor_level = Column(String)
+    confidence = Column(Float, nullable=False, default=0)
+    svg_path = Column(String)
+    corrected = Column(Boolean, nullable=False, default=False)
+
+
+class BbsTask(Base):
+    """Background work status shown in the app (conversion, reading, generation, export)."""
+    __tablename__ = "bbs_tasks"
+    id = Column(Integer, primary_key=True)
+    project_id = Column(Integer, ForeignKey("projects.id"), nullable=False, index=True)
+    drawing_id = Column(Integer, ForeignKey("bbs_drawings.id"))
+    run_id = Column(Integer, ForeignKey("bbs_runs.id"))
+    task_type = Column(String, nullable=False)
+    backend_task_id = Column(String)   # Celery task id when a broker is used
+    status = Column(String, nullable=False, default="queued")  # queued | running | done | failed
+    stage = Column(String)
+    progress_pct = Column(Integer, nullable=False, default=0)
+    error = Column(Text)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    started_at = Column(DateTime)
+    finished_at = Column(DateTime)
+
+
+class BbsMember(Base):
+    """A structural member of a project (beam B12 on GF, column C3…)."""
+    __tablename__ = "bbs_members"
+    id = Column(Integer, primary_key=True)
+    project_id = Column(Integer, ForeignKey("projects.id"), nullable=False, index=True)
+    member_type = Column(String, nullable=False)
+    member_code = Column(String, nullable=False, index=True)
+    floor_level = Column(String, nullable=False, default="")
+    count = Column(Integer, nullable=False, default=1)  # identical members
+    source = Column(String, nullable=False, default="manual")  # manual | drawing
+    status = Column(String, nullable=False, default="not_detectable")  # ready | partial | not_detectable | conflict
+    missing_json = Column(Json, nullable=False, default=list)
+    created_by_id = Column(Integer, ForeignKey("auth_users.id"))
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    __table_args__ = (UniqueConstraint("project_id", "member_type", "member_code", "floor_level"),)
+
+
+class BbsMemberFact(Base):
+    """One fact about a member (geometry, a reinforcement group…) from one source."""
+    __tablename__ = "bbs_member_facts"
+    id = Column(Integer, primary_key=True)
+    member_id = Column(Integer, ForeignKey("bbs_members.id"), nullable=False, index=True)
+    fact_type = Column(String, nullable=False)
+    value_json = Column(Json, nullable=False)
+    source_drawing_id = Column(Integer, ForeignKey("bbs_drawings.id"))
+    source_sheet_id = Column(Integer, ForeignKey("bbs_sheets.id"))
+    source_handles_json = Column(Json, nullable=False, default=list)
+    confidence = Column(Float, nullable=False, default=1.0)
+    extractor = Column(String, nullable=False, default="user")  # rule | llm | user
+    extractor_version = Column(String)
+    status = Column(String, nullable=False, default="active")  # active | superseded | conflict
+    created_by_id = Column(Integer, ForeignKey("auth_users.id"))
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+
+class BbsRequirement(Base):
+    """Recipe: which facts a member type needs, and which drawings usually supply them."""
+    __tablename__ = "bbs_requirements"
+    id = Column(Integer, primary_key=True)
+    member_type = Column(String, nullable=False)
+    fact_type = Column(String, nullable=False)
+    required = Column(Boolean, nullable=False, default=True)
+    typical_sheet_types_json = Column(Json, nullable=False, default=list)
+    description = Column(String)
+    __table_args__ = (UniqueConstraint("member_type", "fact_type"),)
+
+
+class BbsRun(Base):
+    """One BBS generation for a set of members. Approved runs are locked; edits make a revision."""
+    __tablename__ = "bbs_runs"
+    id = Column(Integer, primary_key=True)
+    project_id = Column(Integer, ForeignKey("projects.id"), nullable=False, index=True)
+    title = Column(String)
+    member_ids_json = Column(Json, nullable=False, default=list)
+    member_specs_json = Column(Json, nullable=False, default=list)  # engine input as used
+    engine_version = Column(String, nullable=False)
+    settings_snapshot_json = Column(Json, nullable=False)
+    status = Column(String, nullable=False, default="draft")  # draft | approved | superseded
+    revision = Column(Integer, nullable=False, default=1)
+    parent_run_id = Column(Integer, ForeignKey("bbs_runs.id"))
+    totals_json = Column(Json, nullable=False, default=dict)
+    created_by_id = Column(Integer, ForeignKey("auth_users.id"))
+    created_at = Column(DateTime, default=datetime.utcnow)
+    approved_by_id = Column(Integer, ForeignKey("auth_users.id"))
+    approved_at = Column(DateTime)
+
+
+class BbsBar(Base):
+    """One row of a BBS run."""
+    __tablename__ = "bbs_bars"
+    id = Column(Integer, primary_key=True)
+    run_id = Column(Integer, ForeignKey("bbs_runs.id"), nullable=False, index=True)
+    member_id = Column(Integer, ForeignKey("bbs_members.id"))
+    sort_order = Column(Integer, nullable=False, default=0)
+    bar_mark = Column(String, nullable=False)
+    member_code = Column(String, nullable=False)
+    member_type = Column(String, nullable=False)
+    floor_level = Column(String, nullable=False, default="")
+    role = Column(String)
+    description = Column(String)
+    shape_key = Column(String, nullable=False)
+    shape_code = Column(String, nullable=False)
+    params_json = Column(Json, nullable=False)
+    dia_mm = Column(Integer, nullable=False)
+    nos_per_member = Column(Integer, nullable=False)
+    members = Column(Integer, nullable=False, default=1)
+    nos = Column(Integer, nullable=False)
+    laps = Column(Integer, nullable=False, default=0)
+    pieces_json = Column(Json, nullable=False, default=list)
+    cut_length_mm = Column(Float, nullable=False)
+    total_length_m = Column(Float, nullable=False)
+    weight_kg = Column(Float, nullable=False)
+    confidence = Column(Float, nullable=False, default=1.0)
+    source_fact_id = Column(Integer, ForeignKey("bbs_member_facts.id"))
+    flags_json = Column(Json, nullable=False, default=list)
+    trace_json = Column(Json, nullable=False, default=list)
+    overridden = Column(Boolean, nullable=False, default=False)
+
+
+class BbsCorrection(Base):
+    """Every engineer edit (sheet type, fact, bar row), with a reason code — the learning data."""
+    __tablename__ = "bbs_corrections"
+    id = Column(Integer, primary_key=True)
+    project_id = Column(Integer, ForeignKey("projects.id"), nullable=False, index=True)
+    target_type = Column(String, nullable=False)  # sheet | fact | bar | flag
+    target_id = Column(Integer, nullable=False)
+    field = Column(String, nullable=False)
+    before_json = Column(Json)
+    after_json = Column(Json)
+    reason_code = Column(String, nullable=False)
+    note = Column(Text)
+    consultant_id = Column(Integer, ForeignKey("bbs_consultants.id"))
+    drawing_id = Column(Integer, ForeignKey("bbs_drawings.id"))
+    user_id = Column(Integer, ForeignKey("auth_users.id"), nullable=False)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+
+class BbsLlmCall(Base):
+    """Every Claude call made for the BBS module: cached by content hash, with tokens and cost."""
+    __tablename__ = "bbs_llm_calls"
+    id = Column(Integer, primary_key=True)
+    cache_key = Column(String(64), nullable=False, index=True)
+    project_id = Column(Integer, ForeignKey("projects.id"), index=True)
+    drawing_id = Column(Integer, ForeignKey("bbs_drawings.id"))
+    purpose = Column(String, nullable=False)        # e.g. read_sheet
+    model = Column(String, nullable=False)
+    prompt_version = Column(String, nullable=False)
+    status = Column(String, nullable=False, default="ok")  # ok | error | refused | skipped
+    input_tokens = Column(Integer, nullable=False, default=0)
+    output_tokens = Column(Integer, nullable=False, default=0)
+    cache_read_tokens = Column(Integer, nullable=False, default=0)
+    cost_usd = Column(Float, nullable=False, default=0)
+    response_json = Column(Json)
+    error = Column(Text)
+    created_at = Column(DateTime, default=datetime.utcnow)
