@@ -43,8 +43,13 @@ All new tables are prefixed `bbs_`, created by migration `0002` (reversible, see
 ## How a drawing is read
 
 1. DWG → DXF (ODA File Converter), audit, XREF/proxy warnings.
-2. Sheets: each paper-space layout (its viewport's model-space window), else the model space; very
-   dense sheets are split into tiles.
+2. Parts: the model space is read region by region — the windows the paper-space viewports show
+   (view centre + view target), plus any model content outside them — and each region is split
+   into parts no longer than 200 text heights a side (≤ 2,500 items, ≤ `BBS_LLM_MAX_PARTS` = 40
+   calls per drawing) so text stays legible in the image. Each paper layout is read on its own for
+   its title block, notes and tables. The drawing lists what was read ("Claude read model space in
+   N parts …"). **Read again** on a done drawing replaces that drawing's earlier facts (a user's
+   corrections stay).
 3. **Claude** gets each sheet as a rendered image plus every text, block attribute and dimension
    with its CAD handle and position (dimensions converted to mm in code). It answers in the
    engine's vocabulary — member type, geometry keys, bar-group roles — with values **as drawn**
