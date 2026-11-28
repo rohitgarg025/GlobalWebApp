@@ -199,6 +199,17 @@ class BbsApi {
   static Future<BbsRun> revise(int runId) async =>
       BbsRun(_map(await _send('POST', '/runs/$runId/revise', fail: 'Could not start a revision')));
 
+  /// Drawings in, BBS out: one draft workbook of every complete member from all the project's drawings.
+  static Future<(Uint8List, String)> projectXlsx(int projectId) async {
+    final res = await http
+        .post(Uri.parse('$_base/projects/$projectId/bbs-xlsx'), headers: _auth)
+        .timeout(const Duration(seconds: 120));
+    if (res.statusCode != 200) _fail(res, 'Could not make the BBS');
+    final cd = res.headers['content-disposition'] ?? '';
+    final name = RegExp(r'filename="([^"]+)"').firstMatch(cd)?.group(1) ?? 'BBS.xlsx';
+    return (res.bodyBytes, name);
+  }
+
   static Future<Uint8List> exportXlsx(int runId) async {
     final res = await http
         .get(Uri.parse('$_base/runs/$runId/export?format=xlsx'), headers: _auth)

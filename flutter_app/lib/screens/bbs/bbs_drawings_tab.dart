@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 
 import '../../services/auth_service.dart';
 import '../../services/bbs_api.dart';
+import '../../services/download_service.dart' show downloadFileOnWeb;
 import 'bbs_common.dart';
 import 'bbs_file_drop.dart';
 
@@ -42,6 +43,8 @@ class _BbsDrawingsTabState extends State<BbsDrawingsTab> {
   Timer? _poll;
   final _floor = TextEditingController();
   int? _openId;
+  final Set<int> _details = {};
+  bool _making = false;
   List<Json> _sheets = [];
 
   @override
@@ -172,7 +175,70 @@ class _BbsDrawingsTabState extends State<BbsDrawingsTab> {
     }
   }
 
-  static bool _info(Json w) => w['code'] == 'claude' || w['code'] == 'read';
+  // technical notes (what Claude assumed, how the drawing was split) sit behind "Details"
+  static bool _info(Json w) => const {'claude', 'read', 'audit', 'proxy'}.contains(w['code']);
+
+  Future<void> _downloadBbs() async {
+    setState(() {
+      _making = true;
+      _error = null;
+    });
+    try {
+      final (bytes, name) = await BbsApi.projectXlsx(widget.projectId);
+      downloadFileOnWeb(bytes, name);
+      widget.onChanged();
+    } catch (e) {
+      if (mounted) setState(() => _error = bbsErr(e));
+    } finally {
+      if (mounted) setState(() => _making = false);
+    }
+  }
+
+  Widget _downloadCard() {
+    final done = _drawings.where((d) => d.status == 'done').toList();
+    final busy = _drawings.any((d) => d.working) || _sending.isNotEmpty;
+    final tonnes = done.fold<double>(0, (a, d) => a + d.bbsWeightKg) / 1000;
+    final check = done.fold<int>(0, (a, d) => a + d.bbsAssumedRows);
+    final String text;
+    if (_drawings.isEmpty) {
+      text = 'Add drawings above. When they have been read, the BBS is ready to download here.';
+    } else if (busy) {
+      text = 'Reading drawings… you can download the BBS when they are done (or now, for the ones finished).';
+    } else {
+      text =
+          'Every complete member from ${done.length} drawing${done.length == 1 ? '' : 's'}'
+          '${tonnes > 0 ? ' · about ${tonnes.toStringAsFixed(tonnes < 10 ? 2 : 1)} t steel' : ''}. '
+          '${check > 0 ? 'Shaded rows use values estimated from the drawing — check them before cutting. ' : ''}'
+          'Members still missing information are listed on the "Not Included" sheet.';
+    }
+    return Container(
+      margin: const EdgeInsets.only(top: 12, bottom: 8),
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: kBbsAccent.withValues(alpha: 0.06),
+        border: Border.all(color: kBbsLine),
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: Wrap(
+        crossAxisAlignment: WrapCrossAlignment.center,
+        spacing: 16,
+        runSpacing: 8,
+        children: [
+          FilledButton.icon(
+            onPressed: done.isEmpty || _making ? null : _downloadBbs,
+            icon: _making
+                ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
+                : const Icon(Icons.download),
+            label: const Text('Download BBS (Excel)'),
+          ),
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 720),
+            child: Text(text, style: const TextStyle(fontSize: 13, color: kBbsMuted)),
+          ),
+        ],
+      ),
+    );
+  }
 
   Widget _bbsLine(BbsDrawing d) {
     final t = d.bbsWeightKg / 1000;
@@ -278,9 +344,8 @@ class _BbsDrawingsTabState extends State<BbsDrawingsTab> {
         SectionTitle(
           'Drawings',
           subtitle:
-              'Add the structural DWG files for this project: upload them, drop them on this page, or pick '
-              'them from the Drawing Register. Claude reads every member on each drawing and a draft BBS is '
-              'calculated straight away; rows built on estimated values are marked for you to check.',
+              "Add the project's structural drawings (upload, drop them here, or pick them from the Drawing "
+              'Register), then download the BBS. Every member on the drawings is read and calculated for you.',
           actions: [
             SizedBox(
               width: 150,
@@ -302,6 +367,7 @@ class _BbsDrawingsTabState extends State<BbsDrawingsTab> {
           ],
         ),
         _dropZone(),
+        _downloadCard(),
         for (final name in _sending)
           Padding(
             padding: const EdgeInsets.symmetric(vertical: 6),
@@ -432,7 +498,19 @@ class _BbsDrawingsTabState extends State<BbsDrawingsTab> {
               ),
             ),
           if (d.bbsRunId != null) _bbsLine(d),
-          for (final w in d.warnings)
+          if (d.warnings.any(_info))
+            Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton(
+                onPressed: () => setState(() => _details.contains(d.id) ? _details.remove(d.id) : _details.add(d.id)),
+                child: Text(
+                  _details.contains(d.id)
+                      ? 'Hide details'
+                      : 'Details (${d.warnings.where(_info).length} notes on how it was read)',
+                ),
+              ),
+            ),
+          for (final w in d.warnings.where((w) => !_info(w) || _details.contains(d.id)))
             Padding(
               padding: const EdgeInsets.only(top: 4),
               child: Wrap(

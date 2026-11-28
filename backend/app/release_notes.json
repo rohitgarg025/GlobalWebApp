@@ -1,18 +1,19 @@
 [
   {
     "date": null,
-    "title": "BBS: a draft schedule straight from the drawing",
+    "title": "BBS: upload drawings, download the BBS",
     "area": "Bar Bending Schedule",
-    "summary": "When a drawing has been read, its bar bending schedule is now calculated straight away for every member Claude found. You no longer need to go through Members and Schedules first. Where the drawing doesn't state a value the schedule needs, such as an undimensioned span or a support width, Claude estimates it from the grid, the drawing's typical details or IS practice and says how. Each bar row built on an estimate is flagged in the schedule.",
+    "summary": "Add a project's structural drawings and press Download BBS (Excel). You get one workbook in the company BBS format with every complete member from all the drawings. You no longer need to go through Members and Schedules first. Where a drawing doesn't state a value the schedule needs, such as an undimensioned span or a support width, it is estimated from the grid, the drawing's typical details or IS practice. Those rows are shaded and listed for checking. Multi-line texts on drawings (many beam marks and general notes) were being skipped; they are now read.",
     "sections": [
       {
         "heading": "What changes for you",
         "points": [
-          "Each finished drawing shows its draft BBS: members, bar rows, tonnes of steel and how many rows use estimated values. Press Open BBS to review it.",
-          "Rows built on estimated values are flagged. Check them, accept or correct each one, then approve the BBS as before.",
-          "Bar sizes and numbers are never guessed. A member whose bars aren't given on the drawing waits on the Members tab until its detail drawing is added.",
+          "Download BBS (Excel) on the Drawings tab: one workbook for all the project's drawings, marked DRAFT until an engineer approves a BBS in the app.",
+          "Shaded rows use estimated values. The To Check sheet lists what to verify on each row before cutting.",
+          "The Not Included sheet lists members found on the drawings that are still missing something, and which drawing usually has it. Bar sizes and numbers are never guessed.",
+          "Each drawing also shows its own draft BBS (members, tonnes, rows to check) with Open BBS. How Claude read the drawing is under Details.",
           "Parts of a drawing with no bar callouts, sizes or notes are skipped, and the busiest parts are read first. Claude stops at USD 5 per drawing by default and says what was left unread.",
-          "The same member seen in several parts of a drawing is merged, so its bars are not counted twice."
+          "Beam marks and notes written as multi-line text are now read. Press Read again on drawings read before this update."
         ]
       }
     ]

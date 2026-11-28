@@ -174,7 +174,13 @@ class BbsApiTests(unittest.TestCase):
                              json={"code": "bars_fit", "reason_code": "detailing_practice",
                                    "note": "two layers per section"})
         self.assertEqual(r.json()["open_flags"], 0)
-        self.assertEqual(self.client.get(f"/api/bbs/runs/{run['id']}/export").status_code, 409)
+        # a draft exports too, marked DRAFT on every sheet
+        r = self.client.get(f"/api/bbs/runs/{run['id']}/export")
+        self.assertEqual(r.status_code, 200)
+        self.assertIn("DRAFT", r.headers["content-disposition"])
+        draft_wb = load_workbook(BytesIO(r.content))
+        self.assertIn("To Check", draft_wb.sheetnames)
+        self.assertIn("DRAFT – NOT APPROVED", draft_wb["BBS"]["A4"].value)
         r = self.client.post(f"/api/bbs/runs/{run['id']}/approve")
         self.assertEqual(r.status_code, 200, r.text)
         self.assertEqual((r.json()["status"], r.json()["approved_by"]), ("approved", "Engineer E"))
@@ -192,6 +198,7 @@ class BbsApiTests(unittest.TestCase):
         self.assertEqual(wb.sheetnames, ["Summary", "BBS", "Inputs", "Notes & Checks", "Shape Codes"])
         for ws in wb.worksheets:
             head = " ".join(str(ws.cell(row=i, column=1).value or "") for i in range(1, 6))
+            self.assertNotIn("DRAFT", head, ws.title)
             self.assertIn("R1", head, ws.title)
             self.assertIn("Approved by Engineer E", head, ws.title)
             self.assertIn("Engine 1.1.0", head, ws.title)

@@ -674,6 +674,37 @@ def auto_run(db: Session, drawing_id: int, project_id: int, filename: str, membe
             "skipped": skipped}
 
 
+PROJECT_DRAFT_TITLE = "All drawings"
+
+
+def project_draft(db: Session, project_id: int, user: AuthUser) -> tuple[BbsRun | None, list[dict]]:
+    """One draft BBS of every complete member from all the project's drawings (made fresh each
+    time, replacing the previous one), and the members it couldn't include with what each needs."""
+    project(db, project_id, write=True)
+    for old in db.query(BbsRun).filter_by(project_id=project_id, status="draft", source_drawing_id=None,
+                                          title=PROJECT_DRAFT_TITLE):
+        db.query(BbsBar).filter_by(run_id=old.id).delete()
+        db.delete(old)
+    db.flush()
+    members = db.query(BbsMember).filter_by(project_id=project_id).all()
+    for m in members:
+        refresh_status(db, m)
+    ready = [m for m in members if m.status == "ready"]
+    skipped: list[str] = []
+    run = _build_run(db, project_id, ready, PROJECT_DRAFT_TITLE, user.id, None, skipped) if ready else None
+    failed = {x.split(":")[0] for x in skipped}
+    waiting = [{"member_code": m.member_code, "member_type": m.member_type, "floor_level": m.floor_level,
+                "status": m.status, "missing": m.missing_json or []}
+               for m in _order([m for m in members if m.status != "ready" or m.member_code in failed])]
+    for w in waiting:
+        if w["member_code"] in failed:
+            w["status"] = "partial"
+            w["missing"] = [{"needs": x.split(":", 1)[1].strip(), "typical_sheet_types": []}
+                            for x in skipped if x.split(":")[0] == w["member_code"]]
+    db.commit()
+    return run, waiting
+
+
 def drawing_run_summary(db: Session, drawing_id: int) -> dict | None:
     run = (db.query(BbsRun).filter_by(source_drawing_id=drawing_id).order_by(BbsRun.id.desc()).first())
     if run is None:

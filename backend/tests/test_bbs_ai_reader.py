@@ -331,6 +331,14 @@ class ReaderTests(unittest.TestCase):
         finally:
             ai_reader.MAX_ITEMS, ai_reader.MAX_PARTS = old, old_parts
 
+    def test_multiline_texts_are_read(self):
+        doc = ezdxf.new()
+        msp = doc.modelspace()
+        msp.add_mtext("\\pxqc;B-705A\\{230X800\\} \\P 200MM INV.", dxfattribs={"insert": (0, 0), "char_height": 250})
+        msp.add_text("3-20# Cont.", dxfattribs={"insert": (0, 1000), "height": 250})
+        texts = {i["t"]: i["ht"] for i in ai_reader._items(list(msp), 1.0, "model")}
+        self.assertEqual(texts, {"B-705A{230X800} \n 200MM INV.": 250, "3-20# Cont.": 250})
+
     def test_text_codes_are_cleaned(self):
         self.assertEqual(ai_reader._norm("{\\fArial|b0|i0|c0|p18;#8@200C/C\\PB/W}"), "#8@200C/C\nB/W")
         self.assertEqual(ai_reader._norm("%%USECTION AT A-A"), "SECTION AT A-A")
@@ -386,6 +394,16 @@ class ReaderTests(unittest.TestCase):
         self.assertGreater(bbs["assumed_rows"], 0)
         # those rows are open flags: the engineer checks them before the BBS can be approved
         self.assertEqual(bbs["flagged_rows"], bbs["assumed_rows"])
+        # drawings in, Excel out: one workbook for the project, estimated rows shaded and listed
+        from openpyxl import load_workbook
+        r = self.client.post("/api/bbs/projects/4/bbs-xlsx")
+        self.assertEqual(r.status_code, 200, r.text)
+        wb = load_workbook(io.BytesIO(r.content))
+        self.assertIn("To Check", wb.sheetnames)
+        checks = [c.value for c in wb["To Check"]["E"] if c.value]
+        self.assertTrue(any("grid 3-4" in str(v) for v in checks), checks)
+        remarks = " ".join(str(c.value or "") for row in wb["BBS"].iter_rows() for c in row)
+        self.assertIn("CHECK: Estimated, not read from the drawing", remarks)
         # reading again replaces the draft instead of adding another
         self.fake_citing(make)
         ai_reader.PROMPT_VERSION, old = "read-sheet-test2", ai_reader.PROMPT_VERSION
@@ -435,6 +453,9 @@ class ReaderTests(unittest.TestCase):
         self.assertEqual(len(self.calls), 1)
         info = " ".join(w["message"] for w in d["warnings"] if w["code"] == "read")
         self.assertIn("limit USD 0.1 per drawing", info)
+        # nothing complete yet: the download says so instead of giving an empty file
+        r = self.client.post("/api/bbs/projects/5/bbs-xlsx")
+        self.assertEqual(r.status_code, 409)
 
     def test_schema_is_strict_and_covers_engine_vocabulary(self):
         def walk(node):

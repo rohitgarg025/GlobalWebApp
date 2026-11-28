@@ -357,8 +357,10 @@ def _items(entities, scale_mm: float, space: str) -> list[dict]:
                 s = _norm(e.dxf.text if t == "TEXT" else e.plain_text())
                 if s:
                     p = e.dxf.insert
+                    # TEXT has "height", MTEXT "char_height"; asking an entity for the other one raises
+                    ht = e.dxf.get("height", 0) if t == "TEXT" else e.dxf.get("char_height", 0)
                     out.append({"h": e.dxf.handle, "t": s, "x": round(p.x, 1), "y": round(p.y, 1), "sp": space,
-                                "ht": round(e.dxf.get("height", 0) or e.dxf.get("char_height", 0) or 0, 1)})
+                                "ht": round(ht or 0, 1)})
             elif t == "DIMENSION":
                 meas = e.get_measurement()
                 val = round(float(meas) * scale_mm) if isinstance(meas, (int, float)) else None

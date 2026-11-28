@@ -71,6 +71,9 @@ All new tables are prefixed `bbs_`, created by migration `0002` (reversible, see
    Rows built on estimates carry an `assumed` / `assumed_geometry` review flag, so they must be
    checked before approval.
 8. General notes (grades, covers, lap table) become suggested settings; an admin applies them.
+9. **Download BBS (Excel)** (`POST /projects/{id}/bbs-xlsx`): one fresh draft run of every Ready
+   member in the project, exported at once. Draft workbooks say DRAFT on every sheet, shade rows
+   with open flags (estimates, low confidence) and add **To Check** and **Not Included** sheets.
 
 Parts with no bar callouts, sizes or notes are not sent; the busiest parts are read first and
 reading stops at `BBS_LLM_DRAWING_BUDGET_USD` (default 5) per drawing.
