@@ -20,7 +20,10 @@
         "points": [
           "When Needs attention is clear, Approve and issue locks the BBS as an issued revision. The issued file can be downloaded any time.",
           "Members, Schedules (revisions, row-by-row working) and Settings are under Advanced tools, for engineers with approval rights and admins.",
-          "Until a BBS is issued, the Excel file is marked DRAFT. Rows still to check are shaded and listed on the To Check sheet, and members not yet included are on Not Included."
+          "Until a BBS is issued, the Excel file is marked DRAFT. Rows still to check are shaded and listed on the To Check sheet, and members not yet included are on Not Included.",
+          "Continuous beams (one mark over several spans, e.g. B-1 A-E) are scheduled as one beam: main bars run through with stock-length laps instead of being anchored at every column, and links are counted span by span.",
+          "Flat and PT slab plans are read zone by zone (main and distribution strips, top and bottom extras, capital bottom steel), the way a site BBS lists them.",
+          "Drawings saved with the wrong units setting (an mm drawing marked as inches) are recognised from their own dimensions and read in mm. The drawing says so under Details."
         ]
       }
     ]

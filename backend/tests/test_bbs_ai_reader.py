@@ -341,6 +341,19 @@ class ReaderTests(unittest.TestCase):
         texts = {i["t"]: i["ht"] for i in ai_reader._items(list(msp), 1.0, "model")}
         self.assertEqual(texts, {"B-705A{230X800} \n 200MM INV.": 250, "3-20# Cont.": 250})
 
+    def test_wrong_units_header_is_caught(self):
+        doc = ezdxf.new()
+        doc.header["$INSUNITS"] = 1          # says inches, but drawn in mm
+        msp = doc.modelspace()
+        for k in range(20):
+            msp.add_linear_dim(base=(0, 500 + k), p1=(k * 7000, 0), p2=(k * 7000 + 2400 + 100 * k, 0)).render()
+            msp.add_text("B-1", dxfattribs={"insert": (k * 7000, 900), "height": 250})
+        scale, note = ai_reader.drawing_scale_mm(doc)
+        self.assertEqual(scale, 1.0)
+        self.assertIn("drawn in mm", note)
+        doc.header["$INSUNITS"] = 4          # correct header: nothing to say
+        self.assertEqual(ai_reader.drawing_scale_mm(doc), (1.0, None))
+
     def test_text_codes_are_cleaned(self):
         self.assertEqual(ai_reader._norm("{\\fArial|b0|i0|c0|p18;#8@200C/C\\PB/W}"), "#8@200C/C\nB/W")
         self.assertEqual(ai_reader._norm("%%USECTION AT A-A"), "SECTION AT A-A")

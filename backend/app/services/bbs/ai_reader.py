@@ -29,7 +29,7 @@ from app.services.bbs.calc.settings import STANDARD_DIAS, BbsSettings
 
 log = logging.getLogger(__name__)
 
-PROMPT_VERSION = "read-sheet-3"
+PROMPT_VERSION = "read-sheet-4"
 MAX_ITEMS = 2500        # texts + dimensions per call; bigger parts are split further
 LONG_EDGE_PX = 1568
 # a part's long side is at most this many text heights (text ≈ 5 px in the image; the text itself is sent as data)
@@ -37,7 +37,13 @@ TEXT_HEIGHTS_PER_PART = 300
 MAX_PARTS = int(os.getenv("BBS_LLM_MAX_PARTS", "40"))  # Claude calls per drawing
 
 GEOMETRY_HELP = {
-    "beam": "width, depth = section B×D; clear_span = support face to face; support_left/right = support widths",
+    "beam": "width, depth = section B×D; clear_span = support face to face; support_left/right = support widths. "
+            "A CONTINUOUS beam (one mark over several spans, e.g. B-1 A-E, or bars marked 'Cont.' through "
+            "columns) is ONE member: member_code = the beam mark without the span letter (B-1), clear_span = "
+            "face of the first support to face of the last, support_left/right = the end supports, spans = "
+            "number of spans, interior_supports = total width of the supports in between; continuous bars are "
+            "top/bottom groups (the engine adds stock-length laps), extras at interior supports are 'bars' "
+            "groups with their drawn length_mm",
     "column": "width, depth = section; height = floor to floor; beam_depth = deepest beam at its top; "
               "lap_above = 1 if bars continue to the floor above, 0 at the top storey",
     "footing": "length, width = plan; depth = thickness",
@@ -50,7 +56,11 @@ GEOMETRY_HELP = {
                 "edge_projection = raft beyond the pedestal there; edge_leg if a bar up-leg is drawn",
     "pit": "length, width = OUTER plan of the base; wall_thickness; base_thickness; wall_height = from base "
            "bottom to the top of the walls; depth = inside depth (ring zone); top_cover if stated",
-    "slab": "span_x, span_y = clear spans; depth = thickness; support_x/support_y = support widths",
+    "slab": "span_x, span_y = clear spans; depth = thickness; support_x/support_y = support widths. For flat / PT "
+            "slab plans that show steel by zones (main and distribution mesh strips, 'EXTRA A' top / bottom extras, "
+            "capital / drop bottom steel): one slab member per slab mark (or 'SLAB' when unmarked, with "
+            "span_x/span_y/depth of the slab) and one 'bars' group per drawn zone — dia, spacing_mm, length_mm = "
+            "bar length drawn / dimensioned, distribution_mm = width of the zone across the bars, faces 1",
     "wall": "length = running length of the wall (from the drawing or its table); height = raft/footing top to "
             "the slab top above; thickness; base_depth = raft thickness it starts in; base_cover/top_cover if stated",
     "staircase": "use bars groups", "other": "use bars groups",
@@ -298,6 +308,42 @@ def _split(win, items, limit: float | None, depth=0) -> list[tuple[tuple, list[d
     return out
 
 
+def drawing_scale_mm(doc) -> tuple[float, str | None]:
+    """mm per drawing unit. The header's $INSUNITS is often wrong (an mm drawing saved as inches),
+    which would scale every size 25.4×; the drawing's own dimensions and text sizes decide."""
+    import statistics
+
+    from app.services.takeoff.drawing import units_to_m
+
+    header = units_to_m(doc) * 1000
+    msp = doc.modelspace()
+    dims = []
+    for e in msp.query("DIMENSION"):
+        try:
+            m = e.get_measurement()
+            if isinstance(m, (int, float)) and m > 0:
+                dims.append(float(m))
+        except Exception:
+            continue
+        if len(dims) >= 400:
+            break
+    heights = [e.dxf.height for e in msp.query("TEXT") if e.dxf.get("height", 0) > 0][:2000]
+    if len(dims) < 10 or not heights:
+        return header, None
+    d, h = statistics.median(dims), statistics.median(heights)
+    if 150 <= d <= 60000 and 20 <= h <= 2000:
+        guess = 1.0          # building drawn in mm: spans in thousands, text ~100–500
+    elif 0.15 <= d <= 60 and 0.02 <= h <= 2:
+        guess = 1000.0       # drawn in metres
+    else:
+        return header, None
+    if abs(guess - header) / guess < 0.01:
+        return header, None
+    unit = "mm" if guess == 1.0 else "metres"
+    return guess, (f"The drawing's units setting says {header:g} mm per unit, but its dimensions (typical "
+                   f"{d:,.0f}) and text sizes show it is drawn in {unit}; read as {unit}.")
+
+
 def plan_parts(doc, scale_mm: float) -> tuple[list[Part], list[str]]:
     """What Claude is sent: model space in legible parts (the regions paper-space viewports show,
     plus anything outside them), and each paper layout's own text (title block, notes, tables)."""
@@ -445,11 +491,12 @@ def read_drawing(db: Session, d: BbsDrawing, doc, sheets_by_layout: dict[str, Bb
     from sqlalchemy import func
 
     from app.db.models import BbsLlmCall
-    from app.services.takeoff.drawing import units_to_m
 
-    scale_mm = units_to_m(doc) * 1000
+    scale_mm, units_note = drawing_scale_mm(doc)
     msp = list(doc.modelspace())
     parts, info = plan_parts(doc, scale_mm)
+    if units_note:
+        info.append(units_note)
     useful = [p for p in parts if not p.window or relevance(p) > 0]
     skipped = len(parts) - len(useful)
     if skipped:

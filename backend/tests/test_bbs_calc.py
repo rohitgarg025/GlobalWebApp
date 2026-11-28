@@ -196,6 +196,24 @@ class BeamTests(unittest.TestCase):
         self.assertEqual(mid.flags[0]["severity"], "review")
 
 
+class ContinuousBeamTests(unittest.TestCase):
+    def test_continuous_beam_runs_through_and_counts_links_per_span(self):
+        # B-1 over 4 spans of 6 m between 450 columns: one run, laps from stock length, no interior bends
+        g = {"width": 450, "depth": 750, "clear_span": 4 * 6000 + 3 * 450, "support_left": 450,
+             "support_right": 450, "spans": 4, "interior_supports": 3 * 450}
+        m = MemberSpec(member_type="beam", member_code="B1", geometry=g, groups=[
+            RebarGroup(role="top", dia=16, nos=4, end_left="bend", end_right="bend"),
+            RebarGroup(role="stirrup", dia=8, spacing_mm=150, confinement_spacing_mm=100)])
+        top, link = generate([m], S)
+        self.assertEqual(top.params["B"], 450 + 25350 + 450 - 2 * S.cover("beam"))
+        self.assertGreaterEqual(top.laps, 2)                       # 26 m bar from 12 m stock
+        single = MemberSpec(member_type="beam", member_code="B1A", geometry={
+            "width": 450, "depth": 750, "clear_span": 6000, "support_left": 450, "support_right": 450},
+            groups=[RebarGroup(role="stirrup", dia=8, spacing_mm=150, confinement_spacing_mm=100)])
+        (one,) = generate([single], S)
+        self.assertEqual(link.nos, 4 * one.nos)                    # links in every span, none in the columns
+
+
 class AssumptionTests(unittest.TestCase):
     def test_estimated_values_flag_their_rows_and_change_no_numbers(self):
         plain = {r.bar_mark: r for r in generate([beam()], S)}

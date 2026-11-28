@@ -35,7 +35,9 @@ ROLES: dict[str, tuple[str, ...]] = {
 
 GEOMETRY: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     # type: (required keys, optional keys) — all mm
-    "beam": (("width", "depth", "clear_span", "support_left", "support_right"), ()),
+    # a continuous beam is one member over all its spans: clear_span = end support face to face,
+    # spans = number of spans, interior_supports = total width of the supports in between
+    "beam": (("width", "depth", "clear_span", "support_left", "support_right"), ("spans", "interior_supports")),
     "column": (("width", "depth", "height"), ("beam_depth", "lap_above")),
     "footing": (("length", "width", "depth"), ()),
     "raft": (("length", "width", "depth"), ("area_m2",)),
@@ -316,9 +318,15 @@ def _beam(m: MemberSpec, s: BbsSettings) -> list[Piece]:
         elif grp.role == "stirrup":
             a, b = W - 2 * c - grp.dia, D - 2 * c - grp.dia
             t.add("Link size", "a = B − 2c − φ, b = D − 2c − φ", f"{a:g}×{b:g}", B=W, D=D, c=c, phi=grp.dia)
-            length = span - 2 * s.first_link_offset_mm
+            n_spans = max(int(g.get("spans") or 1), 1)
+            inner = g.get("interior_supports") or 0
+            length = (span - inner) / n_spans - 2 * s.first_link_offset_mm
             zone = 2 * D - s.first_link_offset_mm
             n = _link_count(grp, length, zone, t, flags, "IS 13920 cl. 6.3.5: closer links over 2d at beam ends")
+            if n_spans > 1:
+                n *= n_spans
+                t.add("Continuous beam: links in every span", "n = per span × spans", n, spans=n_spans,
+                      span_each=round(length + 2 * s.first_link_offset_mm), interior_supports=inner)
             long_dias = [x.dia for x in m.groups if x.role in ("top", "bottom")]
             d_eff = D - c - grp.dia - (min(long_dias) / 2 if long_dias else 8)
             if not grp.zones:

@@ -361,7 +361,7 @@ def _pipeline(db: Session, d: BbsDrawing, task_id: int) -> None:
 
     _set(db, d, task_id, "linking", 85)
     if not read_by_claude:
-        scale = units_to_m(doc) * 1000
+        scale, _ = ai_reader.drawing_scale_mm(doc)
         model_sheet = sheets.get("Model")
         member_ids = link_beams(db, d, strips, scale, floor, model_sheet.id if model_sheet else None)
     db.flush()
