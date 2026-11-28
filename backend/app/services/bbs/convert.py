@@ -51,32 +51,46 @@ def oda_version() -> str:
         return "unknown"
 
 
+def _run_oda(exe: str, in_dir: Path, out_dir: Path, out_type: str, pattern: str):
+    """ODA File Converter on every file in `in_dir` matching `pattern` (headless under xvfb-run)."""
+    cmd = [exe, str(in_dir), str(out_dir), "ACAD2018", out_type, "0", "1", pattern]
+    xvfb = shutil.which("xvfb-run")
+    if xvfb and not os.getenv("DISPLAY"):
+        cmd = [xvfb, "-a"] + cmd
+    env = {**os.environ, "QT_QPA_PLATFORM": os.getenv("QT_QPA_PLATFORM", "xcb"),
+           "XDG_RUNTIME_DIR": str(in_dir.parent), "LANG": os.getenv("LANG", "C.UTF-8")}
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=TIMEOUT_S, env=env)
+    except subprocess.TimeoutExpired as exc:
+        raise ConversionError(f"Converting the DWG took longer than {TIMEOUT_S // 60} minutes.") from exc
+
+
+def _tail(proc) -> str:
+    lines = [ln for ln in (proc.stderr or proc.stdout or "").strip().splitlines()
+             if "locale" not in ln.lower() and ln.strip()]
+    return " ".join(lines[-3:])
+
+
 def _oda(src: Path, out_dir: Path, exe: str) -> Path:
     with tempfile.TemporaryDirectory() as tmp:
         in_dir, tmp_out = Path(tmp) / "in", Path(tmp) / "out"
         in_dir.mkdir()
         tmp_out.mkdir()
-        shutil.copy2(src, in_dir / src.name)
-        # args: input folder, output folder, output version, type, recurse, audit, filter
-        cmd = [exe, str(in_dir), str(tmp_out), "ACAD2018", "DXF", "0", "1", "*.DWG"]
-        xvfb = shutil.which("xvfb-run")
-        if xvfb and not os.getenv("DISPLAY"):
-            cmd = [xvfb, "-a"] + cmd
-        try:
-            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=TIMEOUT_S)
-        except subprocess.TimeoutExpired as exc:
-            raise ConversionError(f"Converting the DWG took longer than {TIMEOUT_S // 60} minutes.") from exc
+        # a plain name: ODA is given a folder and a filter, never the user's file name
+        shutil.copy2(src, in_dir / "drawing.dwg")
+        proc = _run_oda(exe, in_dir, tmp_out, "DXF", "*.DWG")
         found = sorted(tmp_out.rglob("*.dxf")) + sorted(tmp_out.rglob("*.DXF"))
         if not found or found[0].stat().st_size == 0:
-            tail = " ".join((proc.stderr or proc.stdout or "").strip().splitlines()[-3:])
+            tail = _tail(proc)
             raise ConversionError("ODA File Converter couldn't convert this DWG" + (f" ({tail})" if tail else ""))
         out = out_dir / (src.stem + ".dxf")
         shutil.move(str(found[0]), out)
         return out
 
 
-def to_dxf(src: Path, out_dir: Path) -> tuple[Path, str, str]:
-    """Returns (dxf path, converter name, converter version)."""
+def to_dxf(src: Path, out_dir: Path, notes: list[str] | None = None) -> tuple[Path, str, str]:
+    """Returns (dxf path, converter name, converter version). When ODA fails and LibreDWG is used
+    instead, ODA's reason is appended to `notes`."""
     suffix = src.suffix.lower()
     if suffix == ".dxf":
         return src, "none", ""
@@ -89,7 +103,48 @@ def to_dxf(src: Path, out_dir: Path) -> tuple[Path, str, str]:
             return _oda(src, out_dir, exe), "ODAFileConverter", oda_version()
         except ConversionError as e:
             oda_error = e
+            if notes is not None:
+                notes.append(f"ODA File Converter failed ({e}); LibreDWG was used instead, which reads newer "
+                             "AutoCAD files less reliably.")
     try:
         return libredwg.to_dxf(src, out_dir), "LibreDWG dwg2dxf", ""
     except libredwg.ConversionError as e:
         raise ConversionError(str(oda_error or e)) from e
+
+
+def self_test() -> int:
+    """Docker build check: a real DXF → DWG → DXF round trip through ODA File Converter."""
+    import ezdxf
+
+    exe = oda_executable()
+    if not exe:
+        print("ODA self-test: ODAFileConverter not found on PATH")
+        return 1
+    with tempfile.TemporaryDirectory() as tmp:
+        t = Path(tmp)
+        (t / "in").mkdir()
+        (t / "dwg").mkdir()
+        doc = ezdxf.new()
+        doc.modelspace().add_text("16#@200 C/C", dxfattribs={"insert": (0, 0), "height": 100})
+        doc.saveas(t / "in" / "test.dxf")
+        proc = _run_oda(exe, t / "in", t / "dwg", "DWG", "*.DXF")
+        dwg = next(iter((t / "dwg").glob("*.dwg")), None)
+        if dwg is None:
+            print("ODA self-test: DXF → DWG failed:", _tail(proc))
+            return 1
+        notes: list[str] = []
+        out, name, version = to_dxf(dwg, t, notes)
+        texts = [e.dxf.text for e in ezdxf.readfile(out).modelspace().query("TEXT")]
+        if name != "ODAFileConverter" or texts != ["16#@200 C/C"]:
+            print("ODA self-test: DWG → DXF failed:", name, notes, texts)
+            return 1
+    print(f"ODA self-test passed (ODA File Converter {version})")
+    return 0
+
+
+if __name__ == "__main__":
+    import sys
+
+    if sys.argv[1:] == ["--self-test"]:
+        raise SystemExit(self_test())
+    print("usage: python -m app.services.bbs.convert --self-test")

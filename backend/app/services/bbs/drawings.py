@@ -278,9 +278,10 @@ def _pipeline(db: Session, d: BbsDrawing, task_id: int) -> None:
 
     src = root() / d.dwg_path
     _set(db, d, task_id, "converting", 10)
+    convert_notes: list[str] = []
     with tasks.convert_slot:
         try:
-            dxf, name, version = convert.to_dxf(src, _dir(d))
+            dxf, name, version = convert.to_dxf(src, _dir(d), convert_notes)
         except convert.ConversionError as e:
             raise StageError(str(e))
     d.dxf_path, d.converter, d.converter_version = _rel(dxf), name, version
@@ -288,8 +289,10 @@ def _pipeline(db: Session, d: BbsDrawing, task_id: int) -> None:
     try:
         doc, auditor = recover.readfile(str(dxf))
     except Exception as e:
-        raise StageError(f"The DXF couldn't be opened ({type(e).__name__}).")
+        why = f" {convert_notes[0]}" if convert_notes else ""
+        raise StageError(f"The converted drawing couldn't be opened ({type(e).__name__}).{why}")
     warnings = [w for w in (d.warnings_json or []) if w.get("code") == "floor"]
+    warnings += [{"code": "converter", "message": n} for n in convert_notes]
     if auditor.has_errors:
         log.warning("bbs drawing %s: %d DXF audit errors", d.id, len(auditor.errors))
         warnings.append({"code": "audit", "message": f"{len(auditor.errors)} drawing errors were repaired "
