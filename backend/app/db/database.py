@@ -70,6 +70,22 @@ def _drop_legacy_qs_projects() -> None:
 
 _BACKEND_DIR = Path(__file__).resolve().parent.parent.parent
 BASELINE_REVISION = "0001"
+# Tables added by migrations after the baseline (created by those migrations, never create_all).
+_POST_BASELINE_TABLES = {
+    "bbs_consultants", "bbs_consultant_profiles", "bbs_project_settings", "bbs_drawings", "bbs_sheets",
+    "bbs_tasks", "bbs_members", "bbs_member_facts", "bbs_requirements", "bbs_runs", "bbs_bars",
+    "bbs_corrections",
+}
+
+
+def baseline_tables() -> list:
+    return [t for t in Base.metadata.sorted_tables if t.name not in _POST_BASELINE_TABLES]
+
+
+def head_revision() -> str:
+    from alembic.script import ScriptDirectory
+
+    return ScriptDirectory.from_config(_alembic_config()).get_current_head()
 
 
 def _alembic_config():
@@ -95,7 +111,8 @@ def init_db() -> None:
     tables = set(inspect(engine).get_table_names())
     if tables - {"alembic_version"} and "alembic_version" not in tables:
         _drop_legacy_qs_projects()
-        Base.metadata.create_all(bind=engine)
+        # only the baseline schema; later tables come from their own migrations
+        Base.metadata.create_all(bind=engine, tables=baseline_tables())
         _migrate_pm_activities()
         _migrate_takeoff_jobs()
         command.stamp(cfg, BASELINE_REVISION)

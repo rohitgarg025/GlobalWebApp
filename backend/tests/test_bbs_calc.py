@@ -1,0 +1,246 @@
+"""BBS calculation engine: every formula against hand calculations.
+
+Defaults unless stated: M25, Fe500 deformed, covers beam 25 / column 40 / footing 50 /
+slab 20, bend deductions 1d/2d/3d/4d, link hook max(6d, 65), rounding 5 mm, stock 12 m.
+Run: python -m unittest discover -s tests
+"""
+import unittest
+
+from app.services.bbs.calc import BbsSettings, MemberSpec, RebarGroup, SpecError, generate, totals
+from app.services.bbs.calc.members import zoned_count
+from app.services.bbs.calc.rules import (
+    Trace, count_by_spacing, development_length, lap_length, round_to, stock_laps, unit_weight,
+)
+from app.services.bbs.calc.shapes import SHAPES, get_shape
+
+S = BbsSettings()
+
+
+def cut(shape, params, dia, s=S):
+    return get_shape(shape).cut_length(params, dia, s, Trace())
+
+
+class RuleTests(unittest.TestCase):
+    def test_unit_weight_table(self):
+        for d, w in {8: 0.395, 10: 0.617, 12: 0.889, 16: 1.580, 20: 2.469, 25: 3.858, 32: 6.321}.items():
+            self.assertAlmostEqual(unit_weight(d), w, places=3, msg=d)
+
+    def test_development_length(self):
+        # τbd = 1.4 × 1.6 = 2.24 ; Ld = 16 × 435 / (4 × 2.24)
+        self.assertAlmostEqual(development_length(16, S), 776.786, places=2)
+        # compression: τbd × 1.25 = 2.8
+        self.assertAlmostEqual(development_length(16, S, compression=True), 621.429, places=2)
+        # M20 Fe415: 12 × 361.05 / (4 × 1.92)
+        s = BbsSettings(concrete_grade="M20", steel_grade="Fe415")
+        self.assertAlmostEqual(development_length(12, s), 564.14, places=1)
+
+    def test_lap_rules(self):
+        self.assertAlmostEqual(lap_length(16, S), 776.786, places=2)          # Ld > 30φ
+        self.assertAlmostEqual(lap_length(16, S, compression=True), 621.429, places=2)
+        flat = BbsSettings(lap_rule={"mode": "flat", "flat_factor": 50})
+        self.assertEqual(lap_length(16, flat), 800)
+        # minimum governs: very low Ld would still give 30φ
+        weak = BbsSettings(lap_rule={"tension_min_d": 60})
+        self.assertEqual(lap_length(10, weak), 600)
+
+    def test_counts_and_rounding(self):
+        self.assertEqual(count_by_spacing(4131, 200), 22)
+        self.assertEqual(count_by_spacing(1000, 100), 11)
+        self.assertEqual(round_to(1162, 5), 1160)
+        self.assertEqual(round_to(1162.5, 5), 1165)
+        self.assertEqual(round_to(5536, 5), 5535)
+
+    def test_zoned_count_no_double_counting(self):
+        # 3900 between first and last link, 850 zones at 100, middle 2200 at 150
+        n, info = zoned_count(3900, 100, 150, 850)
+        self.assertEqual((info["end_count"], info["mid_count"], n), (10, 14, 34))
+        # zones overlap → all at the close spacing
+        self.assertEqual(zoned_count(1000, 100, 150, 600)[0], 11)
+
+    def test_stock_laps(self):
+        self.assertEqual(stock_laps(8000, 12000, 800), (0, [8000]))
+        n, pieces = stock_laps(20000, 12000, 768)
+        self.assertEqual((n, pieces), (1, [12000, 8768]))
+
+
+class ShapeTests(unittest.TestCase):
+    def test_straight_with_hooks(self):
+        self.assertEqual(cut("straight", {"A": 3000}, 12), 3000)
+        self.assertEqual(cut("straight", {"A": 3000, "hooks": 2}, 12), 3000 + 2 * 9 * 12)
+
+    def test_l_and_u(self):
+        self.assertEqual(cut("l_bar", {"A": 300, "B": 2000}, 16), 2268)
+        self.assertEqual(cut("u_bar", {"A": 300, "B": 5000, "C": 300}, 16), 5536)
+
+    def test_crank(self):
+        self.assertAlmostEqual(cut("crank", {"A": 4000, "H": 110, "n": 2}, 10), 4092.4)
+        self.assertAlmostEqual(cut("crank", {"A": 4000, "H": 110, "B": 100}, 10), 4092.4 + 200 - 40)
+
+    def test_link_simplified(self):
+        # 230×450 beam, c 25, 8φ: a 172, b 392; 2(564) + 2×65 − 3×16 − 2×24
+        self.assertEqual(cut("link", {"A": 172, "B": 392}, 8), 1162)
+
+    def test_link_full_form(self):
+        s = BbsSettings(link_formula="full")
+        # R = 2×8 + 4 = 20 ; 1128 − 160 + 3π·20 + 130
+        self.assertAlmostEqual(cut("link", {"A": 172, "B": 392}, 8, s), 1286.496, places=2)
+
+    def test_link_1993_edition_hooks(self):
+        s = S.for_edition("IS13920:1993")
+        self.assertEqual(cut("link", {"A": 172, "B": 392}, 8, s), 1128 + 160 - 96)
+
+    def test_every_shape_has_a_sketch(self):
+        for sh in SHAPES.values():
+            p = {k: 100 for k in sh.params}
+            self.assertTrue(sh.svg(p).startswith("<svg"), sh.key)
+
+
+def beam(**kw):
+    g = {"width": 230, "depth": 450, "clear_span": 4000, "support_left": 230, "support_right": 230}
+    groups = [
+        RebarGroup(role="top", dia=12, nos=2),
+        RebarGroup(role="bottom", dia=16, nos=3),
+        RebarGroup(role="stirrup", dia=8, spacing_mm=150, confinement_spacing_mm=100),
+    ]
+    return MemberSpec(**{"member_type": "beam", "member_code": "b1", "count": 2, "geometry": g,
+                         "groups": groups, **kw})
+
+
+class BeamTests(unittest.TestCase):
+    def test_beam_bbs(self):
+        rows = {r.bar_mark: r for r in generate([beam()], S)}
+        top, bot, stir = rows["B1-1"], rows["B1-2"], rows["B1-3"]
+        # run 230 + 4000 + 230 − 50 = 4410, legs 450 − 50 = 400
+        self.assertEqual(top.shape_key, "u_bar")
+        self.assertEqual(top.params, {"A": 400, "B": 4410, "C": 400})
+        self.assertEqual(top.cut_length_mm, 5160)       # 5210 − 48 = 5162 → 5160
+        self.assertEqual(top.nos, 4)
+        self.assertEqual(top.total_length_m, 20.64)
+        self.assertEqual(top.weight_kg, 18.35)
+        self.assertEqual(bot.cut_length_mm, 5145)        # 5210 − 64 = 5146 → 5145
+        self.assertEqual(bot.weight_kg, 48.78)           # 30.87 m × 1.5802
+        self.assertEqual(stir.cut_length_mm, 1160)
+        self.assertEqual(stir.nos_per_member, 34)
+        self.assertEqual(stir.weight_kg, 31.16)          # 68 × 1.16 m × 0.3951
+        self.assertFalse(any(r.flags for r in rows.values()))
+        self.assertEqual(totals(list(rows.values()))["total_kg"], 98.29)
+
+    def test_every_row_has_a_trace(self):
+        for r in generate([beam()], S):
+            rules = [s["rule"] for s in r.trace]
+            self.assertIn("Rounding", rules)
+            self.assertIn("IS 1786 weight", rules)
+
+    def test_crowded_layer_is_flagged(self):
+        b = beam(groups=[RebarGroup(role="bottom", dia=25, nos=5)])
+        (row,) = generate([b], S)
+        self.assertEqual(row.flags[0]["code"], "bars_fit")
+
+    def test_extra_top_and_straight_ends(self):
+        b = beam(groups=[RebarGroup(role="extra_top_left", dia=16, nos=2),
+                         RebarGroup(role="top", dia=12, nos=2, end_left="straight", end_right="straight")])
+        extra, top = generate([b], S)
+        # 230 − 25 + 0.33 × 4000 = 1525, leg 400
+        self.assertEqual(extra.params, {"A": 400, "B": 1525})
+        self.assertEqual(extra.cut_length_mm, 1895)       # 1925 − 32 = 1893 → 1895
+        self.assertEqual((top.shape_key, top.cut_length_mm), ("straight", 4410))
+
+    def test_long_bar_gets_a_lap(self):
+        b = beam(geometry={"width": 300, "depth": 600, "clear_span": 14500, "support_left": 300,
+                           "support_right": 300},
+                 groups=[RebarGroup(role="bottom", dia=16, nos=2, end_left="straight", end_right="straight")])
+        (row,) = generate([b], S)
+        # 15050 straight → 1 lap of 776.79 → 15826.79 → 15825
+        self.assertEqual(row.laps, 1)
+        self.assertEqual(row.cut_length_mm, 15825)
+
+    def test_four_legged_needs_inner_width(self):
+        b = beam(groups=[RebarGroup(role="stirrup", dia=8, legs=4, spacing_mm=150)])
+        outer, inner = generate([b], S)
+        self.assertEqual(outer.flags, [])
+        self.assertEqual(inner.flags[0]["code"], "inner_link_width")
+        b = beam(groups=[RebarGroup(role="stirrup", dia=8, legs=4, spacing_mm=150, inner_link_width_mm=80)])
+        self.assertEqual(generate([b], S)[1].flags, [])
+
+    def test_missing_values_are_errors_not_guesses(self):
+        b = beam(groups=[RebarGroup(role="top", dia=12), RebarGroup(role="stirrup", dia=8),
+                         RebarGroup(role="bottom", dia=14, nos=2)])
+        top, stir, bot = generate([b], S)
+        self.assertEqual(top.flags[0]["code"], "nos_missing")
+        self.assertEqual(stir.flags[0]["code"], "spacing_missing")
+        self.assertIn("dia", [f["code"] for f in bot.flags])
+
+    def test_bad_input_is_rejected(self):
+        with self.assertRaises(SpecError):
+            generate([beam(geometry={"width": 230})], S)
+        with self.assertRaises(SpecError):
+            generate([beam(groups=[RebarGroup(role="tie", dia=8, spacing_mm=100)])], S)
+
+    def test_low_confidence_blocks(self):
+        b = beam(groups=[RebarGroup(role="top", dia=12, nos=2, confidence=0.5),
+                         RebarGroup(role="bottom", dia=12, nos=2, confidence=0.8)])
+        low, mid = generate([b], S)
+        self.assertEqual(low.flags[0]["severity"], "error")
+        self.assertEqual(mid.flags[0]["severity"], "review")
+
+
+class ColumnTests(unittest.TestCase):
+    def test_column_bbs(self):
+        c = MemberSpec(member_type="column", member_code="C1",
+                       geometry={"width": 300, "depth": 450, "height": 3000, "beam_depth": 450},
+                       groups=[RebarGroup(role="vertical", dia=16, nos=6),
+                               RebarGroup(role="tie", dia=8, spacing_mm=150, confinement_spacing_mm=100)])
+        vert, tie = generate([c], S)
+        self.assertEqual(vert.cut_length_mm, 3775)       # 3000 + 776.79
+        # a = 300 − 80 − 8 = 212, b = 362 ; 2(574) + 130 − 96 = 1182 → 1180
+        self.assertEqual(tie.params, {"A": 212, "B": 362})
+        self.assertEqual(tie.cut_length_mm, 1180)
+        # hc 2550, lo 450 ; 2450 between ends ; zones 400 → 5 + 5 + 10, joint ⌈450/100⌉ = 5
+        self.assertEqual(tie.nos_per_member, 25)
+
+    def test_top_storey_and_minimums(self):
+        c = MemberSpec(member_type="column", member_code="C2",
+                       geometry={"width": 230, "depth": 230, "height": 3000, "lap_above": 0},
+                       groups=[RebarGroup(role="vertical", dia=10, nos=3)])
+        (v,) = generate([c], S)
+        self.assertEqual(v.params, {"A": 120, "B": 2960})
+        self.assertEqual({f["code"] for f in v.flags}, {"min_bars", "min_dia"})
+
+
+class FootingSlabTests(unittest.TestCase):
+    def test_footing_mesh(self):
+        f = MemberSpec(member_type="footing", member_code="F1",
+                       geometry={"length": 1500, "width": 1500, "depth": 450},
+                       groups=[RebarGroup(role="bottom_x", dia=12, spacing_mm=150)])
+        (row,) = generate([f], S)
+        self.assertEqual(row.nos_per_member, 11)          # ⌈1400/150⌉ + 1
+        self.assertEqual(row.params, {"A": 350, "B": 1400, "C": 350})
+        self.assertEqual(row.cut_length_mm, 2050)          # 2100 − 48 = 2052
+
+    def test_slab_alternate_cranks(self):
+        sl = MemberSpec(member_type="slab", member_code="S1",
+                        geometry={"span_x": 3000, "span_y": 4500, "depth": 125, "support_x": 230},
+                        groups=[RebarGroup(role="bottom_x", dia=10, spacing_mm=150, alternate_cranked=True)])
+        crank, straight = generate([sl], S)
+        self.assertEqual((crank.nos_per_member, straight.nos_per_member), (16, 15))
+        self.assertEqual(crank.params, {"A": 3420, "H": 75, "n": 2})
+        self.assertEqual(crank.cut_length_mm, 3485)        # 3420 + 2 × 0.42 × 75 = 3483
+        self.assertEqual(straight.cut_length_mm, 3420)
+
+    def test_slab_spacing_limit(self):
+        sl = MemberSpec(member_type="slab", member_code="S2",
+                        geometry={"span_x": 3000, "span_y": 4500, "depth": 100},
+                        groups=[RebarGroup(role="bottom_x", dia=10, spacing_mm=350)])
+        (row,) = generate([sl], S)
+        self.assertEqual(row.flags[0]["code"], "spacing_limit")
+
+
+class DeterminismTests(unittest.TestCase):
+    def test_same_input_same_output(self):
+        a = [r.model_dump() for r in generate([beam()], S)]
+        b = [r.model_dump() for r in generate([beam()], S)]
+        self.assertEqual(a, b)
+
+
+if __name__ == "__main__":
+    unittest.main()
