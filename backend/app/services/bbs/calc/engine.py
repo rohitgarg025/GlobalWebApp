@@ -73,7 +73,13 @@ def finish(m: MemberSpec, p: Piece, mark: str, s: BbsSettings) -> BarRow:
         flags.append(flag("shape", str(e), "error"))
 
     laps, pieces = 0, [raw]
-    if raw > s.stock_length_mm and shape.key != "link":
+    if p.forced_laps:
+        lap = lap_length(p.dia, s, p.compression_lap, t, m.member_type)
+        laps = p.forced_laps
+        raw += laps * lap
+        t.add("Laps given (construction lifts / closing lap)", "L += n·lap", raw, laps=laps, lap=lap)
+        pieces = [raw]
+    elif p.forced_laps is None and raw > s.stock_length_mm and shape.key != "link":
         lap = lap_length(p.dia, s, p.compression_lap, t, m.member_type)
         try:
             laps, pieces = stock_laps(raw, s.stock_length_mm, lap)

@@ -254,7 +254,8 @@ class DefaultsTests(unittest.TestCase):
     def test_code_covers_and_grades(self):
         self.assertEqual((D.concrete_grade, D.steel_grade, D.exposure), ("M25", "Fe500D", "moderate"))
         self.assertEqual(D.cover_mm, {"beam": 30, "slab": 30, "staircase": 30, "other": 30, "column": 40,
-                                      "footing": 50, "raft": 50, "wall": 40})
+                                      "footing": 50, "raft": 50, "pedestal": 50, "pit": 50,
+                                      "wall": 40})
         severe = BbsSettings(exposure="severe")
         self.assertEqual((severe.cover("beam"), severe.cover("column"), severe.cover("footing")), (45, 45, 50))
         self.assertEqual(D.shape_codes["u_bar"], "U")
@@ -332,6 +333,81 @@ class DefaultsTests(unittest.TestCase):
         sl = MemberSpec(member_type="slab", member_code="S3", geometry={"span_x": 3000, "span_y": 4000, "depth": 100},
                         groups=[RebarGroup(role="bottom_x", dia=16, spacing_mm=150)])
         self.assertIn("slab_dia", [f["code"] for f in generate([sl], D)[0].flags])
+
+
+class ElementTests(unittest.TestCase):
+    """Pedestals, walls, pits / sumps, rings, chairs and site-style bar rows (made-up sizes,
+    hand calculated; IS 456 Ld/laps for M25 Fe500D unless a lap table is set)."""
+
+    def test_pedestal_interior_and_edge(self):
+        s = BbsSettings(lap_rule={"mode": "table", "table": {"M25": 50}})
+        geo = {"size_x": 4000, "size_y": 4000, "raft_depth": 400, "drop": 500, "top_height": 300,
+               "edge_projection": 150}
+        m = MemberSpec(member_type="pedestal", member_code="P1", geometry=geo,
+                       groups=[RebarGroup(role="bottom_x", dia=16, spacing_mm=200),
+                               RebarGroup(role="top_x", dia=12, spacing_mm=200),
+                               RebarGroup(role="slope_tie", dia=16)])
+        bottom, top, tie = generate([m], s)
+        # flat 4000 − 2×500 = 3000 → a 2900; rise 500 + 400 − 100 − 16 = 784 → slope 1109; Ld 50φ = 800
+        self.assertEqual(bottom.params, {"A": 2900, "B": 3818, "C": 0, "N90": 0, "N45": 4})
+        self.assertEqual((bottom.shape_code, bottom.cut_length_mm, bottom.nos), ("PD", 6655, 16))  # 6654
+        # legs to raft bottom 300 + 400 − 100 = 600 ; 2900 + 1200 − 48 = 4052
+        self.assertEqual((top.params["A"], top.cut_length_mm), (600, 4050))
+        # 3 per sloped face × 4 faces ; a = 3000 + 500 − 100 = 3400, legs 200 → 3800 − 64
+        self.assertEqual((tie.nos, tie.cut_length_mm), (12, 3735))
+        edge = MemberSpec(member_type="pedestal", member_code="P2", geometry={**geo, "edge_e": 1},
+                          groups=[RebarGroup(role="bottom_x", dia=16, spacing_mm=200),
+                                  RebarGroup(role="slope_tie", dia=16)])
+        b2, t2 = generate([edge], s)
+        # flat 3000 + (500 + 150) = 3650 → a 3550 ; one slope 1909 ; up-leg 500 + 400 − 100 = 800
+        self.assertEqual(b2.params, {"A": 3550, "B": 1909, "C": 800, "N90": 1, "N45": 2})
+        self.assertEqual(b2.cut_length_mm, 6195)                      # 6259 − 32 − 32
+        self.assertEqual(t2.nos, 9)                                   # 3 sloped faces
+
+    def test_wall_lifts_and_return_anchorage(self):
+        m = MemberSpec(member_type="wall", member_code="W1",
+                       geometry={"length": 10000, "height": 3000, "base_depth": 400, "base_cover": 50,
+                                 "top_cover": 25},
+                       groups=[RebarGroup(role="vertical", dia=12, spacing_mm=150, laps=1),
+                               RebarGroup(role="horizontal", dia=10, spacing_mm=200)])
+        v, h = generate([m], D)
+        # a = 3000 + 400 − 50 − 25 = 3325, legs 300 ; + 1 lap 582.6 ; 3325 + 600 − 48 + 582.6
+        self.assertEqual((v.params, v.laps, v.cut_length_mm), ({"A": 300, "B": 3325, "C": 300}, 1, 4460))
+        self.assertEqual(v.nos, 136)                                  # (⌈9920/150⌉ + 1) × 2 faces
+        # a = 10000 − 80 ; legs Ld 10φ = 485.5 into the returns ; 9920 + 971 − 40
+        self.assertEqual((h.cut_length_mm, h.nos), (10850, 32))        # (⌈2920/200⌉ + 1) × 2
+
+    def test_pit_base_verticals_and_rings(self):
+        m = MemberSpec(member_type="pit", member_code="SUMP",
+                       geometry={"length": 3000, "width": 2000, "wall_thickness": 200, "base_thickness": 400,
+                                 "wall_height": 2400},
+                       groups=[RebarGroup(role="base_bottom_x", dia=16, spacing_mm=200),
+                               RebarGroup(role="outer_vertical", dia=12, spacing_mm=150),
+                               RebarGroup(role="ring", dia=10, spacing_mm=200)])
+        base, vert, ring = generate([m], D)
+        self.assertEqual((base.params, base.cut_length_mm, base.nos), ({"A": 300, "B": 2900, "C": 300}, 3435, 11))
+        # perimeter 10000, closed loop: ⌈10000/150⌉ = 67 ; a 2400 − 100, leg 400 − 100 → 2600 − 24
+        self.assertEqual((vert.nos, vert.cut_length_mm), (67, 2575))
+        # centre-line perimeter 2(2800 + 1800) = 9200 + one closing lap 485.5
+        self.assertEqual((ring.shape_code, ring.laps, ring.cut_length_mm, ring.nos), ("RG", 1, 9685, 11))
+
+    def test_chairs_added_for_raft_top_mat(self):
+        m = MemberSpec(member_type="raft", member_code="R1", geometry={"length": 20000, "width": 10000, "depth": 450},
+                       groups=[RebarGroup(role="bottom_x", dia=16, spacing_mm=200),
+                               RebarGroup(role="top_x", dia=16, spacing_mm=200)])
+        chair = generate([m], D)[-1]
+        # 200 m² at 1 m → 200 ; height 450 − 100 − 32 = 318 ; 300 + 636 + 300 − 4 × 24
+        self.assertEqual((chair.shape_code, chair.nos, chair.dia_mm, chair.cut_length_mm), ("CH", 200, 12, 1140))
+        self.assertEqual(chair.flags[0]["code"], "auto_chairs")
+        no_chairs = generate([m], BbsSettings(auto_chairs=False))
+        self.assertEqual(len(no_chairs), 2)
+
+    def test_site_style_bar_row(self):
+        m = MemberSpec(member_type="raft", member_code="R2", geometry={"length": 5000, "width": 3000, "depth": 450},
+                       groups=[RebarGroup(role="bars", dia=12, length_mm=5000, run_covers=2, spacing_mm=200,
+                                          distribution_mm=3000, distribution_covers=0, plus_one=False)])
+        (row,) = generate([m], D)
+        self.assertEqual((row.params, row.nos), ({"A": 4900}, 15))
 
 
 class DeterminismTests(unittest.TestCase):

@@ -294,7 +294,7 @@ class BbsApiTests(unittest.TestCase):
     def test_catalog(self):
         c = self.client.get("/api/bbs/catalog").json()
         self.assertIn("beam", [t["type"] for t in c["member_types"]])
-        self.assertEqual({s["key"] for s in c["shapes"]}, {"straight", "l_bar", "u_bar", "crank", "link"})
+        self.assertEqual({s["key"] for s in c["shapes"]}, {"straight", "l_bar", "u_bar", "crank", "link", "bent", "ring", "chair"})
         self.assertIn("misread", [r["code"] for r in c["reason_codes"]])
 
 

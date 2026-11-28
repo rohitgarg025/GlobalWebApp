@@ -23,7 +23,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
-MEMBER_TYPES = ("beam", "column", "footing", "raft", "slab", "wall", "staircase", "other")
+MEMBER_TYPES = ("beam", "column", "footing", "raft", "pedestal", "pit", "slab", "wall", "staircase", "other")
 
 # IS 456:2000 cl. 26.2.1.1 — design bond stress for plain bars in tension (N/mm²).
 # Deformed bars (IS 1786) +60 %, bars in compression +25 %.
@@ -45,6 +45,8 @@ def covers_for(exposure: str) -> dict[str, float]:
         "column": max(base, 40),             # cl. 26.4.2.1
         "footing": max(base, 50),            # cl. 26.4.2.2
         "raft": max(base, 50),
+        "pedestal": max(base, 50),           # part of the raft / footing
+        "pit": max(base, 50),                # lift pits, sumps: earth and water faces
         "wall": max(base, 40),               # earth-retaining face
     }
 
@@ -105,9 +107,19 @@ class BbsSettings(BaseModel):
     # footing / raft mesh end legs; None = D − 2c (bent up/down through the full depth)
     mesh_end_leg_mm: float | None = None
     first_link_offset_mm: float = 50
+    # walls: bottom L-leg into the raft and top bend into the slab (drawing edge details; site 300)
+    wall_leg_mm: float = 300
+    # chairs under raft / footing top mats (site practice, not on drawings)
+    auto_chairs: bool = True
+    chair_dia: int = 12
+    chair_spacing_mm: float = 1000
+    chair_length_mm: float | None = None   # fixed cut length; None = top 300 + 2 legs + 2 feet 150
+    # pedestal slope ties / raft edge legs when the drawing gives no length
+    tie_leg_mm: float = 200
     min_clear_spacing_mm: float = 25
     shape_codes: dict[str, str] = Field(default_factory=lambda: {
-        "straight": "S", "l_bar": "L", "u_bar": "U", "crank": "CR", "link": "ST"})
+        "straight": "S", "l_bar": "L", "u_bar": "U", "crank": "CR", "link": "ST", "bent": "PD", "ring": "RG",
+        "chair": "CH"})
     # confidence thresholds (Phase 2 learning loop); below `review` blocks, below `auto` needs review
     confidence_auto: float = 0.9
     confidence_review: float = 0.6

@@ -15,17 +15,22 @@ from pydantic import BaseModel, Field, field_validator
 from app.services.bbs.calc.rules import Trace, count_by_spacing, development_length, lap_length
 from app.services.bbs.calc.settings import BbsSettings
 
-MemberType = Literal["beam", "column", "footing", "raft", "slab", "wall", "staircase", "other"]
+MemberType = Literal["beam", "column", "footing", "raft", "pedestal", "pit", "slab", "wall", "staircase", "other"]
 
 ROLES: dict[str, tuple[str, ...]] = {
-    "beam": ("top", "bottom", "extra_top_left", "extra_top_right", "extra_bottom", "side_face", "stirrup", "custom"),
-    "column": ("vertical", "tie", "custom"),
-    "footing": ("bottom_x", "bottom_y", "top_x", "top_y", "custom"),
-    "raft": ("bottom_x", "bottom_y", "top_x", "top_y", "custom"),
-    "slab": ("bottom_x", "bottom_y", "top_x", "top_y", "custom"),
-    "wall": ("custom",),
-    "staircase": ("custom",),
-    "other": ("custom",),
+    "beam": ("top", "bottom", "extra_top_left", "extra_top_right", "extra_bottom", "side_face", "stirrup",
+             "bars", "custom"),
+    "column": ("vertical", "tie", "bars", "custom"),
+    "footing": ("bottom_x", "bottom_y", "top_x", "top_y", "chair", "bars", "custom"),
+    "raft": ("bottom_x", "bottom_y", "top_x", "top_y", "chair", "bars", "custom"),
+    "pedestal": ("bottom_x", "bottom_y", "slope_tie", "extra_x", "extra_y", "top_x", "top_y", "top_tie",
+                 "bars", "custom"),
+    "pit": ("base_bottom_x", "base_bottom_y", "base_top_x", "base_top_y", "outer_vertical", "inner_vertical",
+            "ring", "cover_x", "cover_y", "bars", "custom"),
+    "slab": ("bottom_x", "bottom_y", "top_x", "top_y", "bars", "custom"),
+    "wall": ("vertical", "horizontal", "bars", "custom"),
+    "staircase": ("bars", "custom"),
+    "other": ("bars", "custom"),
 }
 
 GEOMETRY: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
@@ -33,9 +38,18 @@ GEOMETRY: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     "beam": (("width", "depth", "clear_span", "support_left", "support_right"), ()),
     "column": (("width", "depth", "height"), ("beam_depth", "lap_above")),
     "footing": (("length", "width", "depth"), ()),
-    "raft": (("length", "width", "depth"), ()),
+    "raft": (("length", "width", "depth"), ("area_m2",)),
+    # frustum under the raft: plan size at the raft soffit, drop below it, 45° sides
+    "pedestal": (("size_x", "size_y", "raft_depth"),
+                 ("drop", "slope_run", "slope_rise", "top_height", "top_x", "top_y", "extra_x", "extra_y",
+                  "edge_n", "edge_s", "edge_e", "edge_w", "edge_projection", "edge_leg")),
+    # box below the raft (lift pit, sump): outer plan of the base, wall height from base bottom
+    "pit": (("length", "width", "wall_thickness", "base_thickness", "wall_height"),
+            ("depth", "top_cover", "cover_slab_cover")),
     "slab": (("span_x", "span_y", "depth"), ("support_x", "support_y")),
-    "wall": ((), ()), "staircase": ((), ()), "other": ((), ()),
+    # wall height: raft top to slab top; base_depth: raft it starts in
+    "wall": (("length", "height"), ("thickness", "base_depth", "base_cover", "top_cover")),
+    "staircase": ((), ()), "other": ((), ()),
 }
 
 ROLE_LABEL = {
@@ -43,7 +57,12 @@ ROLE_LABEL = {
     "extra_top_right": "Extra top, right support", "extra_bottom": "Extra bottom", "side_face": "Side face",
     "stirrup": "Stirrup", "vertical": "Vertical bar", "tie": "Tie", "bottom_x": "Bottom, X direction",
     "bottom_y": "Bottom, Y direction", "top_x": "Top, X direction", "top_y": "Top, Y direction",
-    "custom": "Bar",
+    "custom": "Bar", "bars": "Bars", "chair": "Chairs (top mat support)",
+    "slope_tie": "Slope tie bars", "extra_x": "Bottom extra, X direction", "extra_y": "Bottom extra, Y direction",
+    "top_tie": "Top pedestal side ties", "horizontal": "Horizontal bars",
+    "base_bottom_x": "Base bottom, X", "base_bottom_y": "Base bottom, Y", "base_top_x": "Base top, X",
+    "base_top_y": "Base top, Y", "outer_vertical": "Outer face verticals", "inner_vertical": "Inner face verticals",
+    "ring": "Horizontal rings", "cover_x": "Cover slab, X", "cover_y": "Cover slab, Y",
 }
 
 
@@ -72,6 +91,15 @@ class RebarGroup(BaseModel):
     length_mm: float | None = Field(default=None, gt=0)  # override the bar run
     alternate_cranked: bool = False
     compression_lap: bool = False
+    # the columns of a site BBS row, for drawings that detail bars this way
+    end_leg2_mm: float | None = Field(default=None, ge=0)     # second leg (c) when it differs
+    faces: int | None = Field(default=None, ge=1)              # layers / faces
+    laps: int | None = Field(default=None, ge=0)               # laps given (construction lifts, closing lap)
+    perimeter_mm: float | None = Field(default=None, gt=0)     # rings / perimeter verticals
+    distribution_mm: float | None = Field(default=None, gt=0)  # length the bars are spread over
+    distribution_covers: int | None = Field(default=None, ge=0, le=2)  # covers deducted from it (default 2)
+    plus_one: bool | None = None                               # +1 bar (False for closed loops)
+    run_covers: int | None = Field(default=None, ge=0, le=2)   # "bars": covers deducted from length_mm
     shape: str | None = None                            # custom bars
     params: dict[str, float] | None = None
     mark: str | None = None
@@ -122,6 +150,7 @@ class Piece(BaseModel):
     trace: list[dict] = Field(default_factory=list)
     confidence: float = 1.0
     source_fact_id: int | None = None
+    forced_laps: int | None = None
 
 
 def flag(code: str, message: str, severity: str = "review") -> dict:
@@ -302,7 +331,7 @@ def _beam(m: MemberSpec, s: BbsSettings) -> list[Piece]:
                 _spacing_check(flags, "Link", grp.spacing_mm, d_eff / 2, "IS 13920 cl. 6.3.5: d/2")
             out.extend(_links(grp, a, b, n, flags, t, label))
         else:
-            out.append(_custom(grp, label))
+            out.extend(_generic(m, grp, s, label))
     return out
 
 
@@ -372,7 +401,7 @@ def _column(m: MemberSpec, s: BbsSettings) -> list[Piece]:
                                    "IS 456 cl. 26.5.3.2: least dimension, 16φ, 300 mm")
             out.extend(_links(grp, a, b, n, flags, t, label))
         else:
-            out.append(_custom(grp, label))
+            out.extend(_generic(m, grp, s, label))
     return out
 
 
@@ -381,20 +410,29 @@ def _mesh(m: MemberSpec, s: BbsSettings) -> list[Piece]:
     g = m.geometry
     c = s.cover(m.member_type)
     D = g["depth"]
+    mesh_dias = [x.dia for x in m.groups if x.role.startswith(("bottom", "top"))]
+    auto_chair = (m.member_type in ("raft", "footing") and s.auto_chairs and D >= 300
+                  and any(x.role.startswith("top") for x in m.groups)
+                  and not any(x.role == "chair" for x in m.groups))
     out: list[Piece] = []
     for grp in m.groups:
         t, flags = Trace(), []
         label = grp.description or ROLE_LABEL[grp.role]
-        if grp.role == "custom":
-            out.append(_custom(grp, label))
+        if grp.role in ("custom", "bars"):
+            out.extend(_generic(m, grp, s, label))
+            continue
+        if grp.role == "chair":
+            out.append(_chairs(m, grp, s, mesh_dias))
             continue
         along_x = grp.role.endswith("_x")
         if m.member_type in ("footing", "raft"):
             run = (g["length"] if along_x else g["width"]) - 2 * c
-            across = (g["width"] if along_x else g["length"]) - 2 * c
+            across = g["width"] if along_x else g["length"]
             t.add("Footing bar run", "run = side − 2c", run, side=run + 2 * c, c=c)
             default_end = "bend" if grp.role.startswith("bottom") else "straight"
+            covers = 2
         else:
+            covers = 0
             span = g["span_x"] if along_x else g["span_y"]
             sup = g.get("support_x" if along_x else "support_y") or 0
             across = g["span_y"] if along_x else g["span_x"]
@@ -416,14 +454,7 @@ def _mesh(m: MemberSpec, s: BbsSettings) -> list[Piece]:
         if grp.length_mm and not (m.member_type == "slab" and grp.role.startswith("top")):
             run = grp.length_mm
             t.add("Bar run (given)", "run = given length", run)
-        if grp.nos is not None:
-            nos = grp.nos
-        elif grp.spacing_mm:
-            nos = count_by_spacing(across, grp.spacing_mm)
-            t.add("Bars across the member", "n = ⌈W/s⌉ + 1", nos, W=across, s=grp.spacing_mm)
-        else:
-            nos = 0
-            flags.append(flag("spacing_missing", "Give the bar spacing or number of bars", "error"))
+        nos = _spread(grp, across, c, t, flags, default_covers=covers)
         left = (grp.end_left or default_end) == "bend"
         right = (grp.end_right or default_end) == "bend"
         if grp.end_leg_mm is not None:
@@ -449,7 +480,288 @@ def _mesh(m: MemberSpec, s: BbsSettings) -> list[Piece]:
         else:
             shape, params = _ends_shape(run, left, right, leg)
             out.append(_piece(grp, label, shape, params, nos, flags, t))
+    if auto_chair:
+        out.append(_chairs(m, None, s, mesh_dias))
     return out
+
+
+# ─── counting and general bars (the columns of a site BBS row) ─────────────
+
+
+def _spread(grp: RebarGroup, default_len: float, cover: float, t: Trace, flags: list, *,
+            default_faces: int = 1, default_covers: int = 2, default_plus: bool = True) -> int:
+    """Bars in a group: given nos per face, or spacing over a length less covers (+1)."""
+    faces = grp.faces or default_faces
+    if grp.nos is not None:
+        if faces > 1:
+            t.add("Bars given", "n = nos × faces", grp.nos * faces, nos=grp.nos, faces=faces)
+        return grp.nos * faces
+    if not grp.spacing_mm:
+        flags.append(flag("spacing_missing", "Give the bar spacing or number of bars", "error"))
+        return 0
+    L = grp.distribution_mm or default_len
+    if not L:
+        flags.append(flag("distribution_missing", "Length the bars are spread over is not known", "error"))
+        return 0
+    k = default_covers if grp.distribution_covers is None else grp.distribution_covers
+    plus = default_plus if grp.plus_one is None else grp.plus_one
+    n = math.ceil(round((L - k * cover) / grp.spacing_mm, 9)) + (1 if plus else 0)
+    t.add("Bars at spacing", f"n = (⌈(W − {k}c)/s⌉{' + 1' if plus else ''}) × faces", n * faces,
+          W=L, c=cover, s=grp.spacing_mm, faces=faces)
+    return n * faces
+
+
+def _legs_shape(run: float, b: float | None, c: float | None) -> tuple[str, dict]:
+    if b and c:
+        return "u_bar", {"A": b, "B": run, "C": c}
+    if b or c:
+        return "l_bar", {"A": b or c, "B": run}
+    return "straight", {"A": run}
+
+
+def _bars(m: MemberSpec, grp: RebarGroup, s: BbsSettings, label: str) -> list[Piece]:
+    """General bars: drawn length (less covers), legs, spacing over a width — like a site BBS row."""
+    cover, t, flags = s.cover(m.member_type), Trace(), []
+    if grp.shape and grp.params is not None:
+        shape, params = grp.shape, dict(grp.params)
+        t.add("Bars as drawn", "shape and dimensions as on the drawing", grp.shape)
+    elif grp.shape == "ring" and grp.perimeter_mm:
+        shape, params = "ring", {"A": grp.perimeter_mm}
+        t.add("Ring", "a = perimeter", grp.perimeter_mm)
+    else:
+        if not grp.length_mm:
+            flags.append(flag("length_missing", "Bar length not given", "error"))
+        k = grp.run_covers or 0
+        run = (grp.length_mm or 0) - k * cover
+        t.add("Bar run", f"a = length − {k}c", run, length=grp.length_mm, c=cover)
+        shape, params = _legs_shape(run, grp.end_leg_mm, grp.end_leg2_mm)
+    nos = _spread(grp, grp.distribution_mm or 0, cover, t, flags)
+    p = _piece(grp, label, shape, params, nos, flags, t)
+    if shape == "ring" and p.forced_laps is None:
+        p.forced_laps = 1
+    return [p]
+
+
+def _generic(m: MemberSpec, grp: RebarGroup, s: BbsSettings, label: str) -> list[Piece]:
+    return _bars(m, grp, s, label) if grp.role == "bars" else [_custom(grp, label)]
+
+
+def _anchorage(dia: float, s: BbsSettings, member_type: str, t: Trace) -> float:
+    """Straight anchorage Ld: the drawing's Ld / lap factor where one is given, else IS 456 Ld."""
+    if s.lap_rule.mode in ("table", "flat"):
+        return lap_length(dia, s, False, t, member_type)
+    return development_length(dia, s, False, t, member_type)
+
+
+# ─── pedestals (raft drops) ────────────────────────────────────────────────
+
+
+def _pedestal(m: MemberSpec, s: BbsSettings) -> list[Piece]:
+    """Raft pedestal: a frustum below the raft (size at the soffit, drop, 45° sides, flat bottom)
+    and / or a top pedestal above it. A side on the raft edge has no slope: the flat runs out to
+    the edge (plus the raft projection) and the bar turns up instead."""
+    g, c = m.geometry, s.cover("pedestal")
+    D = g["raft_depth"]
+    drop = g.get("drop") or 0
+    run = g.get("slope_run") if g.get("slope_run") is not None else drop
+    proj = g.get("edge_projection") or 0
+    en, es, ee, ew = (int(g.get(k) or 0) for k in ("edge_n", "edge_s", "edge_e", "edge_w"))
+    sx, sy = g["size_x"], g["size_y"]
+    has_drop = drop > 0
+    core_x, core_y = (sx - 2 * run, sy - 2 * run) if has_drop else (sx, sy)
+    flat_x = core_x + (run + proj) * (ee + ew) if has_drop else sx
+    flat_y = core_y + (run + proj) * (en + es) if has_drop else sy
+    top_x, top_y = g.get("top_x") or core_x, g.get("top_y") or core_y
+    ex_x, ex_y = g.get("extra_x") or core_x, g.get("extra_y") or core_y
+    top_h = g.get("top_height") or 0
+    out: list[Piece] = []
+    for grp in m.groups:
+        t, flags = Trace(), []
+        label = grp.description or ROLE_LABEL[grp.role]
+        if grp.role in ("bottom_x", "bottom_y"):
+            if not has_drop:
+                flags.append(flag("no_drop", "Pedestal bottom bars need a drop below the raft", "error"))
+            along_x = grp.role.endswith("_x")
+            flat, across = (flat_x, flat_y) if along_x else (flat_y, flat_x)
+            edges = (ee + ew) if along_x else (en + es)
+            sloped = 2 - edges
+            a = flat - 2 * c
+            rise = g.get("slope_rise") or (drop + D - 2 * c - grp.dia)
+            slope = round(rise * math.sqrt(2))
+            ld = _anchorage(grp.dia, s, "pedestal", t)
+            b = sloped * (slope + ld)
+            leg = grp.end_leg_mm if grp.end_leg_mm is not None else (g.get("edge_leg") or drop + D - 2 * c)
+            cc = edges * leg
+            t.add("Pedestal bar", "a = flat − 2c; b = sloped ends × (rise·√2 + Ld); c = edge ends × up-leg",
+                  a, flat=flat, c=c, sloped_ends=sloped, rise=rise, slope=slope, Ld=ld, edge_ends=edges, leg=leg)
+            params = {"A": a, "B": b, "C": cc, "N90": edges, "N45": 2 * sloped}
+            nos = _spread(grp, across, c, t, flags)
+            out.append(_piece(grp, label, "bent", params, nos, flags, t))
+        elif grp.role == "slope_tie":
+            faces = 4 - (en + es + ee + ew)
+            a = (top_x + top_y) / 2 + run - 2 * c
+            leg = grp.end_leg_mm if grp.end_leg_mm is not None else s.tie_leg_mm
+            t.add("Slope ties", "a = mean top size + run − 2c, on each sloped face", a, faces=faces, run=run, c=c)
+            per_face = grp.nos if grp.nos is not None else 3
+            if grp.nos is None:
+                flags.append(flag("tie_count", "Ties per sloped face not given — 3 taken (site practice)", "info"))
+            out.append(_piece(grp, label, "u_bar", {"A": leg, "B": a, "C": leg}, per_face * faces, flags, t))
+        elif grp.role in ("extra_x", "extra_y"):
+            along_x = grp.role.endswith("_x")
+            L, W = (ex_x, ex_y) if along_x else (ex_y, ex_x)
+            a = grp.length_mm or L - 2 * c
+            t.add("Bottom extra", "a = zone − 2c", a, zone=L, c=c)
+            nos = _spread(grp, W, c, t, flags)
+            out.append(_piece(grp, label, "straight", {"A": a}, nos, flags, t))
+        elif grp.role in ("top_x", "top_y"):
+            if not top_h:
+                flags.append(flag("top_height", "Top pedestal height not given", "error"))
+            along_x = grp.role.endswith("_x")
+            L, W = (top_x, top_y) if along_x else (top_y, top_x)
+            a = L - 2 * c
+            leg = grp.end_leg_mm if grp.end_leg_mm is not None else top_h + D - 2 * c
+            t.add("Top pedestal U-bar", "a = top size − 2c; legs to the raft bottom = top height + D − 2c",
+                  a, top=L, leg=leg, top_height=top_h, D=D, c=c)
+            nos = _spread(grp, W, c, t, flags)
+            out.append(_piece(grp, label, "u_bar", {"A": leg, "B": a, "C": leg}, nos, flags, t))
+        elif grp.role == "top_tie":
+            a = (top_x + top_y) / 2 - 2 * c
+            t.add("Top pedestal side ties", "a = mean top size − 2c", a, c=c)
+            nos = grp.nos if grp.nos is not None else 4
+            if grp.nos is None:
+                flags.append(flag("tie_count", "Side ties not given — 2 per face taken (site practice)", "info"))
+            out.append(_piece(grp, label, "straight", {"A": a}, nos * (grp.faces or 1), flags, t))
+        else:
+            out.extend(_generic(m, grp, s, label))
+    return out
+
+
+# ─── walls ─────────────────────────────────────────────────────────────────
+
+
+def _wall(m: MemberSpec, s: BbsSettings) -> list[Piece]:
+    """RC / basement wall of a running length: verticals from the raft to the slab above (lapped
+    at each construction lift), horizontals anchored into the return walls at both ends."""
+    g, c = m.geometry, s.cover("wall")
+    L, H = g["length"], g["height"]
+    base = g.get("base_depth") or 0
+    base_cover = g.get("base_cover") if g.get("base_cover") is not None else s.cover("raft")
+    top_cover = g.get("top_cover") if g.get("top_cover") is not None else s.cover("slab")
+    out: list[Piece] = []
+    for grp in m.groups:
+        t, flags = Trace(), []
+        label = grp.description or ROLE_LABEL[grp.role]
+        if grp.role == "vertical":
+            a = grp.length_mm or H + base - (base_cover if base else 0) - top_cover
+            t.add("Wall vertical", "a = height + embedment in raft − raft cover − top cover", a, H=H, base=base,
+                  base_cover=base_cover, top_cover=top_cover)
+            b = grp.end_leg_mm if grp.end_leg_mm is not None else s.wall_leg_mm
+            cc = grp.end_leg2_mm if grp.end_leg2_mm is not None else s.wall_leg_mm
+            shape, params = _legs_shape(a, b, cc)
+            nos = _spread(grp, L, c, t, flags, default_faces=2)
+            out.append(_piece(grp, label, shape, params, nos, flags, t))
+        elif grp.role == "horizontal":
+            a = grp.length_mm or L - 2 * c
+            t.add("Wall horizontal", "a = length − 2c", a, L=L, c=c)
+            if grp.end_leg_mm is None:
+                leg = _anchorage(grp.dia, s, "wall", t)
+                t.add("Anchorage into return walls", "leg = Ld at each end", leg)
+            else:
+                leg = grp.end_leg_mm
+            leg2 = grp.end_leg2_mm if grp.end_leg2_mm is not None else leg
+            shape, params = _legs_shape(a, leg, leg2)
+            nos = _spread(grp, H, c, t, flags, default_faces=2)
+            out.append(_piece(grp, label, shape, params, nos, flags, t))
+        else:
+            out.extend(_generic(m, grp, s, label))
+    return out
+
+
+# ─── pits and sumps ────────────────────────────────────────────────────────
+
+
+def _pit(m: MemberSpec, s: BbsSettings) -> list[Piece]:
+    """Lift pit / sump: base mat (U-bars with legs through the base), wall verticals around the
+    perimeter (closed loop, no +1), horizontal rings with one closing lap, optional cover slab."""
+    g, c = m.geometry, s.cover("pit")
+    Lo, Wo, tw, tb = g["length"], g["width"], g["wall_thickness"], g["base_thickness"]
+    Hw = g["wall_height"]
+    top_cover = g.get("top_cover") if g.get("top_cover") is not None else c
+    depth = g.get("depth") or (Hw - tb)
+    cs_cover = g.get("cover_slab_cover") if g.get("cover_slab_cover") is not None else s.cover("slab")
+    centre_perimeter = 2 * ((Lo - tw) + (Wo - tw))
+    outer_perimeter = 2 * (Lo + Wo)
+    out: list[Piece] = []
+    for grp in m.groups:
+        t, flags = Trace(), []
+        label = grp.description or ROLE_LABEL[grp.role]
+        r = grp.role
+        if r.startswith("base_"):
+            along_x = r.endswith("_x")
+            span, across = (Lo, Wo) if along_x else (Wo, Lo)
+            a = span - 2 * c
+            leg = grp.end_leg_mm if grp.end_leg_mm is not None else tb - 2 * c
+            t.add("Pit base bar", "a = base − 2c; legs = base thickness − 2c", a, base=span, c=c, leg=leg)
+            nos = _spread(grp, across, c, t, flags)
+            out.append(_piece(grp, label, "u_bar", {"A": leg, "B": a, "C": leg}, nos, flags, t))
+        elif r in ("outer_vertical", "inner_vertical"):
+            a = grp.length_mm or Hw - c - top_cover
+            t.add("Pit wall vertical", "a = wall height − bottom cover − top cover", a, Hw=Hw, c=c,
+                  top_cover=top_cover)
+            if r == "outer_vertical":
+                per = grp.perimeter_mm or outer_perimeter
+                b = grp.end_leg_mm if grp.end_leg_mm is not None else tb - 2 * c
+                cc = grp.end_leg2_mm
+            else:
+                per = grp.perimeter_mm or centre_perimeter
+                b = grp.end_leg_mm if grp.end_leg_mm is not None else s.wall_leg_mm
+                cc = grp.end_leg2_mm
+            shape, params = _legs_shape(a, b, cc)
+            t.add("Perimeter", "closed loop, no +1 bar", per)
+            grp2 = grp.model_copy(update={"distribution_mm": grp.distribution_mm or per})
+            nos = _spread(grp2, per, c, t, flags, default_covers=0, default_plus=False)
+            out.append(_piece(grp, label, shape, params, nos, flags, t))
+        elif r == "ring":
+            per = grp.perimeter_mm or centre_perimeter
+            t.add("Ring", "a = perimeter (centre line unless given); one closing lap", per)
+            nos = _spread(grp, depth, c, t, flags)
+            p = _piece(grp, label, "ring", {"A": per}, nos, flags, t)
+            if p.forced_laps is None:
+                p.forced_laps = 1
+            out.append(p)
+        elif r in ("cover_x", "cover_y"):
+            along_x = r.endswith("_x")
+            span, across = (Lo, Wo) if along_x else (Wo, Lo)
+            a = span - 2 * cs_cover
+            t.add("Cover slab bar", "a = slab − 2c", a, slab=span, c=cs_cover)
+            nos = _spread(grp, across, cs_cover, t, flags)
+            out.append(_piece(grp, label, "straight", {"A": a}, nos, flags, t))
+        else:
+            out.extend(_generic(m, grp, s, label))
+    return out
+
+
+def _chairs(m: MemberSpec, grp: RebarGroup | None, s: BbsSettings, mesh_dias: list[int]) -> Piece:
+    g, c = m.geometry, s.cover(m.member_type)
+    t, flags = Trace(), []
+    area = g.get("area_m2") or g["length"] * g["width"] / 1e6
+    sp = (grp.spacing_mm if grp and grp.spacing_mm else s.chair_spacing_mm) / 1000
+    nos = grp.nos if grp and grp.nos is not None else math.ceil(round(area / (sp * sp), 9))
+    t.add("Chairs", "n = ⌈area / spacing²⌉", nos, area_m2=round(area, 2), spacing_m=sp)
+    dia = grp.dia if grp else s.chair_dia
+    L = (grp.length_mm if grp else None) or s.chair_length_mm
+    if L:
+        params = {"L": L}
+    else:
+        H = g["depth"] - 2 * c - 2 * (max(mesh_dias) if mesh_dias else 16)
+        params = {"A": 300, "H": H, "B": 150}
+        t.add("Chair size", "height = D − 2c − 2 × mesh bar; top 300, feet 150", H, D=g["depth"], c=c)
+    if grp is None:
+        flags.append(flag("auto_chairs", "Chairs added for the top mat (site practice, not on the drawing) — "
+                          "delete if billed separately", "info"))
+        grp = RebarGroup(role="chair", dia=dia, description=ROLE_LABEL["chair"])
+    return _piece(grp, grp.description or ROLE_LABEL["chair"], "chair", params, nos, flags, t)
+
 
 
 def _custom(grp: RebarGroup, label: str) -> Piece:
@@ -470,15 +782,16 @@ def _piece(grp: RebarGroup, label: str, shape: str, params: dict, nos: int | Non
                  params={k: round(float(v), 1) for k, v in params.items()}, dia=grp.dia,
                  nos_per_member=nos, compression_lap=grp.compression_lap, mark=grp.mark,
                  flags=flags, trace=t.to_list(), confidence=grp.confidence,
-                 source_fact_id=grp.source_fact_id)
+                 source_fact_id=grp.source_fact_id, forced_laps=grp.laps)
 
 
-DETAILERS = {"beam": _beam, "column": _column, "footing": _mesh, "raft": _mesh, "slab": _mesh}
+DETAILERS = {"beam": _beam, "column": _column, "footing": _mesh, "raft": _mesh, "slab": _mesh,
+             "pedestal": _pedestal, "wall": _wall, "pit": _pit}
 
 
 def detail(m: MemberSpec, s: BbsSettings) -> list[Piece]:
     m.check()
     fn = DETAILERS.get(m.member_type)
     if fn is None:
-        return [_custom(g, g.description or ROLE_LABEL["custom"]) for g in m.groups]
+        return [p for g in m.groups for p in _generic(m, g, s, g.description or ROLE_LABEL[g.role])]
     return fn(m, s)
