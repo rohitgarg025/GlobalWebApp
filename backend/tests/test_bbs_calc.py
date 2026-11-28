@@ -176,6 +176,13 @@ class BeamTests(unittest.TestCase):
         with self.assertRaises(SpecError):
             generate([beam(groups=[RebarGroup(role="tie", dia=8, spacing_mm=100)])], S)
 
+    def test_links_carry_source_and_confidence(self):
+        b = beam(groups=[RebarGroup(role="stirrup", dia=8, legs=4, spacing_mm=150, inner_link_width_mm=80,
+                                    confidence=0.5, source_fact_id=7)])
+        for row in generate([b], S):
+            self.assertEqual(row.source_fact_id, 7)
+            self.assertEqual(row.flags[0]["code"], "low_confidence")
+
     def test_low_confidence_blocks(self):
         b = beam(groups=[RebarGroup(role="top", dia=12, nos=2, confidence=0.5),
                          RebarGroup(role="bottom", dia=12, nos=2, confidence=0.8)])

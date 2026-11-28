@@ -155,7 +155,8 @@ def zoned_count(length: float, s_end: float, s_mid: float, zone: float) -> tuple
 def _links(grp: RebarGroup, a: float, b: float, nos: int, flags: list, trace: Trace, label: str) -> list[Piece]:
     out = [Piece(role=grp.role, description=f"{label} {grp.legs}L".strip(), shape="link",
                  params={"A": round(a, 1), "B": round(b, 1)}, dia=grp.dia, nos_per_member=nos,
-                 flags=list(flags), trace=trace.to_list())]
+                 flags=list(flags), trace=trace.to_list(), mark=grp.mark, confidence=grp.confidence,
+                 source_fact_id=grp.source_fact_id)]
     if grp.legs > 2:
         inner_flags = list(flags)
         inner_a = grp.inner_link_width_mm
@@ -170,7 +171,8 @@ def _links(grp: RebarGroup, a: float, b: float, nos: int, flags: list, trace: Tr
         if inner_sets:
             out.append(Piece(role=grp.role, description=f"{label} {grp.legs}L inner", shape="link",
                              params={"A": inner_a, "B": round(b, 1)}, dia=grp.dia,
-                             nos_per_member=nos * inner_sets, flags=inner_flags, trace=trace.to_list()))
+                             nos_per_member=nos * inner_sets, flags=inner_flags, trace=trace.to_list(),
+                             confidence=grp.confidence, source_fact_id=grp.source_fact_id))
     return out
 
 

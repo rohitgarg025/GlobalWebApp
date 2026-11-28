@@ -2,7 +2,7 @@
 `bbs_approve`; project settings and consultant profiles are admin-only."""
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
@@ -10,6 +10,7 @@ from app.db.database import get_db
 from app.db.models import AuthUser
 from app.services import project_service
 from app.services.auth_deps import require_admin, require_module
+from app.services.bbs import drawings
 from app.services.bbs import service as svc
 from app.services.bbs import xlsx
 from app.services.bbs.calc import SHAPES, MemberSpec
@@ -69,6 +70,10 @@ class FlagBody(Reason):
     code: str
 
 
+class SheetBody(Reason):
+    sheet_type: str
+
+
 # ─── reference data ─────────────────────────────────────────────────────────
 
 
@@ -86,6 +91,42 @@ def catalog():
         "sheet_types": list(svc.SHEET_TYPES),
         "reason_codes": [{"code": k, "label": v} for k, v in svc.REASON_CODES.items()],
     }
+
+
+# ─── drawings & jobs ────────────────────────────────────────────────────────
+
+
+@router.post("/projects/{project_id}/drawings", status_code=201)
+async def upload_drawings(project_id: int, files: list[UploadFile] = File(...),
+                          floor_level: str | None = Form(None), db: Session = Depends(get_db),
+                          user: AuthUser = Depends(_user)):
+    """Upload DWG files; each comes back with its job id. A file already uploaded is reused."""
+    return await drawings.upload(db, project_id, files, (floor_level or "").strip().upper() or None, user)
+
+
+@router.get("/projects/{project_id}/drawings")
+def list_drawings(project_id: int, db: Session = Depends(get_db)):
+    return drawings.list_drawings(db, project_id)
+
+
+@router.post("/drawings/{drawing_id}/retry")
+def retry_drawing(drawing_id: int, db: Session = Depends(get_db)):
+    return drawings.retry(db, drawing_id)
+
+
+@router.get("/jobs/{job_id}")
+def get_job(job_id: int, db: Session = Depends(get_db)):
+    return drawings.get_task(db, job_id)
+
+
+@router.get("/drawings/{drawing_id}/sheets")
+def list_sheets(drawing_id: int, db: Session = Depends(get_db)):
+    return drawings.list_sheets(db, drawing_id)
+
+
+@router.patch("/sheets/{sheet_id}")
+def correct_sheet(sheet_id: int, body: SheetBody, db: Session = Depends(get_db), user: AuthUser = Depends(_user)):
+    return drawings.correct_sheet(db, sheet_id, body.sheet_type, body.reason_code, body.note, user)
 
 
 # ─── settings & consultants ─────────────────────────────────────────────────
