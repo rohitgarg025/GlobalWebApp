@@ -82,7 +82,9 @@ floor/level written on the sheet, else empty. Normalise marks: 'B-12', 'B 12' �
 5. General notes: report concrete and steel grades, clear covers by member type, the lap / Ld table by \
 concrete grade (as × dia) and anything else that changes detailing.
 6. Do not invent site practice (chairs, extra ties) that the sheet does not show.
-7. confidence: 0.95 when read directly and unambiguously, 0.75 when you had to associate text with geometry \
+7. Bar-group numbers go in "values" as {{field, value}} pairs — include only the fields the sheet gives \
+(plus_one: 1 or 0). Choices not shown are "none"; grades not stated are "".
+8. confidence: 0.95 when read directly and unambiguously, 0.75 when you had to associate text with geometry \
 by position, 0.5 or less when unsure.
 
 Member types and geometry keys (mm):
@@ -91,34 +93,32 @@ Member types and geometry keys (mm):
 {ROLE_HELP}
 """
 
-def _or_null(t: dict) -> dict:
-    """Optional value in the form structured outputs document: anyOf [value, null]."""
-    return {"anyOf": [t, {"type": "null"}]}
-
-
-_NUM = _or_null({"type": "number"})
-_INT = _or_null({"type": "integer"})
+# The API allows only a few nullable / union fields per schema, so the schema has none: optional
+# numbers come as a list of {field, value} pairs (only the fields the sheet gives), optional
+# choices have an explicit "none", and unknown text is "".
+NUMBER_FIELDS = ["nos", "spacing_mm", "confinement_spacing_mm", "legs", "end_leg_mm", "end_leg2_mm", "length_mm",
+                 "distribution_mm", "distribution_covers", "plus_one", "faces", "laps", "perimeter_mm", "run_covers",
+                 "inner_link_width_mm"]
+INT_FIELDS = {"nos", "legs", "distribution_covers", "faces", "laps", "run_covers"}
 GEO_KEYS = sorted({k for req, opt in GEOMETRY.values() for k in (*req, *opt)})
 ALL_ROLES = sorted({r for rs in ROLES.values() for r in rs})
+_PAIRS = lambda keys: {"type": "array", "items": {  # noqa: E731
+    "type": "object", "additionalProperties": False, "required": ["field", "value"],
+    "properties": {"field": {"type": "string", "enum": keys}, "value": {"type": "number"}}}}
 _GROUP = {
     "type": "object", "additionalProperties": False,
-    "required": ["role", "dia", "nos", "spacing_mm", "confinement_spacing_mm", "legs", "end_leg_mm", "end_leg2_mm",
-                 "length_mm", "distribution_mm", "distribution_covers", "plus_one", "faces", "laps", "perimeter_mm",
-                 "run_covers", "shape", "params", "end_left", "end_right", "alternate_cranked", "description",
-                 "source_handles", "confidence"],
+    "required": ["role", "dia", "values", "shape", "params", "end_left", "end_right", "alternate_cranked",
+                 "description", "source_handles", "confidence"],
     "properties": {
         "role": {"type": "string", "enum": ALL_ROLES}, "dia": {"type": "integer"},
-        "nos": _INT, "spacing_mm": _NUM, "confinement_spacing_mm": _NUM, "legs": _INT,
-        "end_leg_mm": _NUM, "end_leg2_mm": _NUM, "length_mm": _NUM, "distribution_mm": _NUM,
-        "distribution_covers": _INT, "plus_one": _or_null({"type": "boolean"}), "faces": _INT, "laps": _INT,
-        "perimeter_mm": _NUM, "run_covers": _INT,
-        "shape": _or_null({"type": "string", "enum": ["straight", "l_bar", "u_bar", "crank", "link", "bent", "ring",
-                                                      "chair"]}),
+        "values": _PAIRS(NUMBER_FIELDS),
+        "shape": {"type": "string", "enum": ["none", "straight", "l_bar", "u_bar", "crank", "link", "bent", "ring",
+                                             "chair"]},
         "params": {"type": "array", "items": {"type": "object", "additionalProperties": False,
                                               "required": ["key", "value"],
                                               "properties": {"key": {"type": "string"}, "value": {"type": "number"}}}},
-        "end_left": _or_null({"type": "string", "enum": ["straight", "bend"]}),
-        "end_right": _or_null({"type": "string", "enum": ["straight", "bend"]}),
+        "end_left": {"type": "string", "enum": ["none", "straight", "bend"]},
+        "end_right": {"type": "string", "enum": ["none", "straight", "bend"]},
         "alternate_cranked": {"type": "boolean"},
         "description": {"type": "string"},
         "source_handles": {"type": "array", "items": {"type": "string"}},
@@ -137,12 +137,12 @@ OUTPUT_SCHEMA = {
             "required": ["concrete_grade", "concrete_grade_by_member", "steel_grade", "covers", "lap_table",
                          "other", "source_handles"],
             "properties": {
-                "concrete_grade": _or_null({"type": "string"}),
+                "concrete_grade": {"type": "string"},
                 "concrete_grade_by_member": {"type": "array", "items": {
                     "type": "object", "additionalProperties": False, "required": ["member_type", "grade"],
                     "properties": {"member_type": {"type": "string", "enum": list(ROLES)},
                                    "grade": {"type": "string"}}}},
-                "steel_grade": _or_null({"type": "string"}),
+                "steel_grade": {"type": "string"},
                 "covers": {"type": "array", "items": {
                     "type": "object", "additionalProperties": False, "required": ["member_type", "cover_mm"],
                     "properties": {"member_type": {"type": "string", "enum": list(ROLES)},
@@ -396,11 +396,21 @@ def _group(raw: dict, member_type: str, known: set[str], code: str, warnings: li
     if raw.get("dia") not in STANDARD_DIAS:
         warnings.append(f"{code}: {raw.get('dia')} mm isn't a standard bar size — not used")
         return None
-    v = {k: x for k, x in raw.items() if x is not None and k not in ("source_handles", "confidence", "params")}
+    v = {"role": raw["role"], "dia": raw["dia"], "description": raw.get("description") or None}
+    for pair in raw.get("values") or []:
+        f, x = pair.get("field"), pair.get("value")
+        if f in NUMBER_FIELDS and x is not None:
+            v[f] = bool(x) if f == "plus_one" else int(round(x)) if f in INT_FIELDS else x
+    if raw.get("shape") not in (None, "none"):
+        v["shape"] = raw["shape"]
+    for side in ("end_left", "end_right"):
+        if raw.get(side) not in (None, "none"):
+            v[side] = raw[side]
     if raw.get("params"):
         v["params"] = {p["key"]: p["value"] for p in raw["params"]}
-    if not v.get("alternate_cranked"):
-        v.pop("alternate_cranked", None)
+    if raw.get("alternate_cranked"):
+        v["alternate_cranked"] = True
+    v = {k: x for k, x in v.items() if x is not None}
     try:
         g = RebarGroup(**v)
     except ValidationError as e:
