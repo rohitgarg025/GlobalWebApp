@@ -12,7 +12,7 @@ from app.services import project_service
 from app.services.auth_deps import require_admin, require_module
 from app.services.bbs import drawings
 from app.services.bbs import service as svc
-from app.services.bbs import xlsx
+from app.services.bbs import attention, xlsx
 from app.services.bbs.calc import SHAPES, MemberSpec
 from app.services.bbs.calc.members import GEOMETRY, ROLE_LABEL, ROLES
 from app.services.bbs.calc.settings import EXPOSURE_COVER, covers_for
@@ -302,6 +302,29 @@ def _xlsx(db: Session, run, waiting: list[dict] | None = None) -> Response:
 def export(run_id: int, format: Literal["xlsx"] = Query("xlsx"), db: Session = Depends(get_db)):
     """An approved BBS is the issued record; a draft exports too, marked DRAFT with rows to check."""
     return _xlsx(db, svc.get_run(db, run_id))
+
+
+@router.get("/projects/{project_id}/overview")
+def overview(project_id: int, db: Session = Depends(get_db)):
+    """The simple screen: totals of the project's BBS and what needs attention before it's issued."""
+    return attention.overview(db, project_id)
+
+
+@router.post("/members/{member_id}/confirm")
+def confirm(member_id: int, body: dict, db: Session = Depends(get_db), user: AuthUser = Depends(_user)):
+    return attention.confirm(db, member_id, body, user)
+
+
+@router.post("/members/{member_id}/choose")
+def choose(member_id: int, body: dict, db: Session = Depends(get_db), user: AuthUser = Depends(_user)):
+    return attention.choose(db, member_id, body, user)
+
+
+@router.post("/projects/{project_id}/issue")
+def issue(project_id: int, db: Session = Depends(get_db),
+          user: AuthUser = Depends(require_module(MODULE_BBS_APPROVE))):
+    """Approve and issue the project's BBS (every complete member, all drawings)."""
+    return attention.issue(db, project_id, user)
 
 
 @router.post("/projects/{project_id}/bbs-xlsx")

@@ -32,6 +32,8 @@ REASON_CODES = {
     "detailing_practice": "Company detailing practice",
     "site_condition": "Site condition",
     "rounding": "Rounding / arithmetic",
+    "confirmed": "Checked and confirmed as right",
+    "chosen": "Chosen where drawings disagree",
     "other": "Other (explain in the note)",
 }
 
@@ -56,7 +58,7 @@ ROLE_FACT = {
 }
 MANUAL_FACT_TYPES = {"geometry", "custom_bars", *ROLE_FACT.values()}
 # facts that aren't bar groups: what a drawing says is missing, links to other drawings
-NON_GROUP_FACTS = {"footing_link", "missing_info", "geometry_assumed"}
+NON_GROUP_FACTS = {"footing_link", "missing_info", "geometry_assumed", "accepted_flag"}
 # a group's identity for merging and conflicts: its values, not its wording or confidence
 _GROUP_NOISE = {"description", "mark", "assumed", "confidence", "source_fact_id"}
 
@@ -274,11 +276,12 @@ def member_spec(m: BbsMember, facts: list[BbsMemberFact]) -> MemberSpec:
             for k, v in ((f.value_json or {}).get("values") or {}).items():
                 geometry[k] = v
                 assumptions[k] = ((f.value_json or {}).get("basis") or {}).get(k) or "estimated"
-    for f in facts:
-        if f.status == "active" and f.fact_type == "geometry":
-            geometry.update(f.value_json or {})
-            for k in f.value_json or {}:
-                assumptions.pop(k, None)
+    # then what drawings give, then what a person entered or confirmed
+    for f in sorted((f for f in facts if f.status == "active" and f.fact_type == "geometry"),
+                    key=lambda f: (f.extractor == "user", f.id)):
+        geometry.update(f.value_json or {})
+        for k in f.value_json or {}:
+            assumptions.pop(k, None)
     groups = [RebarGroup(**{**f.value_json, "confidence": f.confidence, "source_fact_id": f.id})
               for f in _merged_groups(facts)]
     return MemberSpec(member_type=m.member_type, member_code=m.member_code, floor_level=m.floor_level,
@@ -296,10 +299,12 @@ def _conflicts(facts: list[BbsMemberFact]) -> list[BbsMemberFact]:
     detail differently. Estimates never conflict; parts of one drawing are merged, not compared."""
     out: list[BbsMemberFact] = []
     by_size: dict[str, dict] = defaultdict(dict)
+    settled = {k for f in facts if f.fact_type == "geometry" and f.extractor == "user" for k in f.value_json or {}}
     for f in facts:
-        if f.fact_type == "geometry":
+        if f.fact_type == "geometry" and f.extractor != "user":
             for k, v in (f.value_json or {}).items():
-                by_size[k].setdefault(json.dumps(v), []).append(f)
+                if k not in settled:   # a person's value wins; drawings no longer compete
+                    by_size[k].setdefault(json.dumps(v), []).append(f)
     for vals in by_size.values():
         if len(vals) > 1:
             out += [f for fs in vals.values() for f in fs]
@@ -615,10 +620,16 @@ def _build_run(db: Session, project_id: int, members: list[BbsMember], title: st
     can't detail is left out (and named there) instead of failing the whole run."""
     settings = get_settings(db, project_id)
     done: list[tuple[BbsMember, MemberSpec, list]] = []
+    from app.services.bbs.attention import accepted_flags, mark_accepted
+
+    who = _user_names(db, [user_id]).get(user_id) if user_id else None
     for m in _order(members):
-        spec = member_spec(m, _active_facts(db, m.id))
+        facts = _active_facts(db, m.id)
+        spec = member_spec(m, facts)
         try:
-            done.append((m, spec, generate([spec], settings)))
+            rows = generate([spec], settings)
+            mark_accepted(rows, accepted_flags(facts), who)
+            done.append((m, spec, rows))
         except SpecError as e:
             if skip_errors is None:
                 raise HTTPException(422, str(e))

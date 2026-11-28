@@ -5,9 +5,9 @@ import 'package:flutter/material.dart';
 
 import '../../services/auth_service.dart';
 import '../../services/bbs_api.dart';
-import '../../services/download_service.dart' show downloadFileOnWeb;
 import 'bbs_common.dart';
 import 'bbs_file_drop.dart';
+import 'bbs_result_panel.dart';
 
 /// Add DWG files (upload, drag and drop, or pick from the Drawing Register), follow each one's
 /// processing, and check the sheets found. More files can be added while others are processing.
@@ -44,7 +44,10 @@ class _BbsDrawingsTabState extends State<BbsDrawingsTab> {
   final _floor = TextEditingController();
   int? _openId;
   final Set<int> _details = {};
-  bool _making = false;
+  int _version = 0; // tells the BBS panel to reload when a drawing finishes
+
+  // engineers see sheet types, the per-drawing BBS and how each drawing was read
+  bool get _expert => AuthService.instance.isAdmin || AuthService.instance.modules.contains('bbs_approve');
   List<Json> _sheets = [];
 
   @override
@@ -71,6 +74,7 @@ class _BbsDrawingsTabState extends State<BbsDrawingsTab> {
       setState(() {
         _drawings = list;
         _loading = false;
+        if (finished) _version++;
       });
       if (finished) widget.onChanged();
       _schedulePoll();
@@ -176,68 +180,20 @@ class _BbsDrawingsTabState extends State<BbsDrawingsTab> {
   }
 
   // technical notes (what Claude assumed, how the drawing was split) sit behind "Details"
-  static bool _info(Json w) => const {'claude', 'read', 'audit', 'proxy'}.contains(w['code']);
+  static bool _info(Json w) => const {'claude', 'read', 'audit', 'proxy', 'waiting', 'engine'}.contains(w['code']);
 
-  Future<void> _downloadBbs() async {
-    setState(() {
-      _making = true;
-      _error = null;
-    });
-    try {
-      final (bytes, name) = await BbsApi.projectXlsx(widget.projectId);
-      downloadFileOnWeb(bytes, name);
-      widget.onChanged();
-    } catch (e) {
-      if (mounted) setState(() => _error = bbsErr(e));
-    } finally {
-      if (mounted) setState(() => _making = false);
-    }
-  }
-
-  Widget _downloadCard() {
-    final done = _drawings.where((d) => d.status == 'done').toList();
-    final busy = _drawings.any((d) => d.working) || _sending.isNotEmpty;
-    final tonnes = done.fold<double>(0, (a, d) => a + d.bbsWeightKg) / 1000;
-    final check = done.fold<int>(0, (a, d) => a + d.bbsAssumedRows);
-    final String text;
-    if (_drawings.isEmpty) {
-      text = 'Add drawings above. When they have been read, the BBS is ready to download here.';
-    } else if (busy) {
-      text = 'Reading drawings… you can download the BBS when they are done (or now, for the ones finished).';
-    } else {
-      text =
-          'Every complete member from ${done.length} drawing${done.length == 1 ? '' : 's'}'
-          '${tonnes > 0 ? ' · about ${tonnes.toStringAsFixed(tonnes < 10 ? 2 : 1)} t steel' : ''}. '
-          '${check > 0 ? 'Shaded rows use values estimated from the drawing — check them before cutting. ' : ''}'
-          'Members still missing information are listed on the "Not Included" sheet.';
-    }
-    return Container(
-      margin: const EdgeInsets.only(top: 12, bottom: 8),
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: kBbsAccent.withValues(alpha: 0.06),
-        border: Border.all(color: kBbsLine),
-        borderRadius: BorderRadius.circular(8),
-      ),
-      child: Wrap(
-        crossAxisAlignment: WrapCrossAlignment.center,
-        spacing: 16,
-        runSpacing: 8,
-        children: [
-          FilledButton.icon(
-            onPressed: done.isEmpty || _making ? null : _downloadBbs,
-            icon: _making
-                ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
-                : const Icon(Icons.download),
-            label: const Text('Download BBS (Excel)'),
-          ),
-          ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 720),
-            child: Text(text, style: const TextStyle(fontSize: 13, color: kBbsMuted)),
-          ),
-        ],
-      ),
-    );
+  static String _plainStatus(String s) {
+    if (s.startsWith('reading part')) return 'Reading ${s.substring(8)}';
+    return const {
+          'queued': 'Waiting to start',
+          'converting': 'Opening the drawing',
+          'reading': 'Opening the drawing',
+          'classifying': 'Finding the details',
+          'reading with Claude': 'Reading',
+          'linking': 'Putting members together',
+          'calculating BBS': 'Calculating the BBS',
+        }[s] ??
+        titleCase(s);
   }
 
   Widget _bbsLine(BbsDrawing d) {
@@ -341,65 +297,118 @@ class _BbsDrawingsTabState extends State<BbsDrawingsTab> {
     return ListView(
       padding: const EdgeInsets.all(24),
       children: [
-        SectionTitle(
-          'Drawings',
-          subtitle:
-              "Add the project's structural drawings (upload, drop them here, or pick them from the Drawing "
-              'Register), then download the BBS. Every member on the drawings is read and calculated for you.',
-          actions: [
-            SizedBox(
-              width: 150,
-              child: TextField(
-                controller: _floor,
-                decoration: const InputDecoration(
-                  labelText: 'Floor (e.g. FF)',
-                  isDense: true,
-                  border: OutlineInputBorder(),
-                ),
+        _step(
+          '1',
+          'Add drawings',
+          "Upload the project's structural drawings (DWG or DXF), several at a time, or pick them from the "
+              'Drawing Register. Add more at any time.',
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              _dropZone(),
+              Wrap(
+                spacing: 12,
+                runSpacing: 8,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  FilledButton.icon(
+                    onPressed: _pick,
+                    icon: const Icon(Icons.upload_file),
+                    label: const Text('Upload drawings'),
+                  ),
+                  OutlinedButton.icon(
+                    onPressed: _fromRegister,
+                    icon: const Icon(Icons.folder_open),
+                    label: const Text('From Drawing Register'),
+                  ),
+                  SizedBox(
+                    width: 190,
+                    child: TextField(
+                      controller: _floor,
+                      decoration: const InputDecoration(
+                        labelText: 'Floor (optional)',
+                        hintText: 'read from the drawing',
+                        isDense: true,
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                  ),
+                ],
               ),
-            ),
-            OutlinedButton.icon(
-              onPressed: _fromRegister,
-              icon: const Icon(Icons.folder_open),
-              label: const Text('From Drawing Register'),
-            ),
-            FilledButton.icon(onPressed: _pick, icon: const Icon(Icons.upload_file), label: const Text('Upload DWG')),
-          ],
-        ),
-        _dropZone(),
-        _downloadCard(),
-        for (final name in _sending)
-          Padding(
-            padding: const EdgeInsets.symmetric(vertical: 6),
-            child: Row(
-              children: [
-                const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Text('Sending $name…', style: const TextStyle(color: kBbsMuted)),
+              for (final name in _sending)
+                Padding(
+                  padding: const EdgeInsets.only(top: 10),
+                  child: Row(
+                    children: [
+                      const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Text('Sending $name…', style: const TextStyle(color: kBbsMuted)),
+                      ),
+                    ],
+                  ),
                 ),
-              ],
-            ),
+            ],
           ),
+        ),
         if (_error != null) ErrorBanner(_error!, onClose: () => setState(() => _error = null)),
-        if (_loading)
-          const Padding(
-            padding: EdgeInsets.all(32),
-            child: Center(child: CircularProgressIndicator()),
-          )
-        else if (_drawings.isEmpty)
-          const Padding(
-            padding: EdgeInsets.symmetric(vertical: 32),
-            child: Text(
-              'No drawings yet. You can also add members by hand on the Members tab.',
-              style: TextStyle(color: kBbsMuted),
-            ),
-          )
-        else
-          for (final d in _drawings) _drawingRow(d),
+        const SizedBox(height: 16),
+        _step(
+          '2',
+          'Reading',
+          'Each drawing is read and every member on it is calculated.',
+          _loading
+              ? const Padding(
+                  padding: EdgeInsets.all(16),
+                  child: Center(child: CircularProgressIndicator()),
+                )
+              : _drawings.isEmpty
+              ? const Text('No drawings yet.', style: TextStyle(color: kBbsMuted))
+              : Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [for (final d in _drawings) _drawingRow(d)],
+                ),
+        ),
+        const SizedBox(height: 16),
+        BbsResultPanel(
+          projectId: widget.projectId,
+          catalog: widget.catalog,
+          version: _version,
+          hasDrawings: _drawings.isNotEmpty,
+          onUpload: _pick,
+          onOpenRun: widget.onOpenRun,
+        ),
       ],
     );
   }
+
+  Widget _step(String n, String title, String subtitle, Widget child) => Container(
+    padding: const EdgeInsets.all(20),
+    decoration: BoxDecoration(
+      color: Colors.white,
+      border: Border.all(color: kBbsLine),
+      borderRadius: BorderRadius.circular(10),
+    ),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            StepBadge(n),
+            const SizedBox(width: 10),
+            Text(
+              title,
+              style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700, color: kBbsInk),
+            ),
+          ],
+        ),
+        const SizedBox(height: 4),
+        Text(subtitle, style: const TextStyle(color: kBbsMuted, fontSize: 13)),
+        const SizedBox(height: 14),
+        child,
+      ],
+    ),
+  );
 
   Widget _dropZone() => InkWell(
     onTap: _pick,
@@ -451,11 +460,14 @@ class _BbsDrawingsTabState extends State<BbsDrawingsTab> {
                     const SizedBox(height: 2),
                     Text(
                       [
+                        if (d.status == 'done')
+                          d.bbsRunId != null || d.membersFound > 0
+                              ? '${d.membersFound} member${d.membersFound == 1 ? '' : 's'} found'
+                                    '${d.bbsWeightKg > 0 ? ' · ${(d.bbsWeightKg / 1000).toStringAsFixed(2)} t in the BBS' : ''}'
+                              : 'No members found',
                         if (d.floor != null) 'Floor ${d.floor}',
                         if (d.fromRegister) 'from Drawing Register',
-                        if (d.dwgVersion != null) d.dwgVersion == 'DXF' ? 'DXF' : 'AutoCAD ${d.dwgVersion}',
-                        if (d.converter != null && d.converter != 'none') d.converter!,
-                        if (d.status == 'done') '${d.membersFound} member(s) found',
+                        if (_expert && d.dwgVersion != null) d.dwgVersion == 'DXF' ? 'DXF' : 'AutoCAD ${d.dwgVersion}',
                         '${d.uploadedBy ?? ''} ${fmtDate(d.createdAt)}'.trim(),
                       ].join(' · '),
                       style: const TextStyle(color: kBbsMuted, fontSize: 13),
@@ -469,18 +481,20 @@ class _BbsDrawingsTabState extends State<BbsDrawingsTab> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.end,
                     children: [
-                      Text(titleCase(d.status), style: const TextStyle(fontSize: 13, color: kBbsMuted)),
+                      Text(_plainStatus(d.status), style: const TextStyle(fontSize: 13, color: kBbsMuted)),
                       const SizedBox(height: 4),
                       LinearProgressIndicator(value: d.progress / 100, color: kBbsAccent, backgroundColor: kBbsLine),
                     ],
                   ),
                 )
               else
-                StatusChip(d.status),
+                d.status == 'done'
+                    ? const Icon(Icons.check_circle, color: Color(0xFF2E7D32), size: 20)
+                    : const Icon(Icons.error_outline, color: kBbsError, size: 20),
               const SizedBox(width: 8),
-              if (d.status == 'failed') TextButton(onPressed: () => _retry(d), child: const Text('Retry')),
+              if (d.status == 'failed') TextButton(onPressed: () => _retry(d), child: const Text('Try again')),
               if (d.status == 'done') TextButton(onPressed: () => _retry(d), child: const Text('Read again')),
-              if (d.status == 'done')
+              if (d.status == 'done' && _expert)
                 TextButton(onPressed: () => _toggle(d), child: Text(open ? 'Hide sheets' : 'Sheets')),
             ],
           ),
@@ -489,7 +503,7 @@ class _BbsDrawingsTabState extends State<BbsDrawingsTab> {
               padding: const EdgeInsets.only(top: 6),
               child: Text(d.error!, style: const TextStyle(color: kBbsError, fontSize: 13)),
             ),
-          if (d.claudeCalls > 0)
+          if (d.claudeCalls > 0 && (_expert || _details.contains(d.id)))
             Padding(
               padding: const EdgeInsets.only(top: 4),
               child: Text(
@@ -497,17 +511,13 @@ class _BbsDrawingsTabState extends State<BbsDrawingsTab> {
                 style: const TextStyle(color: kBbsMuted, fontSize: 13),
               ),
             ),
-          if (d.bbsRunId != null) _bbsLine(d),
+          if (d.bbsRunId != null && _expert) _bbsLine(d),
           if (d.warnings.any(_info))
             Align(
               alignment: Alignment.centerLeft,
               child: TextButton(
                 onPressed: () => setState(() => _details.contains(d.id) ? _details.remove(d.id) : _details.add(d.id)),
-                child: Text(
-                  _details.contains(d.id)
-                      ? 'Hide details'
-                      : 'Details (${d.warnings.where(_info).length} notes on how it was read)',
-                ),
+                child: Text(_details.contains(d.id) ? 'Hide details' : 'Details'),
               ),
             ),
           for (final w in d.warnings.where((w) => !_info(w) || _details.contains(d.id)))

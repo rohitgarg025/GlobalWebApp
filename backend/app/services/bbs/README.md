@@ -71,7 +71,14 @@ All new tables are prefixed `bbs_`, created by migration `0002` (reversible, see
    Rows built on estimates carry an `assumed` / `assumed_geometry` review flag, so they must be
    checked before approval.
 8. General notes (grades, covers, lap table) become suggested settings; an admin applies them.
-9. **Download BBS (Excel)** (`POST /projects/{id}/bbs-xlsx`): one fresh draft run of every Ready
+9. **Simple page** (`attention.py`): `GET /projects/{id}/overview` gives the project's totals (by dia
+   and element) and the "Needs attention" list — estimates, engine checks, members waiting for a
+   drawing, and conflicts. Answers (`POST /members/{id}/confirm`, `/choose`) are stored as user
+   facts (a confirmed engine check as an `accepted_flag` fact), so they survive re-reading and
+   every later BBS. `POST /projects/{id}/issue` (bbs_approve) approves the project BBS as the
+   next issued revision once the list is clear. Members / Schedules / Settings are "Advanced
+   tools" for approvers and admins.
+10. **Download BBS (Excel)** (`POST /projects/{id}/bbs-xlsx`): one fresh draft run of every Ready
    member in the project, exported at once. Draft workbooks say DRAFT on every sheet, shade rows
    with open flags (estimates, low confidence) and add **To Check** and **Not Included** sheets.
 

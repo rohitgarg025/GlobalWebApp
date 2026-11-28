@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../../services/auth_service.dart';
 import '../../services/bbs_api.dart';
 import '../../services/project_api.dart';
 import 'bbs_common.dart';
@@ -9,8 +10,9 @@ import 'bbs_run_screen.dart';
 import 'bbs_runs_tab.dart';
 import 'bbs_settings_tab.dart';
 
-/// Bar Bending Schedule module: pick a project, upload its drawings, check which members
-/// can be scheduled, generate, review, approve and export.
+/// Bar Bending Schedule module. Everyone gets one simple page: add drawings → they are read →
+/// download the BBS (with a short "Needs attention" list). Engineers with approval rights (and
+/// admins) can switch on the advanced tools: members, schedules with revisions, and settings.
 class BbsScreen extends StatefulWidget {
   const BbsScreen({super.key});
 
@@ -25,6 +27,9 @@ class _BbsScreenState extends State<BbsScreen> with SingleTickerProviderStateMix
   BbsCatalog? _catalog;
   String? _error;
   int _refresh = 0; // bumps child tabs to reload after changes elsewhere
+  bool _advanced = false;
+
+  bool get _expert => AuthService.instance.isAdmin || AuthService.instance.modules.contains('bbs_approve');
 
   @override
   void initState() {
@@ -103,6 +108,15 @@ class _BbsScreenState extends State<BbsScreen> with SingleTickerProviderStateMix
                     }),
                   ),
                 ),
+                if (_expert)
+                  TextButton.icon(
+                    onPressed: () => setState(() {
+                      _advanced = !_advanced;
+                      if (!_advanced) _tabs.index = 0;
+                    }),
+                    icon: Icon(_advanced ? Icons.close : Icons.tune),
+                    label: Text(_advanced ? 'Close advanced tools' : 'Advanced tools'),
+                  ),
               ],
             ),
           ),
@@ -111,21 +125,22 @@ class _BbsScreenState extends State<BbsScreen> with SingleTickerProviderStateMix
               padding: const EdgeInsets.fromLTRB(24, 12, 24, 0),
               child: ErrorBanner(_error!, onClose: () => setState(() => _error = null)),
             ),
-          TabBar(
-            controller: _tabs,
-            isScrollable: true,
-            tabAlignment: TabAlignment.start,
-            labelColor: kBbsInk,
-            unselectedLabelColor: kBbsMuted,
-            indicatorColor: kBbsAccent,
-            padding: const EdgeInsets.symmetric(horizontal: 12),
-            tabs: const [
-              Tab(text: 'Drawings'),
-              Tab(text: 'Members'),
-              Tab(text: 'Schedules'),
-              Tab(text: 'Settings'),
-            ],
-          ),
+          if (_advanced)
+            TabBar(
+              controller: _tabs,
+              isScrollable: true,
+              tabAlignment: TabAlignment.start,
+              labelColor: kBbsInk,
+              unselectedLabelColor: kBbsMuted,
+              indicatorColor: kBbsAccent,
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              tabs: const [
+                Tab(text: 'BBS'),
+                Tab(text: 'Members'),
+                Tab(text: 'Schedules'),
+                Tab(text: 'Settings'),
+              ],
+            ),
           const Divider(height: 1, color: kBbsLine),
           Expanded(
             child: project == null || catalog == null
@@ -134,6 +149,7 @@ class _BbsScreenState extends State<BbsScreen> with SingleTickerProviderStateMix
                   )
                 : TabBarView(
                     controller: _tabs,
+                    physics: _advanced ? null : const NeverScrollableScrollPhysics(),
                     children: [
                       BbsDrawingsTab(
                         key: ValueKey('d${project.id}'),

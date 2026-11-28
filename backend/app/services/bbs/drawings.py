@@ -336,7 +336,9 @@ def _pipeline(db: Session, d: BbsDrawing, task_id: int) -> None:
     read_by_claude = False
     member_ids: list[int] = []
     try:
-        result = ai_reader.read_drawing(db, d, doc, sheets, floor)
+        result = ai_reader.read_drawing(
+            db, d, doc, sheets, floor,
+            progress=lambda k, n: _set(db, d, task_id, f"reading part {k} of {n}", 60 + 25 * (k - 1) // max(n, 1)))
         member_ids = result.get("member_ids") or []
         read_by_claude = True
         for msg in result.get("info") or []:

@@ -437,7 +437,8 @@ def drawing_budget() -> float:
         return 5.0
 
 
-def read_drawing(db: Session, d: BbsDrawing, doc, sheets_by_layout: dict[str, BbsSheet], floor: str) -> dict:
+def read_drawing(db: Session, d: BbsDrawing, doc, sheets_by_layout: dict[str, BbsSheet], floor: str,
+                 progress=None) -> dict:
     """Claude reads the useful parts of the drawing, most useful first, until the per-drawing budget is
     reached. Returns {"members": n, "member_ids": [...], "notes": {...}, "warnings": [...], "info": [...]}.
     Raises llm.LlmError when Claude reading isn't available (the caller falls back to rules)."""
@@ -469,6 +470,8 @@ def read_drawing(db: Session, d: BbsDrawing, doc, sheets_by_layout: dict[str, Bb
             info.append(f"Stopped at USD {spent:.2f} (limit USD {budget:g} per drawing): {len(left)} less busy "
                         f"part{'s' * (len(left) != 1)} not read. Raise BBS_LLM_DRAWING_BUDGET_USD to read them.")
             break
+        if progress:
+            progress(n + 1, len(useful))
         items = [{k: v for k, v in i.items() if k != "ht"} for i in part.items]
         image = _render(doc, [e for e in msp if _inside(e, part.window)], part.window) if part.window else None
         text = json.dumps({"sheet": part.sheet, "space": "model" if part.window else "paper",

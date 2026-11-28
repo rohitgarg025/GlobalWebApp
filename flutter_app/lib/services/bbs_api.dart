@@ -199,6 +199,18 @@ class BbsApi {
   static Future<BbsRun> revise(int runId) async =>
       BbsRun(_map(await _send('POST', '/runs/$runId/revise', fail: 'Could not start a revision')));
 
+  // ── the simple screen ──
+  static Future<Json> overview(int projectId) async => _map(await _send('GET', '/projects/$projectId/overview'));
+
+  static Future<void> confirm(int memberId, Json body) async =>
+      _send('POST', '/members/$memberId/confirm', body: body, fail: 'Could not save');
+
+  static Future<void> choose(int memberId, Json body) async =>
+      _send('POST', '/members/$memberId/choose', body: body, fail: 'Could not save');
+
+  static Future<Json> issue(int projectId) async =>
+      _map(await _send('POST', '/projects/$projectId/issue', fail: 'Could not issue the BBS'));
+
   /// Drawings in, BBS out: one draft workbook of every complete member from all the project's drawings.
   static Future<(Uint8List, String)> projectXlsx(int projectId) async {
     final res = await http

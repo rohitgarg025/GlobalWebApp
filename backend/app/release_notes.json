@@ -1,19 +1,26 @@
 [
   {
     "date": null,
-    "title": "BBS: upload drawings, download the BBS",
+    "title": "BBS: one simple page, from drawings to the BBS",
     "area": "Bar Bending Schedule",
-    "summary": "Add a project's structural drawings and press Download BBS (Excel). You get one workbook in the company BBS format with every complete member from all the drawings. You no longer need to go through Members and Schedules first. Where a drawing doesn't state a value the schedule needs, such as an undimensioned span or a support width, it is estimated from the grid, the drawing's typical details or IS practice. Those rows are shaded and listed for checking. Multi-line texts on drawings (many beam marks and general notes) were being skipped; they are now read.",
+    "summary": "The BBS module is now one page in three steps: add drawings, they are read, download the BBS. Every member on the drawings is calculated straight away. Where a drawing doesn't state a value the schedule needs, it is estimated and listed under Needs attention, with buttons to confirm or correct it. Members still missing information are listed there too, with the drawing that usually has it. Multi-line texts on drawings (many beam marks and general notes) were being skipped; they are now read.",
     "sections": [
       {
-        "heading": "What changes for you",
+        "heading": "What you do",
         "points": [
-          "Download BBS (Excel) on the Drawings tab: one workbook for all the project's drawings, marked DRAFT until an engineer approves a BBS in the app.",
-          "Shaded rows use estimated values. The To Check sheet lists what to verify on each row before cutting.",
-          "The Not Included sheet lists members found on the drawings that are still missing something, and which drawing usually has it. Bar sizes and numbers are never guessed.",
-          "Each drawing also shows its own draft BBS (members, tonnes, rows to check) with Open BBS. How Claude read the drawing is under Details.",
-          "Parts of a drawing with no bar callouts, sizes or notes are skipped, and the busiest parts are read first. Claude stops at USD 5 per drawing by default and says what was left unread.",
-          "Beam marks and notes written as multi-line text are now read. Press Read again on drawings read before this update."
+          "Add the project's drawings: upload them (several at once), drop them on the page, or pick them from the Drawing Register.",
+          "Watch each drawing being read, part by part. Each drawing then shows the members found and their steel.",
+          "Your BBS shows the total steel, by bar size and by element. Press Download BBS (Excel) for the workbook in the company format.",
+          "Needs attention lists the few things to look at. Estimated values: press Looks right, or Change to enter the right value. Two drawings disagree: pick the right one. Missing information: upload the drawing named.",
+          "Your answers are kept, even when a drawing is read again."
+        ]
+      },
+      {
+        "heading": "For engineers",
+        "points": [
+          "When Needs attention is clear, Approve and issue locks the BBS as an issued revision. The issued file can be downloaded any time.",
+          "Members, Schedules (revisions, row-by-row working) and Settings are under Advanced tools, for engineers with approval rights and admins.",
+          "Until a BBS is issued, the Excel file is marked DRAFT. Rows still to check are shaded and listed on the To Check sheet, and members not yet included are on Not Included."
         ]
       }
     ]
