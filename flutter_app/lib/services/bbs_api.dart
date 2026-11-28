@@ -199,6 +199,29 @@ class BbsApi {
   static Future<BbsRun> revise(int runId) async =>
       BbsRun(_map(await _send('POST', '/runs/$runId/revise', fail: 'Could not start a revision')));
 
+  // ── the simple screen ──
+  static Future<Json> overview(int projectId) async => _map(await _send('GET', '/projects/$projectId/overview'));
+
+  static Future<void> confirm(int memberId, Json body) async =>
+      _send('POST', '/members/$memberId/confirm', body: body, fail: 'Could not save');
+
+  static Future<void> choose(int memberId, Json body) async =>
+      _send('POST', '/members/$memberId/choose', body: body, fail: 'Could not save');
+
+  static Future<Json> issue(int projectId) async =>
+      _map(await _send('POST', '/projects/$projectId/issue', fail: 'Could not issue the BBS'));
+
+  /// Drawings in, BBS out: one draft workbook of every complete member from all the project's drawings.
+  static Future<(Uint8List, String)> projectXlsx(int projectId) async {
+    final res = await http
+        .post(Uri.parse('$_base/projects/$projectId/bbs-xlsx'), headers: _auth)
+        .timeout(const Duration(seconds: 120));
+    if (res.statusCode != 200) _fail(res, 'Could not make the BBS');
+    final cd = res.headers['content-disposition'] ?? '';
+    final name = RegExp(r'filename="([^"]+)"').firstMatch(cd)?.group(1) ?? 'BBS.xlsx';
+    return (res.bodyBytes, name);
+  }
+
   static Future<Uint8List> exportXlsx(int runId) async {
     final res = await http
         .get(Uri.parse('$_base/runs/$runId/export?format=xlsx'), headers: _auth)
@@ -243,6 +266,15 @@ class BbsDrawing {
   bool get fromRegister => j['drawing_revision_id'] != null;
   int get claudeCalls => (_map(j['claude'])['calls'] as int?) ?? 0;
   double get claudeCost => _d(_map(j['claude'])['cost_usd']);
+  // the draft BBS made automatically when the drawing was read
+  Json get bbs => _map(j['bbs']);
+  int? get bbsRunId => bbs['run_id'] as int?;
+  int get bbsMembers => (bbs['members'] as int?) ?? 0;
+  int get bbsBars => (bbs['bars'] as int?) ?? 0;
+  double get bbsWeightKg => _d(bbs['weight_kg']);
+  int get bbsAssumedRows => (bbs['assumed_rows'] as int?) ?? 0;
+  int get bbsFlaggedRows => (bbs['flagged_rows'] as int?) ?? 0;
+  String get bbsStatus => (bbs['status'] as String?) ?? '';
 }
 
 class BbsMember {

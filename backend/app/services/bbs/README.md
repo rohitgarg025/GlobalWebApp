@@ -54,11 +54,36 @@ All new tables are prefixed `bbs_`, created by migration `0002` (reversible, see
    with its CAD handle and position (dimensions converted to mm in code). It answers in the
    engine's vocabulary — member type, geometry keys, bar-group roles — with values **as drawn**
    and the handles it read them from. It never subtracts covers, adds laps or works out lengths.
-4. Code checks every group: it must cite a handle that exists on the sheet, use a role that member
-   type has, and a standard dia; anything else is dropped and listed on the drawing.
-5. Members link across drawings (same type, mark and floor). Two drawings that disagree make the
-   member a Conflict; what a sheet says is missing keeps it Partial until a later drawing adds to it.
-6. General notes (grades, covers, lap table) become suggested settings; an admin applies them.
+   When the BBS needs a value the sheet doesn't state (span, support width, link zone, extra-bar
+   length), Claude estimates it — from the grid, the sheet's typical details or notes, or IS / SP 34
+   practice — and says how (`basis` / `assumed_basis`). It never assumes a bar dia or number that
+   nothing on the sheet gives; that goes in the member's missing list.
+4. Code checks every group: it must cite a handle that exists on the sheet or give its estimate's
+   basis, use a role that member type has, and a standard dia; anything else is dropped and listed.
+5. Parts of one drawing are merged per member (one size, each bar group once — as often as any one
+   part shows it). Estimated sizes are stored as `geometry_assumed` facts, estimated groups carry
+   `assumed`; anything read or entered by a user replaces an estimate.
+6. Members link across drawings (same type, mark and floor). Two drawings that give a different
+   size, or detail a bar group differently, make the member a Conflict; what a sheet says is missing
+   keeps it Partial until a later drawing adds to it.
+7. **Draft BBS:** the engine runs straight away on every Ready member the drawing describes
+   (`bbs_runs.source_drawing_id`); Read again replaces that draft, an approved BBS is never touched.
+   Rows built on estimates carry an `assumed` / `assumed_geometry` review flag, so they must be
+   checked before approval.
+8. General notes (grades, covers, lap table) become suggested settings; an admin applies them.
+9. **Simple page** (`attention.py`): `GET /projects/{id}/overview` gives the project's totals (by dia
+   and element) and the "Needs attention" list — estimates, engine checks, members waiting for a
+   drawing, and conflicts. Answers (`POST /members/{id}/confirm`, `/choose`) are stored as user
+   facts (a confirmed engine check as an `accepted_flag` fact), so they survive re-reading and
+   every later BBS. `POST /projects/{id}/issue` (bbs_approve) approves the project BBS as the
+   next issued revision once the list is clear. Members / Schedules / Settings are "Advanced
+   tools" for approvers and admins.
+10. **Download BBS (Excel)** (`POST /projects/{id}/bbs-xlsx`): one fresh draft run of every Ready
+   member in the project, exported at once. Draft workbooks say DRAFT on every sheet, shade rows
+   with open flags (estimates, low confidence) and add **To Check** and **Not Included** sheets.
+
+Parts with no bar callouts, sizes or notes are not sent; the busiest parts are read first and
+reading stops at `BBS_LLM_DRAWING_BUDGET_USD` (default 5) per drawing.
 
 Claude calls are cached by a hash of their full input, logged with tokens and cost
 (`bbs_llm_calls`), and stop at `BBS_LLM_MONTHLY_BUDGET_USD`. Without an API key or budget the

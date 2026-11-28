@@ -104,7 +104,7 @@ class _BbsRunScreenState extends State<BbsRunScreen> {
     try {
       final bytes = await BbsApi.exportXlsx(run.id);
       final safe = run.title.replaceAll(RegExp(r'[^A-Za-z0-9_-]+'), '_');
-      downloadFileOnWeb(bytes, 'BBS_${safe}_R${run.revision}.xlsx');
+      downloadFileOnWeb(bytes, 'BBS_${safe}_${run.status == 'draft' ? 'DRAFT' : 'R${run.revision}'}.xlsx');
     } catch (e) {
       if (mounted) setState(() => _error = bbsErr(e));
     } finally {
@@ -278,6 +278,12 @@ class _BbsRunScreenState extends State<BbsRunScreen> {
             onPressed: _busy ? null : _export,
             icon: const Icon(Icons.download),
             label: const Text('Excel'),
+          )
+        else
+          OutlinedButton.icon(
+            onPressed: _busy ? null : _export,
+            icon: const Icon(Icons.download),
+            label: const Text('Draft Excel'),
           ),
         if (!draft && !run.revisions.any((r) => r.status == 'draft'))
           OutlinedButton.icon(

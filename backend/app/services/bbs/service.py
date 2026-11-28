@@ -32,6 +32,8 @@ REASON_CODES = {
     "detailing_practice": "Company detailing practice",
     "site_condition": "Site condition",
     "rounding": "Rounding / arithmetic",
+    "confirmed": "Checked and confirmed as right",
+    "chosen": "Chosen where drawings disagree",
     "other": "Other (explain in the note)",
 }
 
@@ -56,7 +58,9 @@ ROLE_FACT = {
 }
 MANUAL_FACT_TYPES = {"geometry", "custom_bars", *ROLE_FACT.values()}
 # facts that aren't bar groups: what a drawing says is missing, links to other drawings
-NON_GROUP_FACTS = {"footing_link", "missing_info"}
+NON_GROUP_FACTS = {"footing_link", "missing_info", "geometry_assumed", "accepted_flag"}
+# a group's identity for merging and conflicts: its values, not its wording or confidence
+_GROUP_NOISE = {"description", "mark", "assumed", "confidence", "source_fact_id"}
 
 
 def fact_type_for(member_type: str, role: str) -> str:
@@ -232,42 +236,102 @@ def _fact_dict(f: BbsMemberFact) -> dict:
             "source_handles": f.source_handles_json, "created_at": _iso(f.created_at)}
 
 
+def _gkey(f: BbsMemberFact) -> str:
+    return json.dumps({k: v for k, v in (f.value_json or {}).items() if k not in _GROUP_NOISE}, sort_keys=True)
+
+
+def _is_assumed(f: BbsMemberFact) -> bool:
+    return f.fact_type == "geometry_assumed" or bool((f.value_json or {}).get("assumed"))
+
+
+def _merged_groups(facts: list[BbsMemberFact]) -> list[BbsMemberFact]:
+    """The bar groups that make up a member. The same group read from two parts or two drawings
+    counts once (as many times as any one source shows it); an estimated group is used only when
+    nothing was read for that role; your own entries win over read ones."""
+    groups = [f for f in facts if f.status == "active" and f.fact_type not in NON_GROUP_FACTS
+              and f.fact_type != "geometry"]
+    read_roles = {(f.fact_type, (f.value_json or {}).get("role")) for f in groups if not _is_assumed(f)}
+    groups = [f for f in groups if not _is_assumed(f)
+              or (f.fact_type, (f.value_json or {}).get("role")) not in read_roles]
+    order: dict[str, list[BbsMemberFact]] = {}
+    per_source: dict[str, dict] = defaultdict(lambda: defaultdict(int))
+    for f in groups:
+        k = _gkey(f)
+        order.setdefault(k, []).append(f)
+        per_source[k][(f.source_drawing_id, f.extractor == "user")] += 1
+    out = []
+    for k, fs in order.items():
+        n = max(per_source[k].values())
+        fs = sorted(fs, key=lambda f: (f.extractor != "user", -(f.confidence or 0), f.id))[:n]
+        out += sorted(fs, key=lambda f: f.id)
+    return sorted(out, key=lambda f: f.id)
+
+
 def member_spec(m: BbsMember, facts: list[BbsMemberFact]) -> MemberSpec:
     """Canonical engine input from a member's active facts."""
     geometry: dict = {}
-    groups: list[RebarGroup] = []
-    for f in facts:
-        if f.status != "active":
-            continue
-        if f.fact_type == "geometry":
-            geometry.update(f.value_json or {})
-        elif f.fact_type not in NON_GROUP_FACTS:
-            groups.append(RebarGroup(**{**f.value_json, "confidence": f.confidence, "source_fact_id": f.id}))
+    assumptions: dict[str, str] = {}
+    for f in facts:   # estimated sizes first; anything read or entered replaces them
+        if f.status == "active" and f.fact_type == "geometry_assumed":
+            for k, v in ((f.value_json or {}).get("values") or {}).items():
+                geometry[k] = v
+                assumptions[k] = ((f.value_json or {}).get("basis") or {}).get(k) or "estimated"
+    # then what drawings give, then what a person entered or confirmed
+    for f in sorted((f for f in facts if f.status == "active" and f.fact_type == "geometry"),
+                    key=lambda f: (f.extractor == "user", f.id)):
+        geometry.update(f.value_json or {})
+        for k in f.value_json or {}:
+            assumptions.pop(k, None)
+    groups = [RebarGroup(**{**f.value_json, "confidence": f.confidence, "source_fact_id": f.id})
+              for f in _merged_groups(facts)]
     return MemberSpec(member_type=m.member_type, member_code=m.member_code, floor_level=m.floor_level,
-                      count=m.count, geometry=geometry, groups=groups)
+                      count=m.count, geometry=geometry, groups=groups, assumptions=assumptions)
 
 
 def _fact_key(f: BbsMemberFact) -> tuple:
-    if f.fact_type == "geometry":
-        return ("geometry",)
+    if f.fact_type in ("geometry", "geometry_assumed"):
+        return (f.fact_type,)
     return (f.fact_type, (f.value_json or {}).get("role"))
+
+
+def _conflicts(facts: list[BbsMemberFact]) -> list[BbsMemberFact]:
+    """Facts that disagree: a size given two different values, or a bar group that two drawings
+    detail differently. Estimates never conflict; parts of one drawing are merged, not compared."""
+    out: list[BbsMemberFact] = []
+    by_size: dict[str, dict] = defaultdict(dict)
+    settled = {k for f in facts if f.fact_type == "geometry" and f.extractor == "user" for k in f.value_json or {}}
+    for f in facts:
+        if f.fact_type == "geometry" and f.extractor != "user":
+            for k, v in (f.value_json or {}).items():
+                if k not in settled:   # a person's value wins; drawings no longer compete
+                    by_size[k].setdefault(json.dumps(v), []).append(f)
+    for vals in by_size.values():
+        if len(vals) > 1:
+            out += [f for fs in vals.values() for f in fs]
+    by_role: dict[tuple, dict] = defaultdict(lambda: defaultdict(list))
+    for f in facts:
+        if f.fact_type in NON_GROUP_FACTS or f.fact_type == "geometry" or _is_assumed(f):
+            continue
+        by_role[_fact_key(f)][f.source_drawing_id].append(f)
+    for per_drawing in by_role.values():
+        shapes = {json.dumps(sorted(_gkey(f) for f in fs)) for fs in per_drawing.values()}
+        if len(shapes) > 1:
+            out += [f for fs in per_drawing.values() for f in fs]
+    return list({f.id: f for f in out}.values())
 
 
 def refresh_status(db: Session, m: BbsMember) -> None:
     """Ready / partial / not detectable / conflict from the facts against the recipe."""
     facts = _active_facts(db, m.id)
-    by_key: dict[tuple, list[BbsMemberFact]] = defaultdict(list)
-    for f in facts:
-        if f.fact_type != "missing_info":
-            by_key[_fact_key(f)].append(f)
-    conflicts = []
-    for key, fs in by_key.items():
-        values = {json.dumps(f.value_json, sort_keys=True) for f in fs}
-        if len(values) > 1:
-            conflicts.append(key)
-            for f in fs:
-                f.status = "conflict"
+    for f in facts:   # re-evaluated from scratch each time
+        if f.status == "conflict":
+            f.status = "active"
+    conflicts = _conflicts(facts)
+    for f in conflicts:
+        f.status = "conflict"
     present = {f.fact_type for f in facts}
+    if "geometry_assumed" in present:
+        present.add("geometry")
     reqs = db.query(BbsRequirement).filter_by(member_type=m.member_type, required=True).all()
     if m.source == "manual":
         reqs = [r for r in reqs if r.fact_type in MANUAL_FACT_TYPES]
@@ -544,6 +608,50 @@ def _update_totals(db: Session, run: BbsRun) -> None:
     run.totals_json = totals([_bar_plain(b) for b in bars])
 
 
+def _order(members: list[BbsMember]) -> list[BbsMember]:
+    return sorted(members, key=lambda m: ({"footing": 0, "raft": 0, "pedestal": 1, "pit": 1, "column": 2, "wall": 2,
+                                           "beam": 3, "slab": 4, "staircase": 5}.get(m.member_type, 9),
+                                          m.floor_level, m.member_code))
+
+
+def _build_run(db: Session, project_id: int, members: list[BbsMember], title: str | None, user_id: int | None,
+               source_drawing_id: int | None = None, skip_errors: list[str] | None = None) -> BbsRun | None:
+    """Engine rows for the members, saved as a draft run. With skip_errors, a member the engine
+    can't detail is left out (and named there) instead of failing the whole run."""
+    settings = get_settings(db, project_id)
+    done: list[tuple[BbsMember, MemberSpec, list]] = []
+    from app.services.bbs.attention import accepted_flags, mark_accepted
+
+    who = _user_names(db, [user_id]).get(user_id) if user_id else None
+    for m in _order(members):
+        facts = _active_facts(db, m.id)
+        spec = member_spec(m, facts)
+        try:
+            rows = generate([spec], settings)
+            mark_accepted(rows, accepted_flags(facts), who)
+            done.append((m, spec, rows))
+        except SpecError as e:
+            if skip_errors is None:
+                raise HTTPException(422, str(e))
+            skip_errors.append(f"{m.member_code}: {e}")
+    if not done:
+        return None
+    run = BbsRun(project_id=project_id, title=(title or "").strip() or None,
+                 member_ids_json=[m.id for m, _, _ in done], member_specs_json=[s.model_dump() for _, s, _ in done],
+                 engine_version=ENGINE_VERSION, settings_snapshot_json=settings.model_dump(), status="draft",
+                 revision=1, created_by_id=user_id, source_drawing_id=source_drawing_id)
+    db.add(run)
+    db.flush()
+    k = 0
+    for m, _, rows in done:
+        for r in rows:
+            k += 1
+            db.add(_bar_from_row(run.id, m.id, k, r))
+    db.flush()
+    _update_totals(db, run)
+    return run
+
+
 def create_run(db: Session, project_id: int, member_ids: list[int], title: str | None, user: AuthUser) -> dict:
     project(db, project_id, write=True)
     if not member_ids:
@@ -555,29 +663,70 @@ def create_run(db: Session, project_id: int, member_ids: list[int], title: str |
     not_ready = [m.member_code for m in members if m.status != "ready"]
     if not_ready:
         raise HTTPException(409, f"Only Ready members can be scheduled. Not ready: {', '.join(sorted(not_ready))}")
-    members.sort(key=lambda m: ({"footing": 0, "column": 1, "beam": 2, "slab": 3}.get(m.member_type, 9),
-                                m.floor_level, m.member_code))
-    settings = get_settings(db, project_id)
-    specs = [member_spec(m, _active_facts(db, m.id)) for m in members]
-    try:
-        rows_per = [generate([s], settings) for s in specs]
-    except SpecError as e:
-        raise HTTPException(422, str(e))
-    run = BbsRun(project_id=project_id, title=(title or "").strip() or None,
-                 member_ids_json=[m.id for m in members], member_specs_json=[s.model_dump() for s in specs],
-                 engine_version=ENGINE_VERSION, settings_snapshot_json=settings.model_dump(), status="draft",
-                 revision=1, created_by_id=user.id)
-    db.add(run)
-    db.flush()
-    k = 0
-    for m, rows in zip(members, rows_per):
-        for r in rows:
-            k += 1
-            db.add(_bar_from_row(run.id, m.id, k, r))
-    db.flush()
-    _update_totals(db, run)
+    run = _build_run(db, project_id, members, title, user.id)
     db.commit()
     return run_dict(db, run)
+
+
+def auto_run(db: Session, drawing_id: int, project_id: int, filename: str, member_ids: list[int],
+             user_id: int | None) -> dict:
+    """The draft BBS made as soon as a drawing is read: every Ready member it describes. Reading the
+    drawing again replaces its earlier draft (an approved BBS is never touched)."""
+    for old in db.query(BbsRun).filter_by(source_drawing_id=drawing_id, status="draft"):
+        db.query(BbsBar).filter_by(run_id=old.id).delete()
+        db.delete(old)
+    db.flush()
+    members = db.query(BbsMember).filter(BbsMember.id.in_(set(member_ids))).all() if member_ids else []
+    ready = [m for m in members if m.status == "ready"]
+    skipped: list[str] = []
+    run = _build_run(db, project_id, ready, f"Draft from {filename}", user_id, drawing_id, skipped) if ready else None
+    waiting = sorted(f"{m.member_code} ({m.status.replace('_', ' ')})" for m in members if m.status != "ready")
+    return {"run_id": run.id if run else None, "members": len(ready) - len(skipped), "waiting": waiting,
+            "skipped": skipped}
+
+
+PROJECT_DRAFT_TITLE = "All drawings"
+
+
+def project_draft(db: Session, project_id: int, user: AuthUser) -> tuple[BbsRun | None, list[dict]]:
+    """One draft BBS of every complete member from all the project's drawings (made fresh each
+    time, replacing the previous one), and the members it couldn't include with what each needs."""
+    project(db, project_id, write=True)
+    for old in db.query(BbsRun).filter_by(project_id=project_id, status="draft", source_drawing_id=None,
+                                          title=PROJECT_DRAFT_TITLE):
+        db.query(BbsBar).filter_by(run_id=old.id).delete()
+        db.delete(old)
+    db.flush()
+    members = db.query(BbsMember).filter_by(project_id=project_id).all()
+    for m in members:
+        refresh_status(db, m)
+    ready = [m for m in members if m.status == "ready"]
+    skipped: list[str] = []
+    run = _build_run(db, project_id, ready, PROJECT_DRAFT_TITLE, user.id, None, skipped) if ready else None
+    failed = {x.split(":")[0] for x in skipped}
+    waiting = [{"member_code": m.member_code, "member_type": m.member_type, "floor_level": m.floor_level,
+                "status": m.status, "missing": m.missing_json or []}
+               for m in _order([m for m in members if m.status != "ready" or m.member_code in failed])]
+    for w in waiting:
+        if w["member_code"] in failed:
+            w["status"] = "partial"
+            w["missing"] = [{"needs": x.split(":", 1)[1].strip(), "typical_sheet_types": []}
+                            for x in skipped if x.split(":")[0] == w["member_code"]]
+    db.commit()
+    return run, waiting
+
+
+def drawing_run_summary(db: Session, drawing_id: int) -> dict | None:
+    run = (db.query(BbsRun).filter_by(source_drawing_id=drawing_id).order_by(BbsRun.id.desc()).first())
+    if run is None:
+        return None
+    bars = db.query(BbsBar).filter_by(run_id=run.id).all()
+    flagged = [b for b in bars if open_flags(b.flags_json)]
+    assumed = [b for b in bars if any(f["code"] in ("assumed", "assumed_geometry") and not f.get("resolved")
+                                      for f in b.flags_json or [])]
+    return {"run_id": run.id, "status": run.status, "revision": run.revision, "members": len(run.member_ids_json),
+            "bars": len(bars), "weight_kg": round(sum(b.weight_kg or 0 for b in bars), 1),
+            "flagged_rows": len(flagged), "assumed_rows": len(assumed)}
 
 
 def get_run(db: Session, run_id: int) -> BbsRun:

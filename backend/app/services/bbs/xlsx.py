@@ -1,4 +1,7 @@
-"""Excel export of an approved BBS run, in the company BBS layout.
+"""Excel export of a BBS run, in the company BBS layout. An approved run is the issued record; a
+draft (straight from the drawings) is marked DRAFT on every sheet, its rows that still need checking
+(values estimated from the drawing, low-confidence reads) are shaded and listed on "To Check", and the
+members it couldn't include yet are listed on "Not Included" with what each is waiting for.
 
 Sheets (as in the company's site-reviewed BBS workbooks):
   Summary       abstract of reinforcement by element group × dia, dia-wise abstract with the
@@ -26,6 +29,7 @@ NAVY = "1F3864"
 HEAD_FILL = PatternFill("solid", fgColor=NAVY)
 GROUP_FILL = PatternFill("solid", fgColor="FCE4D6")
 SUB_FILL = PatternFill("solid", fgColor="FFF2CC")
+CHECK_FILL = PatternFill("solid", fgColor="FFE699")
 thin = Side(style="thin", color="BFBFBF")
 BORDER = Border(left=thin, right=thin, top=thin, bottom=thin)
 F9 = Font(size=9)
@@ -117,16 +121,28 @@ def _page(ws, title_row: int, footer: str) -> None:
     ws.oddFooter.center.text = footer + " · page &P of &N"
 
 
+def _open(b: dict) -> list[dict]:
+    return [f for f in b.get("flags") or [] if f.get("severity") != "info" and not f.get("resolved")]
+
+
 def build(*, project: dict, run: dict, consultant: str | None = None, drawings: list[str] | None = None,
-          company: str = "Global Buildestate Projects Pvt. Ltd.") -> tuple[bytes, str]:
+          company: str = "Global Buildestate Projects Pvt. Ltd.", waiting: list[dict] | None = None) -> tuple[bytes, str]:
     st = run.get("settings") or {}
+    draft = run.get("status") == "draft"
     approved = (run.get("approved_at") or "")[:10]
+    made = (run.get("created_at") or "")[:10]
     title = run.get("title") or f"BBS {run['id']}"
     proj = project["name"] + (f" ({project['code']})" if project.get("code") else "")
-    approval = (f"Rev. R{run['revision']}  |  Approved by {run.get('approved_by') or '—'} on {approved}  |  "
-                f"Engine {run['engine_version']}")
-    footer = f"{project['name']} · {title} · R{run['revision']} · approved by {run.get('approved_by') or ''} " \
-             f"on {approved} · engine {run['engine_version']}"
+    to_check = [b for b in run["bars"] if _open(b)]
+    if draft:
+        approval = (f"DRAFT – NOT APPROVED (generated {made} from the drawings)  |  {len(to_check)} shaded row(s) "
+                    f"to check before cutting  |  Engine {run['engine_version']}")
+        footer = f"{project['name']} · {title} · DRAFT {made} · engine {run['engine_version']}"
+    else:
+        approval = (f"Rev. R{run['revision']}  |  Approved by {run.get('approved_by') or '—'} on {approved}  |  "
+                    f"Engine {run['engine_version']}")
+        footer = f"{project['name']} · {title} · R{run['revision']} · approved by {run.get('approved_by') or ''} " \
+                 f"on {approved} · engine {run['engine_version']}"
     grades = st.get("concrete_grade", "")
     if st.get("concrete_grade_by_type"):
         grades += " (" + ", ".join(f"{TYPE_PLURAL.get(t, t)} {g}" for t, g in st["concrete_grade_by_type"].items()) + ")"
@@ -243,6 +259,7 @@ def build(*, project: dict, run: dict, consultant: str | None = None, drawings: 
                 remarks.append("edited by engineer")
             remarks += [f"{f['message']} — accepted ({f['resolved'].get('reason_code')})"
                         for f in b.get("flags") or [] if f.get("resolved")]
+            remarks += [f"CHECK: {f['message']}" for f in _open(b)]
             vals = [(sno, INT), (name, None), (b["bar_mark"], None), (b["description"], None), (b["dia_mm"], INT),
                     (b["shape_code"], None), (_shape_text(b), None), (b["members"], INT), (b["nos_per_member"], INT),
                     (b["nos"], INT), (a, INT), (bb, INT), (c, INT), (n90, INT), (n45, INT),
@@ -256,6 +273,9 @@ def build(*, project: dict, run: dict, consultant: str | None = None, drawings: 
                     grand_by_dia[d] += kg
                 _cell(ws, r, first_dia + i, kg, fmt=KG)
             _cell(ws, r, first_dia + len(dias), "; ".join(remarks))
+            if _open(b):
+                for col in range(1, len(cols) + 1):
+                    ws.cell(row=r, column=col).fill = CHECK_FILL
         r += 1
         _cell(ws, r, 4, f"Sub-total – {name}", F9B, fill=SUB_FILL)
         _cell(ws, r, 19, round(sum(b["total_length_m"] for b in gbars), 3), F9B, KG, SUB_FILL)
@@ -342,6 +362,48 @@ def build(*, project: dict, run: dict, consultant: str | None = None, drawings: 
         _cell(ws, 5, 1, "No flags or edits.")
     _page(ws, 4, footer)
 
+    # ── To Check / Not Included (drafts) ──
+    if to_check or draft:
+        ws = wb.create_sheet("To Check")
+        ws["A1"] = "ROWS TO CHECK BEFORE CUTTING"
+        ws["A1"].font = Font(bold=True, size=14, color=NAVY)
+        ws["A2"] = ("Values on these rows were estimated from the drawing (e.g. a span scaled from the grid) or read "
+                    "with low confidence. Check each against the drawing / site and correct or accept it in the app.")
+        ws["A2"].font = F9
+        _header_row(ws, 4, [("Bar mark", 14), ("Member", 14), ("Dia", 6), ("Weight (kg)", 10),
+                            ("What to check", 90)])
+        r = 4
+        for b in to_check:
+            for f in _open(b):
+                r += 1
+                for j, (v, fmt) in enumerate([(b["bar_mark"], None), (b["member_code"], None), (b["dia_mm"], INT),
+                                              (b["weight_kg"], KG), (f["message"], None)], start=1):
+                    _cell(ws, r, j, v, fmt=fmt)
+        if r == 4:
+            _cell(ws, 5, 1, "Nothing to check.")
+        _page(ws, 4, footer)
+    if waiting:
+        ws = wb.create_sheet("Not Included")
+        ws["A1"] = "MEMBERS NOT IN THIS BBS YET"
+        ws["A1"].font = Font(bold=True, size=14, color=NAVY)
+        ws["A2"] = ("These members were found on the drawings, but something the BBS needs isn't given. Upload the "
+                    "drawing that details them (often a schedule or section), or add the value in the app.")
+        ws["A2"].font = F9
+        _header_row(ws, 4, [("Member", 14), ("Type", 12), ("Floor", 10), ("Status", 14), ("Waiting for", 70),
+                            ("Usually on", 30)])
+        r = 4
+        for w in waiting:
+            r += 1
+            needs = w.get("missing") or [{}]
+            _cell(ws, r, 1, w["member_code"])
+            _cell(ws, r, 2, w["member_type"])
+            _cell(ws, r, 3, w.get("floor_level") or "")
+            _cell(ws, r, 4, w["status"].replace("_", " "))
+            _cell(ws, r, 5, "; ".join(n.get("needs") or "" for n in needs if n.get("needs")) or
+                  ("two drawings disagree — choose the right value" if w["status"] == "conflict" else "sizes"))
+            _cell(ws, r, 6, ", ".join(sorted({t.replace("_", " ") for n in needs for t in n.get("typical_sheet_types") or []})))
+        _page(ws, 4, footer)
+
     # ── Shape Codes ──
     ws = wb.create_sheet("Shape Codes")
     ws["A1"] = "SHAPE CODES USED IN THIS BBS"
@@ -358,4 +420,6 @@ def build(*, project: dict, run: dict, consultant: str | None = None, drawings: 
     buf = BytesIO()
     wb.save(buf)
     safe = "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in project["name"])[:40]
+    if draft:
+        return buf.getvalue(), f"BBS_{safe}_DRAFT_{made}.xlsx"
     return buf.getvalue(), f"BBS_{safe}_run{run['id']}_R{run['revision']}.xlsx"

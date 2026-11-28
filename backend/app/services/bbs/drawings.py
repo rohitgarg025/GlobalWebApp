@@ -55,6 +55,7 @@ def drawing_dict(db: Session, d: BbsDrawing) -> dict:
             "warnings": d.warnings_json or [], "sheets": sheets, "members_found": members,
             "drawing_revision_id": d.drawing_revision_id,
             "claude": llm.usage_summary(db, drawing_id=d.id),
+            "bbs": service.drawing_run_summary(db, d.id),
             "uploaded_by": service._user_names(db, [d.uploaded_by_id]).get(d.uploaded_by_id),
             "created_at": d.created_at.isoformat() if d.created_at else None,
             "task": tasks.task_dict(task) if task else None}
@@ -333,8 +334,12 @@ def _pipeline(db: Session, d: BbsDrawing, task_id: int) -> None:
 
     _set(db, d, task_id, "reading with Claude", 60)
     read_by_claude = False
+    member_ids: list[int] = []
     try:
-        result = ai_reader.read_drawing(db, d, doc, sheets, floor)
+        result = ai_reader.read_drawing(
+            db, d, doc, sheets, floor,
+            progress=lambda k, n: _set(db, d, task_id, f"reading part {k} of {n}", 60 + 25 * (k - 1) // max(n, 1)))
+        member_ids = result.get("member_ids") or []
         read_by_claude = True
         for msg in result.get("info") or []:
             warnings.append({"code": "read", "message": msg})
@@ -356,18 +361,28 @@ def _pipeline(db: Session, d: BbsDrawing, task_id: int) -> None:
 
     _set(db, d, task_id, "linking", 85)
     if not read_by_claude:
-        scale = units_to_m(doc) * 1000
+        scale, _ = ai_reader.drawing_scale_mm(doc)
         model_sheet = sheets.get("Model")
-        link_beams(db, d, strips, scale, floor, model_sheet.id if model_sheet else None)
+        member_ids = link_beams(db, d, strips, scale, floor, model_sheet.id if model_sheet else None)
     db.flush()
     for mid in earlier:  # members this drawing no longer describes
         m = db.get(BbsMember, mid)
         if m is not None:
             service.refresh_status(db, m)
     if not read_by_claude and not strips:
-        d.warnings_json = warnings + [{"code": "nothing_read", "message":
-                                       "No beam elevations were recognised. Members can still be added "
-                                       "by hand; schedules, columns, footings and slabs come next."}]
+        warnings = warnings + [{"code": "nothing_read", "message":
+                                "No beam elevations were recognised. Members can still be added by hand."}]
+
+    _set(db, d, task_id, "calculating BBS", 92)
+    auto = service.auto_run(db, d.id, d.project_id, d.filename, member_ids, d.uploaded_by_id)
+    if auto["waiting"]:
+        warnings = warnings + [{"code": "waiting", "message":
+                                f"{len(auto['waiting'])} member(s) are not in the draft BBS yet because information is "
+                                "missing or two drawings disagree: " + ", ".join(auto["waiting"][:40])
+                                + ". Open them on the Members tab, or add the drawing that details them."}]
+    if auto["skipped"]:
+        warnings = warnings + [{"code": "engine", "message": "Left out of the draft BBS: " + "; ".join(auto["skipped"][:20])}]
+    d.warnings_json = warnings
     db.commit()
 
 
@@ -386,7 +401,7 @@ def _support_width(strip, x: float, side: str, scale: float) -> float | None:
     return None
 
 
-def link_beams(db: Session, d: BbsDrawing, strips, scale: float, floor: str, sheet_id: int | None) -> None:
+def link_beams(db: Session, d: BbsDrawing, strips, scale: float, floor: str, sheet_id: int | None) -> list[int]:
     """Each span mark becomes a beam member; what the reader found becomes its facts."""
     touched: dict[int, BbsMember] = {}
     for strip in strips:
@@ -437,6 +452,7 @@ def link_beams(db: Session, d: BbsDrawing, strips, scale: float, floor: str, she
     db.flush()
     for m in touched.values():
         service.refresh_status(db, m)
+    return list(touched)
 
 
 def apply_notes(db: Session, drawing_id: int, user: AuthUser) -> dict:

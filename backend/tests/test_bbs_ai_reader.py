@@ -92,7 +92,7 @@ def framing_drawing(tag: str) -> tuple[bytes, dict]:
                           ("tag", f"PART {tag}", (0, 1200))]:
         h[key] = msp.add_text(text, dxfattribs={"insert": (ox + at[0], oy + at[1]), "height": 100}).dxf.handle
     lay = doc.layouts.get("Layout1")
-    h["title"] = lay.add_text("BASEMENT-1 FLOOR FRAMING PLAN", dxfattribs={"insert": (300, 20), "height": 5}).dxf.handle
+    h["title"] = lay.add_text(f"BASEMENT-1 FLOOR FRAMING PLAN {tag}", dxfattribs={"insert": (300, 20), "height": 5}).dxf.handle
     target = (4_000_000, -1_500_000, 0)
     vp = lay.add_viewport(center=(200, 150), size=(300, 200),
                           view_center_point=(ox + 3000 - target[0], oy + 300 - target[1]), view_height=4000)
@@ -109,11 +109,12 @@ def beam_answer(h: dict, spacing: int = 150) -> dict:
                   "lap_table": [], "other": [], "source_handles": []},
         "members": [{
             "member_type": "beam", "member_code": "B-701A", "floor_level": "B1", "count": 1,
-            "geometry": [{"key": "width", "value_mm": 300}, {"key": "depth", "value_mm": 600}],
+            "geometry": [{"key": "width", "value_mm": 300, "basis": ""}, {"key": "depth", "value_mm": 600, "basis": ""}],
             "groups": [{"role": "stirrup", "dia": 8, "values": [{"field": "spacing_mm", "value": spacing},
                                                                 {"field": "legs", "value": 2}],
                         "shape": "none", "end_left": "none", "end_right": "none", "params": [],
-                        "alternate_cranked": False, "description": "links", "source_handles": [h["links"]],
+                        "alternate_cranked": False, "description": "links", "assumed_basis": "",
+                        "source_handles": [h["links"]],
                         "confidence": 0.95}],
             "missing": [], "source_handles": [h["mark"]], "confidence": 0.95}],
         "assumptions": [],
@@ -158,7 +159,10 @@ class ReaderTests(unittest.TestCase):
         with cls.Session() as s:
             s.add(AuthRole(id=1, name="admin", modules="[]", is_system=True))
             s.add(AuthUser(id=1, email="a@example.com", display_name="Admin", role_id=1))
-            s.add_all([Project(id=1, name="Tower A"), Project(id=2, name="Tower B"), Project(id=3, name="Tower C")])
+            s.add_all([Project(id=1, name="Tower A"), Project(id=2, name="Tower B"), Project(id=3, name="Tower C"), Project(id=4, name="Tower D"),
+                       Project(id=5, name="Tower E"),
+                       Project(id=6, name="Tower F"),
+                       Project(id=7, name="Tower G")])
             s.commit()
         app.dependency_overrides[get_db] = db
         app.dependency_overrides[get_current_user] = lambda: AuthUser(id=1, email="a@example.com",
@@ -197,7 +201,7 @@ class ReaderTests(unittest.TestCase):
         self.assertEqual(d["status"], "done", d)
         # what Claude was sent: the rules, a rendered image, and every text with its handle
         (call,) = self.calls
-        self.assertIn("Read, don't calculate", call["system"])
+        self.assertIn("Don't calculate bars", call["system"])
         self.assertEqual(call["content"][0]["type"], "image")
         sent = json.loads(call["content"][1]["text"])
         self.assertIn(h["bars"], {i["h"] for i in sent["items"]})
@@ -242,7 +246,7 @@ class ReaderTests(unittest.TestCase):
         self.fake(answer(h, cite=False))
         d = self.upload(2, "b.dxf", data)
         warns = " ".join(w["message"] for w in d["warnings"])
-        self.assertIn("cited nothing on the sheet", warns)
+        self.assertIn("neither cited the drawing nor said how it was estimated", warns)
 
     def test_falls_back_to_rules_when_claude_fails(self):
         data, h = pedestal_sheet("fails")
@@ -311,12 +315,12 @@ class ReaderTests(unittest.TestCase):
     def test_large_model_space_is_split_into_legible_parts(self):
         doc = ezdxf.new()
         msp = doc.modelspace()
-        for k in range(300):   # 10 mm text over 10 m × 3 m: parts at most 2 m (200 text heights) a side
+        for k in range(300):   # 10 mm text over 10 m × 3 m: parts at most 3 m (300 text heights) a side
             msp.add_text(f"T{k}", dxfattribs={"insert": ((k * 37) % 10000, (k * 53) % 3000), "height": 10})
         parts, info = ai_reader.plan_parts(doc, 1.0)
         self.assertGreater(len(parts), 1)
         for p in parts:
-            self.assertLessEqual(max(p.window[2] - p.window[0], p.window[3] - p.window[1]), 2000 + 1e-6)
+            self.assertLessEqual(max(p.window[2] - p.window[0], p.window[3] - p.window[1]), 3000 + 1e-6)
         handles = [i["h"] for p in parts for i in p.items]
         self.assertEqual(len(handles), 300)
         self.assertEqual(len(set(handles)), 300)    # every text in exactly one part
@@ -329,11 +333,243 @@ class ReaderTests(unittest.TestCase):
         finally:
             ai_reader.MAX_ITEMS, ai_reader.MAX_PARTS = old, old_parts
 
+    def test_multiline_texts_are_read(self):
+        doc = ezdxf.new()
+        msp = doc.modelspace()
+        msp.add_mtext("\\pxqc;B-705A\\{230X800\\} \\P 200MM INV.", dxfattribs={"insert": (0, 0), "char_height": 250})
+        msp.add_text("3-20# Cont.", dxfattribs={"insert": (0, 1000), "height": 250})
+        texts = {i["t"]: i["ht"] for i in ai_reader._items(list(msp), 1.0, "model")}
+        self.assertEqual(texts, {"B-705A{230X800} \n 200MM INV.": 250, "3-20# Cont.": 250})
+
+    def test_wrong_units_header_is_caught(self):
+        doc = ezdxf.new()
+        doc.header["$INSUNITS"] = 1          # says inches, but drawn in mm
+        msp = doc.modelspace()
+        for k in range(20):
+            msp.add_linear_dim(base=(0, 500 + k), p1=(k * 7000, 0), p2=(k * 7000 + 2400 + 100 * k, 0)).render()
+            msp.add_text("B-1", dxfattribs={"insert": (k * 7000, 900), "height": 250})
+        scale, note = ai_reader.drawing_scale_mm(doc)
+        self.assertEqual(scale, 1.0)
+        self.assertIn("drawn in mm", note)
+        doc.header["$INSUNITS"] = 4          # correct header: nothing to say
+        self.assertEqual(ai_reader.drawing_scale_mm(doc), (1.0, None))
+
     def test_text_codes_are_cleaned(self):
         self.assertEqual(ai_reader._norm("{\\fArial|b0|i0|c0|p18;#8@200C/C\\PB/W}"), "#8@200C/C\nB/W")
         self.assertEqual(ai_reader._norm("%%USECTION AT A-A"), "SECTION AT A-A")
         self.assertEqual(ai_reader._norm("4-16%%c"), "4-16Φ")
         self.assertEqual(ai_reader._norm("B-762A{450X600}"), "B-762A{450X600}")
+
+    def fake_citing(self, make):
+        """Claude stand-in that answers each part from what that part contains."""
+        def send(system, content, schema, max_tokens):
+            self.calls.append({"system": system, "content": content, "schema": schema})
+            sent = json.loads(content[-1]["text"])
+            return FakeMessage(make(sent) if sent["space"] == "model" else TITLE_ONLY)
+        llm._send = send
+
+    def test_estimates_are_used_flagged_and_a_draft_bbs_is_made(self):
+        data, h = framing_drawing("estimate")
+
+        def make(sent):
+            a = beam_answer(h, 150)
+            m = a["members"][0]
+            # span and supports aren't dimensioned on the elevation: Claude estimates them from the grid
+            m["geometry"] += [{"key": "clear_span", "value_mm": 5770, "basis": "grid 3-4 6000 less 2 x 115"},
+                              {"key": "support_left", "value_mm": 230, "basis": "column C-26 size from plan"},
+                              {"key": "support_right", "value_mm": 230, "basis": "column C-27 size from plan"}]
+            m["groups"] += [
+                {"role": "top", "dia": 20, "values": [{"field": "nos", "value": 3}], "shape": "none",
+                 "end_left": "bend", "end_right": "bend", "params": [], "alternate_cranked": False,
+                 "description": "3-20# Cont.", "assumed_basis": "", "source_handles": [h["top"]], "confidence": 0.95},
+                {"role": "bottom", "dia": 16, "values": [{"field": "nos", "value": 3}], "shape": "none",
+                 "end_left": "straight", "end_right": "straight", "params": [], "alternate_cranked": False,
+                 "description": "bottom", "assumed_basis": "typical beam section on this sheet: 3-16# bottom",
+                 "source_handles": [], "confidence": 0.7}]
+            for g in m["geometry"]:
+                g.setdefault("basis", "")
+            return a
+
+        self.fake_citing(make)
+        d = self.upload(4, "estimate.dxf", data)
+        self.assertEqual(d["status"], "done", d)
+        m = next(m for m in self.client.get("/api/bbs/projects/4/members").json() if m["member_code"] == "B701A")
+        self.assertEqual(m["status"], "ready", m)
+        # the draft BBS exists without anyone pressing Generate
+        bbs = d["bbs"]
+        self.assertIsNotNone(bbs, d)
+        self.assertEqual((bbs["status"], bbs["members"]), ("draft", 1))
+        self.assertGreater(bbs["weight_kg"], 0)
+        run = self.client.get(f"/api/bbs/runs/{bbs['run_id']}").json()
+        self.assertTrue(run["title"].startswith("Draft from"))
+        codes = {(b["role"], f["code"]) for b in run["bars"] for f in b["flags"]}
+        self.assertIn(("bottom", "assumed"), codes)                 # estimated group
+        self.assertIn(("top", "assumed_geometry"), codes)           # every row of a member with an estimated size
+        self.assertNotIn(("top", "assumed"), codes)                 # read groups aren't marked estimated
+        self.assertGreater(bbs["assumed_rows"], 0)
+        # those rows are open flags: the engineer checks them before the BBS can be approved
+        self.assertEqual(bbs["flagged_rows"], bbs["assumed_rows"])
+        # drawings in, Excel out: one workbook for the project, estimated rows shaded and listed
+        from openpyxl import load_workbook
+        r = self.client.post("/api/bbs/projects/4/bbs-xlsx")
+        self.assertEqual(r.status_code, 200, r.text)
+        wb = load_workbook(io.BytesIO(r.content))
+        self.assertIn("To Check", wb.sheetnames)
+        checks = [c.value for c in wb["To Check"]["E"] if c.value]
+        self.assertTrue(any("grid 3-4" in str(v) for v in checks), checks)
+        remarks = " ".join(str(c.value or "") for row in wb["BBS"].iter_rows() for c in row)
+        self.assertIn("CHECK: Estimated, not read from the drawing", remarks)
+        # reading again replaces the draft instead of adding another
+        self.fake_citing(make)
+        ai_reader.PROMPT_VERSION, old = "read-sheet-test2", ai_reader.PROMPT_VERSION
+        try:
+            again = self.client.post(f"/api/bbs/drawings/{d['id']}/retry").json()
+        finally:
+            ai_reader.PROMPT_VERSION = old
+        self.assertEqual(again["bbs"]["status"], "draft")
+        runs = self.client.get("/api/bbs/projects/4/runs").json()
+        self.assertEqual(sum(1 for r in runs if (r.get("title") or "").startswith("Draft from estimate")), 1)
+
+    def test_a_member_seen_in_two_parts_is_merged_not_doubled(self):
+        from app.services.bbs import drawings  # noqa: F401
+        from app.db.models import BbsDrawing, BbsMember
+
+        with self.Session() as s:
+            d = BbsDrawing(project_id=2, filename="merge.dxf", sha256="merge", status="done")
+            s.add(d)
+            s.flush()
+            group = {"role": "stirrup", "dia": 8, "values": [{"field": "spacing_mm", "value": 150}],
+                     "shape": "none", "end_left": "none", "end_right": "none", "params": [],
+                     "alternate_cranked": False, "description": "links", "assumed_basis": "",
+                     "source_handles": ["A1"], "confidence": 0.95}
+            base = {"member_type": "beam", "member_code": "B9", "floor_level": "", "count": 1, "missing": [],
+                    "source_handles": ["A1"], "confidence": 0.95}
+            part1 = {**base, "geometry": [{"key": "width", "value_mm": 300, "basis": ""}], "groups": [group]}
+            part2 = {**base, "geometry": [{"key": "depth", "value_mm": 600, "basis": ""}],
+                     "groups": [{**group, "description": "8# links @150", "source_handles": ["B1"]}]}
+            warnings = []
+            ids = ai_reader.link(s, d, [(part1, None, {"A1"}, 0), (part2, None, {"A1", "B1"}, 1)], "", warnings)
+            m = s.get(BbsMember, ids[0])
+            from app.services.bbs import service
+            spec = service.member_spec(m, service._active_facts(s, m.id))
+            self.assertEqual(spec.geometry, {"width": 300, "depth": 600})
+            self.assertEqual([g.role for g in spec.groups], ["stirrup"])
+            self.assertNotEqual(m.status, "conflict")
+            s.rollback()
+
+    def test_per_drawing_budget_stops_reading(self):
+        data, h = framing_drawing("budget")
+        self.fake_by_space(beam_answer(h))
+        os.environ["BBS_LLM_DRAWING_BUDGET_USD"] = "0.1"   # one fake call costs USD 0.18
+        try:
+            d = self.upload(5, "budget.dxf", data)
+        finally:
+            os.environ.pop("BBS_LLM_DRAWING_BUDGET_USD", None)
+        self.assertEqual(len(self.calls), 1)
+        info = " ".join(w["message"] for w in d["warnings"] if w["code"] == "read")
+        self.assertIn("limit USD 0.1 per drawing", info)
+        # nothing complete yet: the download says so instead of giving an empty file
+        r = self.client.post("/api/bbs/projects/5/bbs-xlsx")
+        self.assertEqual(r.status_code, 409)
+
+    def test_simple_screen_attention_list_and_issue(self):
+        from app.services.modules import MODULE_BBS_APPROVE
+        data, h = framing_drawing("attention")
+
+        def make(sent):
+            a = beam_answer(h, 150)
+            m = a["members"][0]
+            m["geometry"] += [{"key": "clear_span", "value_mm": 5770, "basis": "grid 3-4 6000 less 2 x 115"},
+                              {"key": "support_left", "value_mm": 230, "basis": "column size"},
+                              {"key": "support_right", "value_mm": 230, "basis": "column size"}]
+            m["groups"].append({"role": "top", "dia": 20, "values": [{"field": "nos", "value": 3}], "shape": "none",
+                                "end_left": "bend", "end_right": "bend", "params": [], "alternate_cranked": False,
+                                "description": "top", "assumed_basis": "typical section: 3-20 top",
+                                "source_handles": [], "confidence": 0.7})
+            # a column shown on the plan only: nothing to schedule until its schedule is uploaded
+            a["members"].append({"member_type": "column", "member_code": "C-26", "floor_level": "B1", "count": 1,
+                                 "geometry": [], "groups": [], "source_handles": [h["mark"]], "confidence": 0.9,
+                                 "missing": [{"needs": "column size and bars",
+                                              "typical_sheet_types": ["column_schedule"]}]})
+            return a
+
+        self.fake_citing(make)
+        self.upload(6, "attention.dxf", data)
+        ov = self.client.get("/api/bbs/projects/6/overview").json()
+        self.assertGreater(ov["totals"]["weight_kg"], 0)
+        self.assertEqual(ov["totals"]["members_ready"], 1)
+        kinds = [i["kind"] for i in ov["attention"]]
+        self.assertEqual(kinds.count("estimate"), 4, ov["attention"])   # 3 sizes + 1 bar group
+        missing = next(i for i in ov["attention"] if i["kind"] == "missing")
+        self.assertEqual(missing["member_codes"], ["C26"])
+        self.assertIn("column schedule", missing["where"])
+        span = next(i for i in ov["attention"] if i["action"].get("key") == "clear_span")
+        self.assertIn("5770", span["text"])
+        self.assertEqual(span["detail"], "grid 3-4 6000 less 2 x 115")
+
+        # issuing needs approval rights and an empty list
+        app.dependency_overrides[get_current_user_modules] = lambda: [MODULE_BBS, MODULE_BBS_APPROVE]
+        try:
+            self.assertEqual(self.client.post("/api/bbs/projects/6/issue").status_code, 409)
+            # answer every item: the span is corrected on site, the rest confirmed
+            for i in ov["attention"]:
+                if i["kind"] == "missing":
+                    continue
+                body = dict(i["action"])
+                if body.get("key") == "clear_span":
+                    body["value"] = 5800
+                r = self.client.post(f"/api/bbs/members/{i['member_id']}/confirm", json=body)
+                self.assertEqual(r.status_code, 200, r.text)
+            ov = self.client.get("/api/bbs/projects/6/overview").json()
+            self.assertEqual(ov["to_check"], 0, ov["attention"])
+            r = self.client.post("/api/bbs/projects/6/issue")
+            self.assertEqual(r.status_code, 200, r.text)
+            issued = r.json()["issued"]
+            self.assertEqual(issued["revision"], 1)
+            run = self.client.get(f"/api/bbs/runs/{issued['run_id']}").json()
+            self.assertEqual(run["status"], "approved")
+            top = next(b for b in run["bars"] if b["role"] == "top")
+            self.assertEqual(top["params"]["B"], 230 + 5800 + 230 - 2 * 30)   # corrected span, 30 cover each end
+            # the confirmed answers survive reading the drawing again
+            self.fake_citing(make)
+            ai_reader.PROMPT_VERSION, old = "read-sheet-test3", ai_reader.PROMPT_VERSION
+            try:
+                self.client.post(f"/api/bbs/drawings/{self.client.get('/api/bbs/projects/6/drawings').json()[0]['id']}/retry")
+            finally:
+                ai_reader.PROMPT_VERSION = old
+            ov = self.client.get("/api/bbs/projects/6/overview").json()
+            left = [i for i in ov["attention"] if i["kind"] != "missing"]
+            self.assertEqual([i["action"] for i in left], [{"kind": "fact", "fact_id": left[0]["action"]["fact_id"]}]
+                             if left else [], left)
+        finally:
+            app.dependency_overrides[get_current_user_modules] = lambda: [MODULE_BBS]
+
+    def test_choose_between_drawings(self):
+        from app.db.models import BbsDrawing, BbsMember, BbsMemberFact
+        from app.services.bbs import service
+        with self.Session() as s:
+            d1 = BbsDrawing(project_id=7, filename="GA.dwg", sha256="ga", status="done")
+            d2 = BbsDrawing(project_id=7, filename="Details.dwg", sha256="det", status="done")
+            m = BbsMember(project_id=7, member_type="beam", member_code="B77", floor_level="", source="drawing")
+            s.add_all([d1, d2, m])
+            s.flush()
+            for d, depth in ((d1, 600), (d2, 750)):
+                s.add(BbsMemberFact(member_id=m.id, fact_type="geometry", value_json={"width": 300, "depth": depth},
+                                    source_drawing_id=d.id, extractor="llm", confidence=0.9))
+            s.flush()
+            service.refresh_status(s, m)
+            s.commit()
+            mid = m.id
+        ov = self.client.get("/api/bbs/projects/7/overview").json()
+        item = next(i for i in ov["attention"] if i["kind"] == "conflict" and i["member_id"] == mid)
+        self.assertIn("depth", item["text"])
+        self.assertEqual(sorted(o["label"] for o in item["options"]), ["600 mm (GA.dwg)", "750 mm (Details.dwg)"])
+        pick = next(o for o in item["options"] if o["label"].startswith("750"))
+        r = self.client.post(f"/api/bbs/members/{mid}/choose", json=pick["choice"])
+        self.assertEqual(r.status_code, 200, r.text)
+        m = self.client.get(f"/api/bbs/members/{mid}").json()
+        self.assertNotEqual(m["status"], "conflict")
+        self.assertEqual(m["spec"]["geometry"]["depth"], 750)
 
     def test_schema_is_strict_and_covers_engine_vocabulary(self):
         def walk(node):

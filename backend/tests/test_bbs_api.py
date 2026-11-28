@@ -154,7 +154,7 @@ class BbsApiTests(unittest.TestCase):
                                                                 "title": "GF beams"})
         self.assertEqual(r.status_code, 201, r.text)
         run = r.json()
-        self.assertEqual((run["status"], run["revision"], run["engine_version"]), ("draft", 1, "1.0.0"))
+        self.assertEqual((run["status"], run["revision"], run["engine_version"]), ("draft", 1, "1.1.0"))
         self.assertEqual(run["open_flags"], 1)
         b20 = [b for b in run["bars"] if b["member_code"] == "B20"]
         expected = generate([MemberSpec(**{**BEAM, "member_code": "B20"})], BbsSettings())
@@ -174,7 +174,13 @@ class BbsApiTests(unittest.TestCase):
                              json={"code": "bars_fit", "reason_code": "detailing_practice",
                                    "note": "two layers per section"})
         self.assertEqual(r.json()["open_flags"], 0)
-        self.assertEqual(self.client.get(f"/api/bbs/runs/{run['id']}/export").status_code, 409)
+        # a draft exports too, marked DRAFT on every sheet
+        r = self.client.get(f"/api/bbs/runs/{run['id']}/export")
+        self.assertEqual(r.status_code, 200)
+        self.assertIn("DRAFT", r.headers["content-disposition"])
+        draft_wb = load_workbook(BytesIO(r.content))
+        self.assertIn("To Check", draft_wb.sheetnames)
+        self.assertIn("DRAFT – NOT APPROVED", draft_wb["BBS"]["A4"].value)
         r = self.client.post(f"/api/bbs/runs/{run['id']}/approve")
         self.assertEqual(r.status_code, 200, r.text)
         self.assertEqual((r.json()["status"], r.json()["approved_by"]), ("approved", "Engineer E"))
@@ -192,9 +198,10 @@ class BbsApiTests(unittest.TestCase):
         self.assertEqual(wb.sheetnames, ["Summary", "BBS", "Inputs", "Notes & Checks", "Shape Codes"])
         for ws in wb.worksheets:
             head = " ".join(str(ws.cell(row=i, column=1).value or "") for i in range(1, 6))
+            self.assertNotIn("DRAFT", head, ws.title)
             self.assertIn("R1", head, ws.title)
             self.assertIn("Approved by Engineer E", head, ws.title)
-            self.assertIn("Engine 1.0.0", head, ws.title)
+            self.assertIn("Engine 1.1.0", head, ws.title)
             self.assertIn("approved by Engineer E", ws.oddFooter.center.text)
         run_now = self.client.get(f"/api/bbs/runs/{run['id']}").json()
         bbs = wb["BBS"]
