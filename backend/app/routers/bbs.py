@@ -15,6 +15,7 @@ from app.services.bbs import service as svc
 from app.services.bbs import xlsx
 from app.services.bbs.calc import SHAPES, MemberSpec
 from app.services.bbs.calc.members import GEOMETRY, ROLE_LABEL, ROLES
+from app.services.bbs.calc.settings import EXPOSURE_COVER, covers_for
 from app.services.modules import MODULE_BBS, MODULE_BBS_APPROVE
 
 router = APIRouter(
@@ -89,6 +90,7 @@ def catalog():
         "shapes": [{"key": s.key, "name": s.name, "params": list(s.params), "optional": list(s.optional),
                     "sketch_svg": s.svg({k: k for k in s.params})} for s in SHAPES.values()],
         "sheet_types": list(svc.SHEET_TYPES),
+        "exposure_covers": {e: covers_for(e) for e in EXPOSURE_COVER},
         "reason_codes": [{"code": k, "label": v} for k, v in svc.REASON_CODES.items()],
     }
 
@@ -102,6 +104,24 @@ async def upload_drawings(project_id: int, files: list[UploadFile] = File(...),
                           user: AuthUser = Depends(_user)):
     """Upload DWG files; each comes back with its job id. A file already uploaded is reused."""
     return await drawings.upload(db, project_id, files, (floor_level or "").strip().upper() or None, user)
+
+
+class RegisterBody(BaseModel):
+    revision_ids: list[int]
+    floor_level: str | None = None
+
+
+@router.get("/projects/{project_id}/register-drawings")
+def register_drawings(project_id: int, db: Session = Depends(get_db)):
+    """DWG files in the project's Drawing Register that can be read for the BBS."""
+    return drawings.register_drawings(db, project_id)
+
+
+@router.post("/projects/{project_id}/drawings/from-register", status_code=201)
+def drawings_from_register(project_id: int, body: RegisterBody, db: Session = Depends(get_db),
+                           user: AuthUser = Depends(_user)):
+    return drawings.from_register(db, project_id, body.revision_ids,
+                                  (body.floor_level or "").strip().upper() or None, user)
 
 
 @router.get("/projects/{project_id}/drawings")
@@ -260,7 +280,9 @@ def export(run_id: int, format: Literal["xlsx"] = Query("xlsx"), db: Session = D
     if run.status == "draft":
         raise HTTPException(409, "Only an approved BBS can be exported.")
     p = project_service.project_to_dict(svc.project(db, run.project_id))
-    data, filename = xlsx.build(project=p, run=svc.run_dict(db, run))
+    consultant = (svc.settings_dict(db, run.project_id).get("consultant") or {}).get("name")
+    data, filename = xlsx.build(project=p, run=svc.run_dict(db, run), consultant=consultant,
+                                drawings=svc.run_drawings(db, run))
     return Response(content=data,
                     media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                     headers={"Content-Disposition": f'attachment; filename="{filename}"'})

@@ -31,7 +31,7 @@ engine in `calc/`, which follows IS 456, IS 2502, SP 34, IS 13920 and IS 1786.
 | Roles | `auth_roles.modules` | `bbs` uses the module; `bbs_approve` may approve; settings and consultant profiles are admin-only |
 | Consultants | new `bbs_consultants` | The app had no consultant table; projects only have a free-text client name |
 | Files | `BBS_DIR` on the data disk | The app has no file table; paths stored relative to `BBS_DIR` |
-| Drawing register | `bbs_drawings.drawing_revision_id` (optional) | For picking a DWG already in the register (UI to follow) |
+| Drawing register | `bbs_drawings.drawing_revision_id` (optional) | Drawings tab → "From Drawing Register" copies the chosen DWG revision and reads it |
 | Background jobs | `bbs_tasks` (the PRD's `bbs_job`) | Named to avoid confusion with the legacy `bbs_jobs` table |
 | Legacy `bbs_jobs` | Kept, unused | Holds schedules from the old screen; drop it in a later migration once no longer needed |
 
@@ -53,23 +53,56 @@ Done (Phase 0 plus the start of Phase 1):
 - Engine with shapes, trace, versioning; hand-calculated unit tests; golden-sheet harness
 - Project settings, manual members, availability, conflicts, runs, overrides with reason codes,
   approval with locking and revisions, Excel export with approver, date, engine and revision
-- DWG upload, ODA conversion, audit, XREF and proxy warnings, beam elevations read into members
+- DWG upload (several at once, drag and drop, while others process) or pick from the Drawing
+  Register; ODA conversion, audit, XREF and proxy warnings, beam elevations read into members
 
 Not yet:
 
-- **Golden tests against 10 past company BBS sheets.** Company data can't go in this public
-  repo. Put the sheets as JSON (format in `tests/test_bbs_golden.py`) in a private folder and set
-  `BBS_GOLDEN_DIR`.
+- **Golden tests against 10 past company BBS sheets.** One (a raft mesh) is checked;
+  nine more are needed. Company data can't go in this public repo: put the sheets as JSON (format
+  in `tests/test_bbs_golden.py`) in a private folder and set `BBS_GOLDEN_DIR`.
 - Sheet classification beyond "beam elevation", schedules and tables, notes → settings, columns,
   footings and slabs from drawings, SVG previews with source highlighting (`source_handles`
   are empty until the extractors record entity handles)
 - PDF export, consultant profile suggestions, example library, LLM gateway, evaluation set
-- Company BBS template for the Excel export (the layout follows IS 2502 until the template arrives)
+- Pedestal (PD), ring (RG) and chair (CH) shapes from the company BBS, and wall detailing rules
 
-## Defaults to confirm with the structural engineer
+## Default rules (Indian standards)
 
-Covers beam 25 / column 40 / footing 50 / slab 20 mm; M25, Fe500; laps max(Ld, 30φ) tension and
-max(Ld,c, 24φ) compression; bend deductions 1d/2d/3d/4d; 180° hook 9d; link hooks 135° with
-max(6d, 65 mm) (IS 13920:2016); simplified link formula; 12 m stock; 5 mm rounding; extra top
-bars 0.33 × clear span from the support face; first link 50 mm from the face; beam and slab end
-legs D − 2c; top-storey column legs 12φ; shape codes 00/11/21/41/51.
+Defaults follow the codes; where a code leaves a choice open the default is the usual Indian site
+practice. **The drawing's general notes govern**: enter its covers, lap table and grades in the
+project's Settings tab.
+
+| Rule | Default | Basis |
+|---|---|---|
+| Exposure / covers | Moderate: beam, slab, staircase 30; column 40; footing, raft 50; earth-face walls 40 mm | IS 456 Table 3, Table 16, cl. 26.4.2.1–26.4.2.2 |
+| Concrete / steel | M25 (other grades per member type allowed), Fe500D | IS 456 Table 5 (M25 minimum, moderate); IS 1786 |
+| Development length | Ld = φ·0.87fy / 4τbd, τbd +60 % deformed, +25 % compression | IS 456 cl. 26.2.1 |
+| Laps | Tension max(Ld, 30φ), compression max(Ld,c, 24φ); or the drawing's lap table by grade (e.g. 49d M25, 46d M30) | IS 456 cl. 26.2.5.1 |
+| Bend deductions | 45° 1d, 90° 2d, 135° 3d, 180° 4d | IS 2502, SP 34 |
+| Hooks | 180° hook 9d; stirrups/ties 135° with 6d ≥ 65 mm (10d ≥ 75 mm for the 1993 edition) | IS 2502; IS 13920:2016 |
+| Beam end supports | 90° bend, leg = max(Ld + 10φ − (support − cover), 8φ) | IS 13920:2016 cl. 6.2.5 |
+| Beam stirrups | First 50 mm from the face; closer spacing over 2d; flag if end zone > min(d/4, 6φ, 100) or middle > d/2 | IS 13920:2016 cl. 6.3.5 |
+| Column ties | Confinement over lo = max(D, B, hc/6, 450) and through the joint; flag if > min(B/4, 6φ, 100); other ties ≤ min(least dimension, 16φ, 300) | IS 13920:2016 cl. 8; IS 456 cl. 26.5.3.2 |
+| Column bars | Floor height + lap; top storey anchored Ld into the roof beam/slab (leg ≥ 12φ) | IS 456 cl. 26.2 |
+| Slabs | Spacing ≤ 3d/300 main, 5d/450 distribution; bar ≤ D/8; cranks 0.42H | IS 456 cl. 26.3.3, 26.5.2.2; SP 34 |
+| Extra top bars | 0.33 × clear span beyond the support face | SP 34 practice (set per drawing) |
+| Footing / raft mesh | Bars ⌈(W − 2c)/s⌉ + 1, ends bent D − 2c unless the project sets a leg (site BBS used 200) | SP 34 practice |
+| Stock, rounding, weight | 12 m bars, cut length to 5 mm, d²/162 kg/m | IS 1786 |
+| Shape codes | S, L, U, CR, ST (company BBS) | IS 2502 shapes |
+
+## Excel export
+
+Same layout as the company's site-reviewed BBS workbooks: **Summary** (element × dia abstract,
+dia-wise abstract with the 12 m bar requirement), **BBS** (a, b, c, bends, lap length, laps, cutting
+length, total length, weight and weight by dia, sub-totals per element group, grand total),
+**Inputs** (every setting with its code basis), **Notes & Checks** (resolved flags, engineer
+edits) and **Shape Codes**. Every sheet shows the revision, approver, date and engine version.
+
+## Checked against a company BBS
+
+The raft-mesh rows (27) of a site-reviewed company raft BBS were run through the engine with that
+drawing's settings (Fe550D, lap 49d for M25, 50 mm cover, 200 mm legs): every row is within 5 mm on
+cutting length with the same bar count, and the total weight differs by 0.003 % (the 5 mm
+rounding). The case is kept outside this public repository; add it and further approved BBS to
+the `BBS_GOLDEN_DIR` folder.

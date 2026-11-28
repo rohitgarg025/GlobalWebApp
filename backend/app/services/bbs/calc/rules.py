@@ -38,8 +38,8 @@ def unit_weight(dia: float) -> float:
     return dia * dia / 162.0
 
 
-def tau_bd(s: BbsSettings, compression: bool = False) -> float:
-    t = TAU_BD_PLAIN[s.concrete_grade]
+def tau_bd(s: BbsSettings, compression: bool = False, member_type: str | None = None) -> float:
+    t = TAU_BD_PLAIN[s.grade(member_type)]
     if s.deformed_bars:
         t *= 1.6
     if compression:
@@ -47,25 +47,34 @@ def tau_bd(s: BbsSettings, compression: bool = False) -> float:
     return t
 
 
-def development_length(dia: float, s: BbsSettings, compression: bool = False, trace: Trace | None = None) -> float:
+def development_length(dia: float, s: BbsSettings, compression: bool = False, trace: Trace | None = None,
+                       member_type: str | None = None) -> float:
     """IS 456 cl. 26.2.1: Ld = φ · 0.87 fy / (4 τbd)."""
-    t = tau_bd(s, compression)
+    t = tau_bd(s, compression, member_type)
     ld = dia * 0.87 * s.fy / (4 * t)
     if trace:
         trace.add("IS 456 cl. 26.2.1 development length", "Ld = φ·0.87·fy / (4·τbd)", ld,
-                  phi=dia, fy=s.fy, tau_bd=t, grade=s.concrete_grade,
+                  phi=dia, fy=s.fy, tau_bd=t, grade=s.grade(member_type),
                   deformed=s.deformed_bars, compression=compression)
     return ld
 
 
-def lap_length(dia: float, s: BbsSettings, compression: bool = False, trace: Trace | None = None) -> float:
+def lap_length(dia: float, s: BbsSettings, compression: bool = False, trace: Trace | None = None,
+               member_type: str | None = None) -> float:
     r = s.lap_rule
     if r.mode == "flat":
         lap = r.flat_factor * dia
         if trace:
             trace.add("Lap length (project flat rule)", "lap = k·φ", lap, k=r.flat_factor, phi=dia)
         return lap
-    ld = development_length(dia, s, compression, trace)
+    grade = s.grade(member_type)
+    if r.mode == "table" and grade in r.table:
+        lap = r.table[grade] * dia
+        if trace:
+            trace.add("Lap length (drawing lap table)", "lap = k·φ for the concrete grade", lap,
+                      k=r.table[grade], grade=grade, phi=dia)
+        return lap
+    ld = development_length(dia, s, compression, trace, member_type)
     min_d = r.compression_min_d if compression else r.tension_min_d
     lap = max(ld, min_d * dia)
     if trace:

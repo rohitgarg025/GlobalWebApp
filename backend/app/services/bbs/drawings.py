@@ -53,6 +53,7 @@ def drawing_dict(db: Session, d: BbsDrawing) -> dict:
             "sha256": d.sha256, "dwg_version": d.dwg_version, "converter": d.converter,
             "converter_version": d.converter_version, "status": d.status, "error": d.error,
             "warnings": d.warnings_json or [], "sheets": sheets, "members_found": members,
+            "drawing_revision_id": d.drawing_revision_id,
             "uploaded_by": service._user_names(db, [d.uploaded_by_id]).get(d.uploaded_by_id),
             "created_at": d.created_at.isoformat() if d.created_at else None,
             "task": tasks.task_dict(task) if task else None}
@@ -90,27 +91,93 @@ async def upload(db: Session, project_id: int, files: list[UploadFile], floor_le
                     raise HTTPException(413, f"'{name}' is larger than {MAX_UPLOAD_MB} MB.")
                 h.update(chunk)
                 fh.write(chunk)
-        digest = h.hexdigest()
-        same = (db.query(BbsDrawing).filter_by(project_id=project_id, sha256=digest)
-                .filter(BbsDrawing.status != "failed").first())
-        if same:
-            tmp.unlink(missing_ok=True)
-            out.append({**drawing_dict(db, same), "reused": True})
+        out.append(_add_file(db, project_id, tmp, name, size, h.hexdigest(), floor_level, user))
+    return out
+
+
+def _add_file(db: Session, project_id: int, tmp: Path, name: str, size: int, digest: str,
+              floor_level: str | None, user: AuthUser, revision_id: int | None = None) -> dict:
+    """Keep a received file (or reuse the same file already in the project) and start reading it."""
+    same = (db.query(BbsDrawing).filter_by(project_id=project_id, sha256=digest)
+            .filter(BbsDrawing.status != "failed").first())
+    if same:
+        tmp.unlink(missing_ok=True)
+        if revision_id and not same.drawing_revision_id:
+            same.drawing_revision_id = revision_id
+            db.commit()
+        return {**drawing_dict(db, same), "reused": True}
+    d = BbsDrawing(project_id=project_id, filename=name, sha256=digest, size_bytes=size, status="queued",
+                   uploaded_by_id=user.id, drawing_revision_id=revision_id,
+                   warnings_json=[{"code": "floor", "floor_level": floor_level}] if floor_level else [])
+    db.add(d)
+    db.flush()
+    dest = _dir(d) / name
+    shutil.move(str(tmp), dest)
+    d.dwg_path = _rel(dest)
+    d.dwg_version = convert.dwg_version(dest) if name.lower().endswith(".dwg") else "DXF"
+    db.commit()
+    t = tasks.create(db, project_id, "process_drawing", drawing_id=d.id)
+    tasks.submit(t.id, process_drawing)
+    db.expire_all()   # the task updates these rows from its own session
+    return {**drawing_dict(db, d), "reused": False}
+
+
+def register_drawings(db: Session, project_id: int) -> list[dict]:
+    """DWG files in the project's Drawing Register, newest revision first, marked if already read here."""
+    from app.db.models import Drawing, DrawingRevision
+
+    service.project(db, project_id)
+    taken = {r for (r,) in db.query(BbsDrawing.drawing_revision_id)
+             .filter(BbsDrawing.project_id == project_id, BbsDrawing.drawing_revision_id.isnot(None))}
+    out = []
+    for dwg in db.query(Drawing).filter_by(project_id=project_id).order_by(Drawing.number):
+        revs = (db.query(DrawingRevision).filter_by(drawing_id=dwg.id)
+                .order_by(DrawingRevision.rev_no.desc()).all())
+        if not revs:
             continue
-        d = BbsDrawing(project_id=project_id, filename=name, sha256=digest, size_bytes=size,
-                       status="queued", uploaded_by_id=user.id,
-                       warnings_json=[{"code": "floor", "floor_level": floor_level}] if floor_level else [])
-        db.add(d)
-        db.flush()
-        dest = _dir(d) / name
-        shutil.move(str(tmp), dest)
-        d.dwg_path = _rel(dest)
-        d.dwg_version = convert.dwg_version(dest) if name.lower().endswith(".dwg") else "DXF"
-        db.commit()
-        t = tasks.create(db, project_id, "process_drawing", drawing_id=d.id)
-        tasks.submit(t.id, process_drawing)
-        db.expire_all()   # the task updates these rows from its own session
-        out.append({**drawing_dict(db, d), "reused": False})
+        current = revs[0].id
+        for r in revs:
+            if r.fmt != "DWG":
+                continue
+            out.append({"revision_id": r.id, "number": dwg.number, "title": dwg.title,
+                        "discipline": dwg.discipline, "rev": f"R{r.rev_no}", "current": r.id == current,
+                        "filename": r.filename, "size_bytes": r.size_bytes,
+                        "uploaded_at": r.uploaded_at.isoformat() if r.uploaded_at else None,
+                        "imported": r.id in taken})
+    return out
+
+
+def from_register(db: Session, project_id: int, revision_ids: list[int], floor_level: str | None,
+                  user: AuthUser) -> list[dict]:
+    """Read DWGs already in the Drawing Register: each is copied, so later register changes don't
+    alter a BBS that was built from it."""
+    from app.db.models import Drawing, DrawingRevision
+    from app.services import drawing_service
+
+    service.project(db, project_id, write=True)
+    if not revision_ids:
+        raise HTTPException(422, "Choose at least one drawing from the register.")
+    staging = root() / "incoming"
+    staging.mkdir(exist_ok=True)
+    out = []
+    for rid in dict.fromkeys(revision_ids):
+        rev = db.get(DrawingRevision, rid)
+        dwg = db.get(Drawing, rev.drawing_id) if rev else None
+        if rev is None or dwg is None or dwg.project_id != project_id:
+            raise HTTPException(404, "That register drawing isn't in this project.")
+        if rev.fmt != "DWG":
+            raise HTTPException(422, f"{dwg.number} {rev.filename} is a {rev.fmt}; only DWG files can be read.")
+        src = drawing_service.revision_path(rev)
+        if not src.exists():
+            raise HTTPException(404, f"The file for {dwg.number} R{rev.rev_no} is missing from the register.")
+        tmp = staging / f"{os.getpid()}-reg{rev.id}-{rev.filename}"
+        h = hashlib.sha256()
+        with src.open("rb") as fi, tmp.open("wb") as fo:
+            while chunk := fi.read(1024 * 1024):
+                h.update(chunk)
+                fo.write(chunk)
+        out.append(_add_file(db, project_id, tmp, rev.filename, tmp.stat().st_size, h.hexdigest(), floor_level,
+                             user, revision_id=rev.id))
     return out
 
 

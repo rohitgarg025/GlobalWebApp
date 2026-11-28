@@ -74,7 +74,7 @@ def finish(m: MemberSpec, p: Piece, mark: str, s: BbsSettings) -> BarRow:
 
     laps, pieces = 0, [raw]
     if raw > s.stock_length_mm and shape.key != "link":
-        lap = lap_length(p.dia, s, p.compression_lap, t)
+        lap = lap_length(p.dia, s, p.compression_lap, t, m.member_type)
         try:
             laps, pieces = stock_laps(raw, s.stock_length_mm, lap)
             raw += laps * lap

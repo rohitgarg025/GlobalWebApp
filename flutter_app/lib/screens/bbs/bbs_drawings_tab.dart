@@ -5,8 +5,10 @@ import 'package:flutter/material.dart';
 
 import '../../services/bbs_api.dart';
 import 'bbs_common.dart';
+import 'bbs_file_drop.dart';
 
-/// Upload DWG files, follow each one's processing, and check the sheets found.
+/// Add DWG files (upload, drag and drop, or pick from the Drawing Register), follow each one's
+/// processing, and check the sheets found. More files can be added while others are processing.
 class BbsDrawingsTab extends StatefulWidget {
   final int projectId;
   final BbsCatalog catalog;
@@ -20,7 +22,14 @@ class BbsDrawingsTab extends StatefulWidget {
 class _BbsDrawingsTabState extends State<BbsDrawingsTab> {
   List<BbsDrawing> _drawings = [];
   bool _loading = true;
-  bool _uploading = false;
+  final List<String> _sending = []; // file names being uploaded right now
+  bool _dragOver = false;
+  late final WindowFileDrop _drop = WindowFileDrop(
+    onHover: (over) {
+      if (mounted && over != _dragOver) setState(() => _dragOver = over);
+    },
+    onFiles: _send,
+  );
   String? _error;
   Timer? _poll;
   final _floor = TextEditingController();
@@ -30,12 +39,14 @@ class _BbsDrawingsTabState extends State<BbsDrawingsTab> {
   @override
   void initState() {
     super.initState();
+    _drop.attach();
     _load();
   }
 
   @override
   void dispose() {
     _poll?.cancel();
+    _drop.detach();
     _floor.dispose();
     super.dispose();
   }
@@ -77,25 +88,65 @@ class _BbsDrawingsTabState extends State<BbsDrawingsTab> {
       allowMultiple: true,
       withData: true,
     );
-    if (r == null || r.files.isEmpty) return;
-    setState(() {
-      _uploading = true;
-      _error = null;
-    });
+    if (r != null && r.files.isNotEmpty) await _send(r.files);
+  }
+
+  /// Uploads run side by side: picking or dropping more files never waits for earlier ones.
+  Future<void> _send(List<PlatformFile> files) async {
+    final ok = files.where((f) => RegExp(r'\.(dwg|dxf)$', caseSensitive: false).hasMatch(f.name)).toList();
+    final skipped = files.length - ok.length;
+    if (skipped > 0 && mounted) {
+      setState(() => _error = 'Only .dwg and .dxf drawings can be read ($skipped file(s) skipped).');
+    }
+    if (ok.isEmpty) return;
+    final names = ok.map((f) => f.name).toList();
+    setState(() => _sending.addAll(names));
     try {
-      final up = await BbsApi.upload(widget.projectId, r.files, _floor.text);
-      final reused = up.where((d) => d.reused).map((d) => d.filename).toList();
-      if (mounted && reused.isNotEmpty) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text('Already uploaded, so not processed again: ${reused.join(', ')}')));
-      }
+      final up = await BbsApi.upload(widget.projectId, ok, _floor.text);
+      _reportReused(up);
       await _load();
       widget.onChanged();
     } catch (e) {
       if (mounted) setState(() => _error = bbsErr(e));
     } finally {
-      if (mounted) setState(() => _uploading = false);
+      if (mounted) setState(() => names.forEach(_sending.remove));
+    }
+  }
+
+  void _reportReused(List<BbsDrawing> up) {
+    final reused = up.where((d) => d.reused).map((d) => d.filename).toList();
+    if (mounted && reused.isNotEmpty) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text('Already read, so not processed again: ${reused.join(', ')}')));
+    }
+  }
+
+  Future<void> _fromRegister() async {
+    List<Json> items;
+    try {
+      items = await BbsApi.registerDrawings(widget.projectId);
+    } catch (e) {
+      if (mounted) setState(() => _error = bbsErr(e));
+      return;
+    }
+    if (!mounted) return;
+    final ids = await showDialog<List<int>>(
+      context: context,
+      builder: (_) => _RegisterPicker(items: items),
+    );
+    if (ids == null || ids.isEmpty) return;
+    const label = 'Drawing Register';
+    setState(() => _sending.add(label));
+    try {
+      final up = await BbsApi.fromRegister(widget.projectId, ids, _floor.text);
+      _reportReused(up);
+      await _load();
+      widget.onChanged();
+    } catch (e) {
+      if (mounted) setState(() => _error = bbsErr(e));
+    } finally {
+      if (mounted) setState(() => _sending.remove(label));
     }
   }
 
@@ -152,8 +203,9 @@ class _BbsDrawingsTabState extends State<BbsDrawingsTab> {
         SectionTitle(
           'Drawings',
           subtitle:
-              'Upload the structural DWG files for this project. Beam elevations are read today; '
-              'schedules, columns, footings and slabs come next.',
+              'Add the structural DWG files for this project: upload them, drop them on this page, or pick '
+              'them from the Drawing Register. Beam elevations are read today; schedules, columns, footings '
+              'and slabs come next.',
           actions: [
             SizedBox(
               width: 150,
@@ -166,15 +218,28 @@ class _BbsDrawingsTabState extends State<BbsDrawingsTab> {
                 ),
               ),
             ),
-            FilledButton.icon(
-              onPressed: _uploading ? null : _pick,
-              icon: _uploading
-                  ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
-                  : const Icon(Icons.upload_file),
-              label: Text(_uploading ? 'Uploading…' : 'Upload DWG'),
+            OutlinedButton.icon(
+              onPressed: _fromRegister,
+              icon: const Icon(Icons.folder_open),
+              label: const Text('From Drawing Register'),
             ),
+            FilledButton.icon(onPressed: _pick, icon: const Icon(Icons.upload_file), label: const Text('Upload DWG')),
           ],
         ),
+        _dropZone(),
+        for (final name in _sending)
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 6),
+            child: Row(
+              children: [
+                const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text('Sending $name…', style: const TextStyle(color: kBbsMuted)),
+                ),
+              ],
+            ),
+          ),
         if (_error != null) ErrorBanner(_error!, onClose: () => setState(() => _error = null)),
         if (_loading)
           const Padding(
@@ -194,6 +259,33 @@ class _BbsDrawingsTabState extends State<BbsDrawingsTab> {
       ],
     );
   }
+
+  Widget _dropZone() => InkWell(
+    onTap: _pick,
+    borderRadius: BorderRadius.circular(8),
+    child: Container(
+      margin: const EdgeInsets.only(bottom: 12),
+      padding: const EdgeInsets.symmetric(vertical: 18, horizontal: 16),
+      decoration: BoxDecoration(
+        color: _dragOver ? kBbsFlagBg : kBbsHead,
+        border: Border.all(color: _dragOver ? kBbsAccent : kBbsLine, width: 2),
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          Icon(Icons.file_download_outlined, color: _dragOver ? kBbsAccent : kBbsMuted),
+          const SizedBox(width: 10),
+          Flexible(
+            child: Text(
+              _dragOver ? 'Drop to upload' : 'Drop DWG files here, or click to choose — several at a time',
+              style: TextStyle(color: _dragOver ? kBbsAccent : kBbsMuted),
+            ),
+          ),
+        ],
+      ),
+    ),
+  );
 
   Widget _drawingRow(BbsDrawing d) {
     final open = _openId == d.id;
@@ -219,6 +311,7 @@ class _BbsDrawingsTabState extends State<BbsDrawingsTab> {
                     Text(
                       [
                         if (d.floor != null) 'Floor ${d.floor}',
+                        if (d.fromRegister) 'from Drawing Register',
                         if (d.dwgVersion != null) d.dwgVersion == 'DXF' ? 'DXF' : 'AutoCAD ${d.dwgVersion}',
                         if (d.converter != null && d.converter != 'none') d.converter!,
                         if (d.status == 'done') '${d.membersFound} member(s) found',
@@ -303,6 +396,82 @@ class _BbsDrawingsTabState extends State<BbsDrawingsTab> {
             ),
         ],
       ),
+    );
+  }
+}
+
+/// Pick DWG revisions from the project's Drawing Register.
+class _RegisterPicker extends StatefulWidget {
+  final List<Json> items;
+  const _RegisterPicker({required this.items});
+
+  @override
+  State<_RegisterPicker> createState() => _RegisterPickerState();
+}
+
+class _RegisterPickerState extends State<_RegisterPicker> {
+  final Set<int> _chosen = {};
+  bool _old = false; // show superseded revisions
+
+  @override
+  Widget build(BuildContext context) {
+    final shown = widget.items.where((x) => _old || x['current'] == true).toList();
+    return AlertDialog(
+      title: const Text('Pick from the Drawing Register'),
+      content: SizedBox(
+        width: 620,
+        child: widget.items.isEmpty
+            ? const Text(
+                'This project has no DWG files in the Drawing Register yet.',
+                style: TextStyle(color: kBbsMuted),
+              )
+            : Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Checkbox(value: _old, onChanged: (v) => setState(() => _old = v ?? false)),
+                      const Text('Show superseded revisions'),
+                    ],
+                  ),
+                  Flexible(
+                    child: ListView(
+                      shrinkWrap: true,
+                      children: [
+                        for (final x in shown)
+                          CheckboxListTile(
+                            dense: true,
+                            value: x['imported'] == true || _chosen.contains(x['revision_id']),
+                            onChanged: x['imported'] == true
+                                ? null
+                                : (v) => setState(
+                                    () => v == true
+                                        ? _chosen.add(x['revision_id'] as int)
+                                        : _chosen.remove(x['revision_id'] as int),
+                                  ),
+                            title: Text('${x['number']} ${x['rev']} — ${x['title']}'),
+                            subtitle: Text(
+                              [
+                                '${x['filename']}',
+                                if (x['current'] != true) 'superseded',
+                                if (x['imported'] == true) 'already read',
+                              ].join(' · '),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+        FilledButton(
+          onPressed: _chosen.isEmpty ? null : () => Navigator.pop(context, _chosen.toList()),
+          child: Text('Read ${_chosen.length} drawing(s)'),
+        ),
+      ],
     );
   }
 }

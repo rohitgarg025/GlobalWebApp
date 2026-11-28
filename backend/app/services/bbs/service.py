@@ -49,6 +49,8 @@ ROLE_FACT = {
     ("column", "vertical"): "verticals", ("column", "tie"): "ties",
     ("footing", "bottom_x"): "mesh_bottom", ("footing", "bottom_y"): "mesh_bottom",
     ("footing", "top_x"): "mesh_top", ("footing", "top_y"): "mesh_top",
+    ("raft", "bottom_x"): "mesh_bottom", ("raft", "bottom_y"): "mesh_bottom",
+    ("raft", "top_x"): "mesh_top", ("raft", "top_y"): "mesh_top",
     ("slab", "bottom_x"): "mesh_bottom", ("slab", "bottom_y"): "mesh_bottom",
     ("slab", "top_x"): "mesh_top", ("slab", "top_y"): "mesh_top",
 }
@@ -623,6 +625,18 @@ def _revision_chain(db: Session, run: BbsRun) -> list[BbsRun]:
         chain.append(r)
         todo.extend(db.query(BbsRun).filter_by(parent_run_id=r.id).all())
     return sorted(chain, key=lambda r: r.revision)
+
+
+def run_drawings(db: Session, run: BbsRun) -> list[str]:
+    """File names of the drawings the run's members were read from."""
+    from app.db.models import BbsDrawing
+
+    ids = {f.source_drawing_id for f in db.query(BbsMemberFact)
+           .filter(BbsMemberFact.member_id.in_(run.member_ids_json or [0]),
+                   BbsMemberFact.source_drawing_id.isnot(None))}
+    if not ids:
+        return []
+    return [d.filename for d in db.query(BbsDrawing).filter(BbsDrawing.id.in_(ids)).order_by(BbsDrawing.filename)]
 
 
 def list_runs(db: Session, project_id: int) -> list[dict]:

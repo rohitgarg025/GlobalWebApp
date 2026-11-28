@@ -13,7 +13,12 @@ from app.services.bbs.calc.rules import (
 )
 from app.services.bbs.calc.shapes import SHAPES, get_shape
 
-S = BbsSettings()
+# The formula tests below pin the values they were hand-calculated with (beam cover 25, slab 20,
+# legs D − 2c, 1993 spacing limits); the IS 456 / IS 13920:2016 defaults are tested in DefaultsTests.
+LEGACY_COVERS = {"beam": 25, "column": 40, "footing": 50, "raft": 50, "slab": 20, "wall": 25, "staircase": 20,
+                 "other": 25}
+S = BbsSettings(cover_mm=LEGACY_COVERS, beam_end_anchorage="full_depth", code_edition="IS13920:1993")
+D = BbsSettings()  # project defaults
 
 
 def cut(shape, params, dia, s=S):
@@ -207,9 +212,10 @@ class ColumnTests(unittest.TestCase):
 
     def test_top_storey_and_minimums(self):
         c = MemberSpec(member_type="column", member_code="C2",
-                       geometry={"width": 230, "depth": 230, "height": 3000, "lap_above": 0},
+                       geometry={"width": 230, "depth": 230, "height": 3000, "lap_above": 0, "beam_depth": 450},
                        groups=[RebarGroup(role="vertical", dia=10, nos=3)])
         (v,) = generate([c], S)
+        # Ld 10φ = 485.5 ; 450 − 40 = 410 inside the roof beam ; leg = max(75.5, 12φ = 120)
         self.assertEqual(v.params, {"A": 120, "B": 2960})
         self.assertEqual({f["code"] for f in v.flags}, {"min_bars", "min_dia"})
 
@@ -240,6 +246,92 @@ class FootingSlabTests(unittest.TestCase):
                         groups=[RebarGroup(role="bottom_x", dia=10, spacing_mm=350)])
         (row,) = generate([sl], S)
         self.assertEqual(row.flags[0]["code"], "spacing_limit")
+
+
+class DefaultsTests(unittest.TestCase):
+    """Project defaults: IS 456 moderate exposure, Fe500D, IS 13920:2016."""
+
+    def test_code_covers_and_grades(self):
+        self.assertEqual((D.concrete_grade, D.steel_grade, D.exposure), ("M25", "Fe500D", "moderate"))
+        self.assertEqual(D.cover_mm, {"beam": 30, "slab": 30, "staircase": 30, "other": 30, "column": 40,
+                                      "footing": 50, "raft": 50, "wall": 40})
+        severe = BbsSettings(exposure="severe")
+        self.assertEqual((severe.cover("beam"), severe.cover("column"), severe.cover("footing")), (45, 45, 50))
+        self.assertEqual(D.shape_codes["u_bar"], "U")
+
+    def test_beam_end_anchorage_ld_plus_10d(self):
+        (top,) = generate([beam(groups=[RebarGroup(role="top", dia=12, nos=2)])], D)
+        # Ld = 12 × 435 / 8.96 = 582.6 ; + 10φ = 702.6 ; support 230 − 30 = 200 → leg 502.6
+        self.assertEqual(top.params, {"A": 502.6, "B": 4400, "C": 502.6})
+        # 502.6 + 4400 + 502.6 − 2 × 24 = 5357.2 → 5355
+        self.assertEqual(top.cut_length_mm, 5355)
+        # a wide support needs only the minimum 8φ leg
+        wide = beam(geometry={"width": 230, "depth": 450, "clear_span": 4000, "support_left": 800,
+                              "support_right": 800}, groups=[RebarGroup(role="top", dia=12, nos=2)])
+        self.assertEqual(generate([wide], D)[0].params["A"], 96)
+
+    def test_missing_support_width_is_flagged(self):
+        b = beam(geometry={"width": 230, "depth": 450, "clear_span": 4000, "support_left": 0, "support_right": 230},
+                 groups=[RebarGroup(role="top", dia=12, nos=2)])
+        (top,) = generate([b], D)
+        self.assertEqual(top.params["A"], 702.6)
+        self.assertEqual([f["code"] for f in top.flags], ["support_width"])
+
+    def test_is13920_2016_link_spacing(self):
+        # d = 450 − 30 − 8 − 6 = 406 ; end zones ≤ min(d/4 = 101.5, 6 × 12 = 72, 100) = 72
+        ok = beam(groups=[RebarGroup(role="top", dia=12, nos=2),
+                          RebarGroup(role="stirrup", dia=8, spacing_mm=150, confinement_spacing_mm=70)])
+        self.assertEqual(generate([ok], D)[1].flags, [])
+        wide = beam(groups=[RebarGroup(role="top", dia=12, nos=2),
+                            RebarGroup(role="stirrup", dia=8, spacing_mm=250, confinement_spacing_mm=100)])
+        codes = [f["message"] for f in generate([wide], D)[1].flags]
+        self.assertEqual(len(codes), 2)
+        self.assertIn("exceeds 72 mm", codes[0])
+        self.assertIn("exceeds 203 mm", codes[1])    # d/2
+
+    def test_column_confining_ties_2016(self):
+        c = MemberSpec(member_type="column", member_code="C1", geometry={"width": 300, "depth": 450, "height": 3000},
+                       groups=[RebarGroup(role="vertical", dia=16, nos=6),
+                               RebarGroup(role="tie", dia=8, spacing_mm=150, confinement_spacing_mm=100)])
+        tie = generate([c], D)[1]
+        # ≤ min(300/4 = 75, 6 × 16 = 96, 100) = 75
+        self.assertIn("exceeds 75 mm", tie.flags[0]["message"])
+
+    def test_top_storey_column_anchors_ld(self):
+        c = MemberSpec(member_type="column", member_code="C9",
+                       geometry={"width": 300, "depth": 300, "height": 3000, "lap_above": 0, "beam_depth": 300},
+                       groups=[RebarGroup(role="vertical", dia=16, nos=4)])
+        (v,) = generate([c], D)
+        # Ld 16φ = 776.8 ; 300 − 40 = 260 in the beam ; leg 516.8
+        self.assertEqual(v.params, {"A": 516.8, "B": 2960})
+
+    def test_lap_table_and_grade_per_member_type(self):
+        s = BbsSettings(lap_rule={"mode": "table", "table": {"M-25": 49, "M30": 46}},
+                        concrete_grade_by_type={"wall": "M30"})
+        self.assertEqual(lap_length(16, s, member_type="raft"), 784)
+        self.assertEqual(lap_length(16, s, member_type="wall"), 736)
+        # a grade missing from the table falls back to IS 456
+        s2 = BbsSettings(lap_rule={"mode": "table", "table": {"M30": 46}})
+        self.assertAlmostEqual(lap_length(16, s2), 776.786, places=2)
+        # Ld with the wall's own grade: τbd 1.5 × 1.6 = 2.4 → 16 × 435 / 9.6
+        self.assertAlmostEqual(development_length(16, s, member_type="wall"), 725, places=1)
+
+    def test_raft_mesh_matches_site_practice(self):
+        # 24640 × 6760 strip, 450 thick, 16φ @ 200, legs 200, lap 49d (drawing table for M25)
+        s = BbsSettings(lap_rule={"mode": "table", "table": {"M25": 49}}, mesh_end_leg_mm=200)
+        r = MemberSpec(member_type="raft", member_code="R1", geometry={"length": 24640, "width": 6760, "depth": 450},
+                       groups=[RebarGroup(role="bottom_x", dia=16, spacing_mm=200)])
+        (row,) = generate([r], s)
+        self.assertEqual(row.params, {"A": 200, "B": 24540, "C": 200})
+        # ⌈6660 / 200⌉ + 1 = 35 ; 24940 − 64 = 24876 > 12000 → ⌈12876 / 11216⌉ = 2 laps of 784
+        self.assertEqual((row.nos, row.laps), (35, 2))
+        # 24876 + 1568 = 26444 → 26445
+        self.assertEqual(row.cut_length_mm, 26445)
+
+    def test_slab_bar_larger_than_d_over_8(self):
+        sl = MemberSpec(member_type="slab", member_code="S3", geometry={"span_x": 3000, "span_y": 4000, "depth": 100},
+                        groups=[RebarGroup(role="bottom_x", dia=16, spacing_mm=150)])
+        self.assertIn("slab_dia", [f["code"] for f in generate([sl], D)[0].flags])
 
 
 class DeterminismTests(unittest.TestCase):

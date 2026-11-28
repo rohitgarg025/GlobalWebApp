@@ -149,7 +149,7 @@ class _BbsScreenState extends State<BbsScreen> with SingleTickerProviderStateMix
                         onRunCreated: _openRun,
                       ),
                       BbsRunsTab(key: ValueKey('r${project.id}-$_refresh'), projectId: project.id, onOpen: _openRun),
-                      BbsSettingsTab(key: ValueKey('s${project.id}'), projectId: project.id),
+                      BbsSettingsTab(key: ValueKey('s${project.id}'), projectId: project.id, catalog: catalog),
                     ],
                   ),
           ),

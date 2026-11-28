@@ -7,7 +7,8 @@ import 'bbs_common.dart';
 /// Project BBS rules (admin edits, everyone can read) and the project's consultant.
 class BbsSettingsTab extends StatefulWidget {
   final int projectId;
-  const BbsSettingsTab({super.key, required this.projectId});
+  final BbsCatalog catalog;
+  const BbsSettingsTab({super.key, required this.projectId, required this.catalog});
 
   @override
   State<BbsSettingsTab> createState() => _BbsSettingsTabState();
@@ -15,7 +16,19 @@ class BbsSettingsTab extends StatefulWidget {
 
 const _grades = ['M15', 'M20', 'M25', 'M30', 'M35', 'M40', 'M45', 'M50'];
 const _steels = ['Fe415', 'Fe415D', 'Fe500', 'Fe500D', 'Fe550', 'Fe550D', 'Fe600'];
-const _coverTypes = ['beam', 'column', 'footing', 'slab', 'wall', 'staircase', 'other'];
+const _coverTypes = ['beam', 'column', 'footing', 'raft', 'slab', 'wall', 'staircase', 'other'];
+const _exposures = {
+  'mild': 'Mild',
+  'moderate': 'Moderate',
+  'severe': 'Severe',
+  'very_severe': 'Very severe',
+  'extreme': 'Extreme',
+};
+const _anchorage = {
+  'ld_plus_10d': 'Ld + 10φ past the support face (IS 13920)',
+  'full_depth': 'Leg D − 2c (site practice)',
+};
+const _lapModes = {'is456': 'IS 456 (Ld, 30φ / 24φ)', 'table': 'Drawing lap table by grade', 'flat': 'Flat × dia'};
 
 class _BbsSettingsTabState extends State<BbsSettingsTab> {
   Json? _s; // settings being edited
@@ -63,12 +76,12 @@ class _BbsSettingsTabState extends State<BbsSettingsTab> {
   }
 
   /// Text field bound to a (possibly nested) numeric setting, e.g. ['hooks', 'hook_180_d'].
-  Widget _num(String label, List<String> path, {double width = 170}) {
+  Widget _num(String label, List<String> path, {double width = 170, bool nullable = false, String? hint}) {
     final key = path.join('.');
     final ctl = _c.putIfAbsent(key, () {
       dynamic v = _s;
       for (final p in path) {
-        v = (v as Map)[p];
+        v = v is Map ? v[p] : null;
       }
       return TextEditingController(text: v is num && v == v.roundToDouble() ? '${v.toInt()}' : '${v ?? ''}');
     });
@@ -78,31 +91,96 @@ class _BbsSettingsTabState extends State<BbsSettingsTab> {
         controller: ctl,
         enabled: _admin,
         keyboardType: TextInputType.number,
-        decoration: InputDecoration(labelText: label, isDense: true, border: const OutlineInputBorder()),
+        decoration: InputDecoration(
+          labelText: label,
+          hintText: hint,
+          isDense: true,
+          border: const OutlineInputBorder(),
+        ),
         onChanged: (t) {
-          final n = num.tryParse(t.trim());
-          if (n == null) return;
           Map m = _s!;
           for (final p in path.take(path.length - 1)) {
             m = m[p] as Map;
           }
-          m[path.last] = n;
+          final n = num.tryParse(t.trim());
+          if (n != null) {
+            m[path.last] = n;
+          } else if (t.trim().isEmpty && nullable) {
+            m.remove(path.last);
+          }
         },
       ),
     );
   }
 
-  Widget _drop(String label, String key, List<String> options, {double width = 170, Map? target}) {
+  Widget _drop(
+    String label,
+    String key,
+    List<String> options, {
+    double width = 170,
+    Map? target,
+    Map<String, String>? labels,
+    void Function(String?)? then,
+  }) {
     final m = target ?? _s!;
     return SizedBox(
       width: width,
       child: DropdownButtonFormField<String>(
         initialValue: options.contains(m[key]) ? m[key] as String : null,
+        isExpanded: true,
         decoration: InputDecoration(labelText: label, isDense: true, border: const OutlineInputBorder()),
-        items: [for (final o in options) DropdownMenuItem(value: o, child: Text(o))],
-        onChanged: _admin ? (v) => setState(() => m[key] = v) : null,
+        items: [for (final o in options) DropdownMenuItem(value: o, child: Text(labels?[o] ?? o))],
+        onChanged: _admin
+            ? (v) => setState(() {
+                m[key] = v;
+                then?.call(v);
+              })
+            : null,
       ),
     );
+  }
+
+  /// IS 456 Table 16 covers for the chosen exposure.
+  void _applyExposure(String? e) {
+    final covers = widget.catalog.exposureCovers[e];
+    if (covers == null) return;
+    _s!['cover_mm'] = Map<String, dynamic>.from(covers);
+    for (final k in _c.keys.where((k) => k.startsWith('cover_mm.')).toList()) {
+      _c.remove(k)?.dispose();
+    }
+  }
+
+  Widget _gradeFor(String type) {
+    final byType = (_s!['concrete_grade_by_type'] ??= <String, dynamic>{}) as Map;
+    return SizedBox(
+      width: 150,
+      child: DropdownButtonFormField<String>(
+        initialValue: byType[type] as String? ?? '',
+        isExpanded: true,
+        decoration: InputDecoration(labelText: titleCase(type), isDense: true, border: const OutlineInputBorder()),
+        items: [
+          const DropdownMenuItem(value: '', child: Text('Project grade')),
+          for (final g in _grades) DropdownMenuItem(value: g, child: Text(g)),
+        ],
+        onChanged: _admin
+            ? (v) => setState(() {
+                if (v == null || v.isEmpty) {
+                  byType.remove(type);
+                } else {
+                  byType[type] = v;
+                }
+              })
+            : null,
+      ),
+    );
+  }
+
+  /// Grades in use on this project, for the drawing's lap table.
+  List<String> get _usedGrades {
+    final byType = (_s!['concrete_grade_by_type'] as Map?) ?? {};
+    final table = ((_s!['lap_rule'] as Map)['table'] as Map?) ?? {};
+    return {_s!['concrete_grade'] as String, ...byType.values.cast<String>(), ...table.keys.cast<String>()}.toList()
+      ..sort();
   }
 
   Future<void> _save() async {
@@ -198,18 +276,52 @@ class _BbsSettingsTabState extends State<BbsSettingsTab> {
           ),
           if (_admin) TextButton(onPressed: _addConsultant, child: const Text('Add consultant')),
         ]),
+        const Padding(
+          padding: EdgeInsets.only(bottom: 16),
+          child: Text(
+            'Defaults follow IS 456, IS 13920:2016, IS 2502 and SP 34. Where the drawing\'s general notes '
+            'say otherwise (covers, lap table, grades), enter those here — the drawing governs.',
+            style: TextStyle(color: kBbsMuted, fontSize: 13),
+          ),
+        ),
         _section('Materials', [
           _drop('Concrete grade', 'concrete_grade', _grades),
           _drop('Steel grade', 'steel_grade', _steels),
         ]),
+        _section('Concrete grade where members differ', [for (final t in _coverTypes) _gradeFor(t)]),
         _section('Clear cover (mm)', [
-          for (final t in _coverTypes) _num(titleCase(t), ['cover_mm', t], width: 120),
+          _drop(
+            'Exposure (IS 456 Table 3)',
+            'exposure',
+            _exposures.keys.toList(),
+            labels: _exposures,
+            width: 220,
+            then: _applyExposure,
+          ),
+          for (final t in _coverTypes) _num(titleCase(t), ['cover_mm', t], width: 110),
         ]),
         _section('Laps', [
-          _drop('Lap rule', 'mode', ['is456', 'flat'], target: lap),
+          _drop(
+            'Lap rule',
+            'mode',
+            _lapModes.keys.toList(),
+            target: lap,
+            labels: _lapModes,
+            width: 240,
+            then: (v) {
+              if (v == 'table') lap['table'] ??= <String, dynamic>{};
+            },
+          ),
           if (lap['mode'] == 'flat') _num('Flat lap (× dia)', ['lap_rule', 'flat_factor']),
-          if (lap['mode'] != 'flat') _num('Tension min (× dia)', ['lap_rule', 'tension_min_d']),
-          if (lap['mode'] != 'flat') _num('Compression min (× dia)', ['lap_rule', 'compression_min_d']),
+          if (lap['mode'] == 'table')
+            for (final g in _usedGrades)
+              _num('$g lap (× dia)', ['lap_rule', 'table', g], width: 140, nullable: true, hint: 'IS 456'),
+          if (lap['mode'] != 'flat') _num('Tension min (× dia)', ['lap_rule', 'tension_min_d'], width: 200),
+          if (lap['mode'] != 'flat') _num('Compression min (× dia)', ['lap_rule', 'compression_min_d'], width: 200),
+        ]),
+        _section('Anchorage', [
+          _drop('Beam end supports', 'beam_end_anchorage', _anchorage.keys.toList(), labels: _anchorage, width: 400),
+          _num('Mesh end leg (mm)', ['mesh_end_leg_mm'], width: 230, nullable: true, hint: 'D − 2c'),
         ]),
         _section('Hooks and bends', [
           _drop('IS 13920 edition', 'code_edition', ['IS13920:2016', 'IS13920:1993'], width: 190),
@@ -223,9 +335,9 @@ class _BbsSettingsTabState extends State<BbsSettingsTab> {
         ]),
         _section('Lengths', [
           _num('Stock length (mm)', ['stock_length_mm']),
-          _num('Round cut length to (mm)', ['rounding_mm']),
+          _num('Round cut length to (mm)', ['rounding_mm'], width: 210),
           _num('Extra top bars (× span)', ['extra_top_fraction']),
-          _num('First link from face (mm)', ['first_link_offset_mm']),
+          _num('First link from face (mm)', ['first_link_offset_mm'], width: 210),
         ]),
         Text(
           'Hook extension: ${hooks['link_hook_ext_d']}d, not less than ${hooks['link_hook_min_mm']} mm. '

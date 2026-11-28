@@ -19,6 +19,7 @@ from app.db.models import (
 )
 from app.main_api import app
 from app.services.auth_deps import get_current_user, get_current_user_modules
+from app.services.bbs.calc import BbsSettings, MemberSpec, generate
 from app.services.modules import MODULE_BBS, MODULE_BBS_APPROVE
 
 BEAM = {
@@ -27,7 +28,7 @@ BEAM = {
     "groups": [
         {"role": "top", "dia": 12, "nos": 2},
         {"role": "bottom", "dia": 16, "nos": 3},
-        {"role": "stirrup", "dia": 8, "spacing_mm": 150, "confinement_spacing_mm": 100},
+        {"role": "stirrup", "dia": 8, "spacing_mm": 150, "confinement_spacing_mm": 70},
     ],
 }
 REQS = [("beam", "geometry"), ("beam", "rebar_top"), ("beam", "rebar_bottom"), ("beam", "stirrups"),
@@ -156,7 +157,9 @@ class BbsApiTests(unittest.TestCase):
         self.assertEqual((run["status"], run["revision"], run["engine_version"]), ("draft", 1, "1.0.0"))
         self.assertEqual(run["open_flags"], 1)
         b20 = [b for b in run["bars"] if b["member_code"] == "B20"]
-        self.assertEqual([b["cut_length_mm"] for b in b20[:3]], [5160, 5145, 1160])
+        expected = generate([MemberSpec(**{**BEAM, "member_code": "B20"})], BbsSettings())
+        self.assertEqual([b["cut_length_mm"] for b in b20[:3]], [r.cut_length_mm for r in expected[:3]])
+        top_kg = expected[0].weight_kg
         self.assertTrue(b20[0]["sketch_svg"].startswith("<svg"))
         self.assertTrue(b20[0]["trace"])
 
@@ -186,12 +189,25 @@ class BbsApiTests(unittest.TestCase):
         r = self.client.get(f"/api/bbs/runs/{run['id']}/export?format=xlsx")
         self.assertEqual(r.status_code, 200)
         wb = load_workbook(BytesIO(r.content))
+        self.assertEqual(wb.sheetnames, ["Summary", "BBS", "Inputs", "Notes & Checks", "Shape Codes"])
         for ws in wb.worksheets:
-            meta = {ws.cell(row=i, column=1).value: ws.cell(row=i, column=3).value for i in range(2, 9)}
-            self.assertEqual(meta["Approved by"], "Engineer E")
-            self.assertEqual(meta["Revision"], "R1")
-            self.assertEqual(meta["Engine version"], "1.0.0")
-            self.assertTrue(meta["Approved on"])
+            head = " ".join(str(ws.cell(row=i, column=1).value or "") for i in range(1, 6))
+            self.assertIn("R1", head, ws.title)
+            self.assertIn("Approved by Engineer E", head, ws.title)
+            self.assertIn("Engine 1.0.0", head, ws.title)
+            self.assertIn("approved by Engineer E", ws.oddFooter.center.text)
+        run_now = self.client.get(f"/api/bbs/runs/{run['id']}").json()
+        bbs = wb["BBS"]
+        grand = next(r for r in range(8, bbs.max_row + 1) if bbs.cell(row=r, column=4).value == "GRAND TOTAL (kg)")
+        self.assertAlmostEqual(bbs.cell(row=grand, column=21).value, run_now["totals"]["total_kg"], 1)
+        rows = [r for r in range(8, grand) if bbs.cell(row=r, column=3).value]
+        self.assertEqual(len(rows), len(run_now["bars"]))
+        self.assertEqual(bbs.cell(row=7, column=18).value, "Cutting\nlength (mm)")
+        summary = wb["Summary"]
+        total_row = next(r for r in range(6, 30) if summary.cell(row=r, column=1).value == "TOTAL")
+        self.assertAlmostEqual(summary.cell(row=total_row, column=9).value, run_now["totals"]["total_kg"], 1)
+        notes = wb["Notes & Checks"]
+        self.assertIn("two layers per section", str(notes.cell(row=5, column=4).value))
 
         # revision 2: edit, correction logged, approve → R1 superseded
         r = self.client.post(f"/api/bbs/runs/{run['id']}/revise")
@@ -207,8 +223,11 @@ class BbsApiTests(unittest.TestCase):
                                                                     "reason_code": "drawing_revised"})
         self.assertEqual(r.status_code, 200, r.text)
         edited = next(b for b in r.json()["bars"] if b["id"] == bar2["id"])
-        self.assertEqual((edited["nos"], edited["overridden"], edited["weight_kg"]), (6, True, 27.52))
-        self.assertAlmostEqual(r.json()["totals"]["total_kg"], rev2["totals"]["total_kg"] + 27.52 - 18.35, 2)
+        # 3 bars per member instead of 2: weight × 1.5
+        self.assertEqual((edited["nos"], edited["overridden"]), (6, True))
+        self.assertAlmostEqual(edited["weight_kg"], top_kg * 1.5, delta=0.02)
+        self.assertAlmostEqual(r.json()["totals"]["total_kg"],
+                               rev2["totals"]["total_kg"] + edited["weight_kg"] - top_kg, 2)
         with self.Session() as s:
             c = s.query(BbsCorrection).filter_by(target_type="bar", target_id=bar2["id"]).one()
             self.assertEqual((c.before_json, c.after_json, c.user_id), ({"nos_per_member": 2},

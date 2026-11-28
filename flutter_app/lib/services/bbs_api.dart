@@ -63,6 +63,19 @@ class BbsApi {
     return _list(jsonDecode(res.body)).map(BbsDrawing.new).toList();
   }
 
+  /// DWG files in the project's Drawing Register.
+  static Future<List<Json>> registerDrawings(int projectId) async =>
+      _list(await _send('GET', '/projects/$projectId/register-drawings', fail: 'Could not load the register'));
+
+  static Future<List<BbsDrawing>> fromRegister(int projectId, List<int> revisionIds, String? floor) async => _list(
+    await _send(
+      'POST',
+      '/projects/$projectId/drawings/from-register',
+      body: {'revision_ids': revisionIds, 'floor_level': floor},
+      fail: 'Could not read the register drawings',
+    ),
+  ).map(BbsDrawing.new).toList();
+
   static Future<BbsDrawing> retry(int drawingId) async =>
       BbsDrawing(_map(await _send('POST', '/drawings/$drawingId/retry', fail: 'Retry failed')));
 
@@ -201,6 +214,7 @@ class BbsCatalog {
   List<Json> get shapes => _list(j['shapes']);
   List<String> get sheetTypes => ((j['sheet_types'] as List?) ?? []).cast<String>();
   List<Json> get reasonCodes => _list(j['reason_codes']);
+  Map<String, Json> get exposureCovers => {for (final e in _map(j['exposure_covers']).entries) e.key: _map(e.value)};
   Json typeInfo(String t) => memberTypes.firstWhere((m) => m['type'] == t, orElse: () => {});
 }
 
@@ -223,6 +237,7 @@ class BbsDrawing {
   Json get task => _map(j['task']);
   int get progress => (task['progress_pct'] as int?) ?? 0;
   bool get working => !(status == 'done' || status == 'failed');
+  bool get fromRegister => j['drawing_revision_id'] != null;
 }
 
 class BbsMember {

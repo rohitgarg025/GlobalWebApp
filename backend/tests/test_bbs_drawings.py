@@ -21,7 +21,7 @@ from sqlalchemy.orm import sessionmaker
 import app.db.models  # noqa: F401
 from app.db import database
 from app.db.database import Base, get_db
-from app.db.models import AuthUser, BbsRequirement, Project
+from app.db.models import AuthUser, BbsRequirement, Drawing, DrawingRevision, Project
 from app.main_api import app
 from app.services.auth_deps import get_current_user, get_current_user_modules
 from app.services.bbs import convert, drawings, tasks
@@ -49,12 +49,15 @@ def beam_dxf(depth=450, mark="B-12", top="2-12# Cont.", bottom="3-16# Cont.") ->
     return buf.getvalue().encode()
 
 
-class DrawingTests(unittest.TestCase):
+class _Base(unittest.TestCase):
+    """Throwaway database, file stores and an engineer with the BBS module."""
+
     @classmethod
     def setUpClass(cls):
         cls.tmp = tempfile.mkdtemp()
-        cls._env = {k: os.environ.get(k) for k in ("BBS_DIR",)}
+        cls._env = {k: os.environ.get(k) for k in ("BBS_DIR", "DRAWINGS_DIR")}
         os.environ["BBS_DIR"] = str(Path(cls.tmp) / "files")
+        os.environ["DRAWINGS_DIR"] = str(Path(cls.tmp) / "register")
         engine = create_engine(f"sqlite:///{cls.tmp}/test.db", connect_args={"check_same_thread": False})
         Base.metadata.create_all(engine)
         cls.Session = sessionmaker(bind=engine, autoflush=False)
@@ -69,7 +72,7 @@ class DrawingTests(unittest.TestCase):
                 s.close()
 
         with cls.Session() as s:
-            s.add(Project(id=1, name="Tower A"))
+            s.add_all([Project(id=1, name="Tower A"), Project(id=2, name="Tower B")])
             s.add_all([BbsRequirement(member_type="beam", fact_type=f, required=True, typical_sheet_types_json=[],
                                       description=f)
                        for f in ("geometry", "rebar_top", "rebar_bottom", "stirrups")])
@@ -96,6 +99,9 @@ class DrawingTests(unittest.TestCase):
     def members(self):
         return {m["member_code"]: m for m in self.client.get("/api/bbs/projects/1/members").json()}
 
+
+
+class DrawingTests(_Base):
     def test_1_beam_drawing_becomes_a_ready_member(self):
         data = beam_dxf()
         r = self.upload(("first-floor.dxf", data))
@@ -159,6 +165,55 @@ class DrawingTests(unittest.TestCase):
             shutil.which = saved_which
             if old:
                 os.environ["ODA_CONVERTER"] = old
+
+
+class RegisterTests(_Base):
+    """Pick DWGs already in the project's Drawing Register instead of uploading them again."""
+
+    def _register(self, project_id, number, data, fmt="DWG", rev_no=0, name=None):
+        from app.services import drawing_service
+        with self.Session() as s:
+            d = s.query(Drawing).filter_by(project_id=project_id, number=number).first()
+            if d is None:
+                d = Drawing(project_id=project_id, number=number, title="Beam details", discipline="Structural")
+                s.add(d)
+                s.flush()
+            name = name or f"{number}.{fmt.lower()}"
+            r = DrawingRevision(drawing_id=d.id, rev_no=rev_no, filename=name, fmt=fmt, size_bytes=len(data))
+            s.add(r)
+            s.commit()
+            path = drawing_service.revision_path(r)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+            return r.id
+
+    def test_pick_from_register(self):
+        # register DWGs are read through the same pipeline (a DXF stands in for the DWG bytes here)
+        data = beam_dxf(mark="B-40")
+        old = self._register(1, "ST-101", data, rev_no=0, name="ST-101.dxf")
+        cur = self._register(1, "ST-101", beam_dxf(mark="B-41"), rev_no=1, name="ST-101-R1.dxf")
+        self._register(1, "ST-102", b"%PDF-1.4", fmt="PDF")
+        other = self._register(2, "ST-900", data, name="ST-900.dxf")
+        listed = self.client.get("/api/bbs/projects/1/register-drawings").json()
+        self.assertEqual([(x["number"], x["rev"], x["current"]) for x in listed],
+                         [("ST-101", "R1", True), ("ST-101", "R0", False)])   # PDFs are not offered
+        r = self.client.post("/api/bbs/projects/1/drawings/from-register",
+                             json={"revision_ids": [cur], "floor_level": "sf"})
+        self.assertEqual(r.status_code, 201, r.text)
+        (d,) = r.json()
+        self.assertEqual((d["status"], d["drawing_revision_id"], d["members_found"]), ("done", cur, 1))
+        self.assertEqual(self.members()["B41"]["floor_level"], "SF")
+        listed = {x["revision_id"]: x for x in self.client.get("/api/bbs/projects/1/register-drawings").json()}
+        self.assertTrue(listed[cur]["imported"])
+        self.assertFalse(listed[old]["imported"])
+        again = self.client.post("/api/bbs/projects/1/drawings/from-register", json={"revision_ids": [cur]})
+        self.assertTrue(again.json()[0]["reused"])
+        # another project's drawing, or a PDF, can't be taken
+        r = self.client.post("/api/bbs/projects/1/drawings/from-register", json={"revision_ids": [other]})
+        self.assertEqual(r.status_code, 404)
+        pdf_id = self._register(1, "ST-103", b"%PDF-1.4", fmt="PDF")
+        r = self.client.post("/api/bbs/projects/1/drawings/from-register", json={"revision_ids": [pdf_id]})
+        self.assertEqual(r.status_code, 422)
 
 
 class ConverterTests(unittest.TestCase):
