@@ -187,8 +187,8 @@ def retry(db: Session, drawing_id: int) -> dict:
     if not d:
         raise HTTPException(404, "Drawing not found")
     service.project(db, d.project_id, write=True)
-    if d.status != "failed":
-        raise HTTPException(409, "Only a failed drawing can be retried.")
+    if d.status not in ("failed", "done"):
+        raise HTTPException(409, "This drawing is still being read.")
     d.status, d.error = "queued", None
     db.commit()
     t = tasks.create(db, d.project_id, "process_drawing", drawing_id=d.id)
@@ -309,6 +309,14 @@ def _pipeline(db: Session, d: BbsDrawing, task_id: int) -> None:
     floor = next((w["floor_level"] for w in warnings if w.get("code") == "floor"), "") or ""
 
     _set(db, d, task_id, "classifying", 55)
+    # reading again replaces what this drawing said before (a user's corrections stay)
+    earlier: set[int] = set()
+    for f in db.query(BbsMemberFact).filter_by(source_drawing_id=d.id):
+        if f.extractor != "user" and f.status != "superseded":
+            f.status = "superseded"
+            earlier.add(f.member_id)
+        f.source_sheet_id = None
+    db.flush()
     db.query(BbsSheet).filter_by(drawing_id=d.id).delete()
     strips = reader.read_beams(doc)
     sheets = {}
@@ -328,6 +336,8 @@ def _pipeline(db: Session, d: BbsDrawing, task_id: int) -> None:
     try:
         result = ai_reader.read_drawing(db, d, doc, sheets, floor)
         read_by_claude = True
+        for msg in result.get("info") or []:
+            warnings.append({"code": "read", "message": msg})
         if result["members"] == 0:
             warnings.append({"code": "nothing_read", "message": "Claude found no reinforced members on this drawing."})
         for w in result["warnings"][:30]:
@@ -349,6 +359,11 @@ def _pipeline(db: Session, d: BbsDrawing, task_id: int) -> None:
         scale = units_to_m(doc) * 1000
         model_sheet = sheets.get("Model")
         link_beams(db, d, strips, scale, floor, model_sheet.id if model_sheet else None)
+    db.flush()
+    for mid in earlier:  # members this drawing no longer describes
+        m = db.get(BbsMember, mid)
+        if m is not None:
+            service.refresh_status(db, m)
     if not read_by_claude and not strips:
         d.warnings_json = warnings + [{"code": "nothing_read", "message":
                                        "No beam elevations were recognised. Members can still be added "
@@ -386,7 +401,7 @@ def link_beams(db: Session, d: BbsDrawing, strips, scale: float, floor: str, she
                 db.flush()
             # re-reading the same drawing replaces its own earlier facts
             for f in db.query(BbsMemberFact).filter_by(member_id=m.id, source_drawing_id=d.id):
-                if f.status != "superseded":
+                if f.status != "superseded" and f.extractor != "user":
                     f.status = "superseded"
             sl = _support_width(strip, sp.x0, "left", scale)
             sr = _support_width(strip, sp.x1, "right", scale)

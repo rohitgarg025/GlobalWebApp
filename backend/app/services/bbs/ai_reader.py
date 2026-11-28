@@ -10,11 +10,14 @@ Claude never subtracts covers, adds laps or works out a length: those are engine
 """
 from __future__ import annotations
 
-import io
 import json
 import logging
+import math
+import os
 import re
+import statistics
 from dataclasses import dataclass
+from pathlib import Path
 
 from pydantic import ValidationError
 from sqlalchemy.orm import Session
@@ -26,9 +29,12 @@ from app.services.bbs.calc.settings import STANDARD_DIAS, BbsSettings
 
 log = logging.getLogger(__name__)
 
-PROMPT_VERSION = "read-sheet-1"
-MAX_ITEMS = 2500        # texts + dimensions per call; bigger sheets are split into tiles
+PROMPT_VERSION = "read-sheet-2"
+MAX_ITEMS = 2500        # texts + dimensions per call; bigger parts are split further
 LONG_EDGE_PX = 1568
+# a part's long side is at most this many text heights, so text stays legible (~8 px) in the image
+TEXT_HEIGHTS_PER_PART = 200
+MAX_PARTS = int(os.getenv("BBS_LLM_MAX_PARTS", "40"))  # Claude calls per drawing
 
 GEOMETRY_HELP = {
     "beam": "width, depth = section B×D; clear_span = support face to face; support_left/right = support widths",
@@ -184,40 +190,150 @@ OUTPUT_SCHEMA = {
 
 
 @dataclass
-class Sheet:
-    name: str
-    window: tuple[float, float, float, float] | None   # model-space window; None = paper space only
-    layout: str | None
+class Part:
+    """One Claude call: a window of model space, or a paper layout's own text."""
+    sheet: str                                          # model region / layout name shown to Claude
+    row: str                                            # BbsSheet layout_name the answer belongs to
+    window: tuple[float, float, float, float] | None   # model-space window; None = paper only
+    items: list[dict]
+    index: int = 1
+    of: int = 1
 
 
 def _norm(s: str) -> str:
-    s = s.replace("\\P", "\n").replace("%%c", "Φ").replace("%%C", "Φ")
+    if "\\" in s:  # raw MTEXT codes ({\fArial|b0;…}, \P, \H2;) left in TEXT / dimension overrides
+        from ezdxf.tools.text import plain_mtext
+        s = plain_mtext(s)
+    s = s.replace("\\P", "\n").replace("%%c", "Φ").replace("%%C", "Φ").replace("%%d", "°").replace("%%D", "°")
+    s = re.sub(r"%%[uUoO]", "", s).replace("%%p", "±").replace("%%P", "±")
     s = re.sub(r"[Øøφ⌀]", "Φ", s)
     return re.sub(r"[ \t]+", " ", s).strip()
 
 
-def find_sheets(doc) -> list[Sheet]:
-    """Paper-space layouts (their main viewport frames the model space); else the model space."""
-    from ezdxf import bbox
+def _viewport_windows(doc) -> list[tuple[str, tuple]]:
+    """Every paper-space viewport's window into model space: its view centre is relative to the view
+    target, so both are added."""
+    from ezdxf.math import Vec3
 
-    sheets = []
+    out = []
+    for lay in doc.layouts:
+        if lay.name.lower() == "model":
+            continue
+        for v in lay.query("VIEWPORT"):
+            d = v.dxf
+            if d.get("id", 0) == 1 or d.get("view_height", 0) <= 0 or not d.get("height") or not d.get("width"):
+                continue
+            h = d.view_height
+            w = h * d.width / d.height
+            c = Vec3(d.view_center_point) + Vec3(d.get("view_target_point", (0, 0, 0)))
+            out.append((lay.name, (c.x - w / 2, c.y - h / 2, c.x + w / 2, c.y + h / 2)))
+    return out
+
+
+def _area(w) -> float:
+    return max(w[2] - w[0], 0) * max(w[3] - w[1], 0)
+
+
+def _merge(wins: list[tuple]) -> list[tuple]:
+    """Windows overlapping by more than half of the smaller one become one (two views of the same plan)."""
+    wins = list(wins)
+    merged = True
+    while merged:
+        merged = False
+        for i in range(len(wins)):
+            for j in range(i + 1, len(wins)):
+                a, b = wins[i], wins[j]
+                inter = (max(a[0], b[0]), max(a[1], b[1]), min(a[2], b[2]), min(a[3], b[3]))
+                if _area(inter) > 0.5 * min(_area(a), _area(b)):
+                    wins[i] = (min(a[0], b[0]), min(a[1], b[1]), max(a[2], b[2]), max(a[3], b[3]))
+                    del wins[j]
+                    merged = True
+                    break
+            if merged:
+                break
+    return wins
+
+
+def _in(i: dict, w) -> bool:
+    return w[0] <= i["x"] <= w[2] and w[1] <= i["y"] <= w[3]
+
+
+def _bbox(items: list[dict], pad: float) -> tuple:
+    xs, ys = [i["x"] for i in items], [i["y"] for i in items]
+    return (min(xs) - pad, min(ys) - pad, max(xs) + pad, max(ys) + pad)
+
+
+def _split(win, items, limit: float | None, depth=0) -> list[tuple[tuple, list[dict]]]:
+    """A grid of parts no longer than `limit` per side; a part with more than MAX_ITEMS items is halved
+    again. Every item lands in exactly one part."""
+    x0, y0, x1, y1 = win
+    nx = max(1, math.ceil((x1 - x0) / limit)) if limit else 1
+    ny = max(1, math.ceil((y1 - y0) / limit)) if limit else 1
+    if nx == ny == 1:
+        if len(items) <= MAX_ITEMS or depth >= 4:
+            return [(win, items)]
+        nx = ny = 2
+    dx, dy = (x1 - x0) / nx or 1, (y1 - y0) / ny or 1
+    cells: dict[tuple[int, int], list[dict]] = {}
+    for i in items:
+        gx = min(max(int((i["x"] - x0) / dx), 0), nx - 1)
+        gy = min(max(int((i["y"] - y0) / dy), 0), ny - 1)
+        cells.setdefault((gx, gy), []).append(i)
+    out = []
+    for (gx, gy), sub in sorted(cells.items(), key=lambda c: (-c[0][1], c[0][0])):
+        cell = (x0 + gx * dx, y0 + gy * dy, x0 + (gx + 1) * dx, y0 + (gy + 1) * dy)
+        out += _split(cell, sub, None, depth + 1) if len(sub) > MAX_ITEMS else [(cell, sub)]
+    return out
+
+
+def plan_parts(doc, scale_mm: float) -> tuple[list[Part], list[str]]:
+    """What Claude is sent: model space in legible parts (the regions paper-space viewports show,
+    plus anything outside them), and each paper layout's own text (title block, notes, tables)."""
+    model_items = _items(list(doc.modelspace()), scale_mm, "model")
+    notes: list[str] = []
+    parts: list[Part] = []
+    if model_items:
+        heights = [i["ht"] for i in model_items if i.get("ht")]
+        ht = statistics.median(heights) if heights else None
+        limit = ht * TEXT_HEIGHTS_PER_PART if ht else None
+        regions = _merge([w for _, w in _viewport_windows(doc)])
+        left = list(model_items)
+        groups = []
+        for w in regions:
+            mine = [i for i in left if _in(i, w)]
+            if mine:
+                groups.append(("Model", w, mine))
+                ids = {id(i) for i in mine}
+                left = [i for i in left if id(i) not in ids]
+        if left:
+            groups.append(("Model", _bbox(left, (ht or 1) * 5), left))
+        model_parts = []
+        for name, w, items in groups:
+            model_parts += [(name, cell, sub) for cell, sub in _split(w, items, limit)]
+        if len(model_parts) > MAX_PARTS:
+            model_parts.sort(key=lambda p: -len(p[2]))
+            dropped = model_parts[MAX_PARTS:]
+            model_parts = model_parts[:MAX_PARTS]
+            notes.append(f"Only the {MAX_PARTS} fullest parts of the model space were read; "
+                         f"{len(dropped)} parts with {sum(len(p[2]) for p in dropped)} texts were left out.")
+            model_parts.sort(key=lambda p: (-p[1][3], p[1][0]))  # top-left first, as a sheet is read
+        for k, (name, w, items) in enumerate(model_parts):
+            parts.append(Part(name, "Model", w, items, k + 1, len(model_parts)))
     for lay in doc.layouts:
         if lay.name.lower() == "model" or not len(lay):
             continue
-        vps = [v for v in lay.query("VIEWPORT") if v.dxf.get("id", 0) != 1 and v.dxf.get("view_height", 0) > 0]
-        win = None
-        if vps:
-            vp = max(vps, key=lambda v: v.dxf.view_height)
-            h = vp.dxf.view_height
-            w = h * (vp.dxf.width / vp.dxf.height if vp.dxf.height else 1.0)
-            c = vp.dxf.view_center_point
-            win = (c.x - w / 2, c.y - h / 2, c.x + w / 2, c.y + h / 2)
-        sheets.append(Sheet(lay.name, win, lay.name))
-    if not any(s.window for s in sheets):
-        ext = bbox.extents(doc.modelspace(), fast=True)
-        if ext.has_data:
-            sheets.insert(0, Sheet("Model", (ext.extmin.x, ext.extmin.y, ext.extmax.x, ext.extmax.y), None))
-    return sheets
+        items = _items(lay, scale_mm, "paper")
+        if items:
+            parts.append(Part(lay.name, lay.name, None, items))
+    if parts:
+        model_n = sum(1 for p in parts if p.window)
+        desc = []
+        if model_n:
+            desc.append(f"model space in {model_n} part{'s' * (model_n != 1)} "
+                        f"({sum(len(p.items) for p in parts if p.window)} texts/dimensions)")
+        desc += [f"{p.sheet} (paper, {len(p.items)} texts)" for p in parts if not p.window]
+        notes.insert(0, "Claude read " + "; ".join(desc) + ".")
+    return parts, notes
 
 
 def _items(entities, scale_mm: float, space: str) -> list[dict]:
@@ -272,19 +388,6 @@ def _inside(e, win) -> bool:
     return p is not None and win[0] <= p[0] <= win[2] and win[1] <= p[1] <= win[3]
 
 
-def _tiles(win, items, depth=0) -> list[tuple]:
-    if len(items) <= MAX_ITEMS or depth >= 2:
-        return [win]
-    x0, y0, x1, y1 = win
-    xm, ym = (x0 + x1) / 2, (y0 + y1) / 2
-    out = []
-    for w in ((x0, y0, xm, ym), (xm, y0, x1, ym), (x0, ym, xm, y1), (xm, ym, x1, y1)):
-        sub = [i for i in items if w[0] <= i["x"] <= w[2] and w[1] <= i["y"] <= w[3]]
-        if sub:
-            out.extend(_tiles(w, sub, depth + 1))
-    return out
-
-
 def _render(doc, entities, win) -> bytes | None:
     import tempfile
 
@@ -293,7 +396,7 @@ def _render(doc, entities, win) -> bytes | None:
     try:
         with tempfile.NamedTemporaryFile(suffix=".png") as f:
             render_window_png(doc, entities, win, f.name, LONG_EDGE_PX)
-            return open(f.name, "rb").read()
+            return Path(f.name).read_bytes()
     except Exception:
         log.exception("bbs sheet render failed")
         return None
@@ -303,45 +406,40 @@ def _render(doc, entities, win) -> bytes | None:
 
 
 def read_drawing(db: Session, d: BbsDrawing, doc, sheets_by_layout: dict[str, BbsSheet], floor: str) -> dict:
-    """Claude reads every sheet; returns {"members": n, "notes": {...}, "warnings": [...]}.
-    Raises llm.LlmError when Claude reading isn't available (the caller falls back to rules)."""
+    """Claude reads every part of the drawing; returns {"members": n, "notes": {...}, "warnings": [...],
+    "info": [...]}. Raises llm.LlmError when Claude reading isn't available (the caller falls back to rules)."""
     from app.services.takeoff.drawing import units_to_m
 
     scale_mm = units_to_m(doc) * 1000
     msp = list(doc.modelspace())
+    parts, info = plan_parts(doc, scale_mm)
     warnings: list[str] = []
     notes: dict = {}
-    found: list[tuple[dict, BbsSheet | None]] = []
-    for sh in find_sheets(doc):
-        model_items = []
-        if sh.window:
-            in_win = [e for e in msp if _inside(e, sh.window)]
-            model_items = _items(in_win, scale_mm, "model")
-        paper = _items(doc.layouts.get(sh.layout), scale_mm, "paper") if sh.layout else []
-        if not model_items and not paper:
-            continue
-        windows = _tiles(sh.window, model_items) if sh.window else [None]
-        for k, win in enumerate(windows):
-            items = [i for i in model_items if win is None or (win[0] <= i["x"] <= win[2] and win[1] <= i["y"] <= win[3])]
-            items += paper if k == 0 else []
-            image = _render(doc, [e for e in msp if _inside(e, win)], win) if win else None
-            text = json.dumps({"sheet": sh.name, "part": f"{k + 1} of {len(windows)}", "units_to_mm": scale_mm,
-                               "floor_given_at_upload": floor, "items": items}, ensure_ascii=False)
-            answer = llm.read_json(db, purpose="read_sheet", prompt_version=PROMPT_VERSION, system=SYSTEM, text=text,
-                                   image_png=image, schema=OUTPUT_SCHEMA, project_id=d.project_id, drawing_id=d.id)
-            known = {i["h"] for i in items}
-            row = sheets_by_layout.get(sh.layout or "Model")
-            if row is not None and k == 0:
-                row.sheet_type = answer.get("sheet_type") or row.sheet_type
-                row.title = answer.get("sheet_title") or row.title
-                row.floor_level = answer.get("floor_level") or row.floor_level or floor or None
-                row.confidence = max(row.confidence or 0, 0.85)
-            _merge_notes(notes, answer.get("notes") or {})
-            for m in answer.get("members") or []:
-                found.append((m, row, known))
-            warnings += [f"{sh.name}: {a}" for a in (answer.get("assumptions") or [])][:20]
+    found: list[tuple[dict, BbsSheet | None, set]] = []
+    titled: set[str] = set()
+    for part in parts:
+        items = [{k: v for k, v in i.items() if k != "ht"} for i in part.items]
+        image = _render(doc, [e for e in msp if _inside(e, part.window)], part.window) if part.window else None
+        text = json.dumps({"sheet": part.sheet, "space": "model" if part.window else "paper",
+                           "part": f"{part.index} of {part.of}", "units_to_mm": scale_mm,
+                           "floor_given_at_upload": floor, "items": items}, ensure_ascii=False)
+        answer = llm.read_json(db, purpose="read_sheet", prompt_version=PROMPT_VERSION, system=SYSTEM, text=text,
+                               image_png=image, schema=OUTPUT_SCHEMA, project_id=d.project_id, drawing_id=d.id)
+        known = {i["h"] for i in items}
+        row = sheets_by_layout.get(part.row)
+        if row is not None and part.row not in titled and (answer.get("members") or not part.window):
+            titled.add(part.row)
+            row.sheet_type = answer.get("sheet_type") or row.sheet_type
+            row.title = answer.get("sheet_title") or row.title
+            row.floor_level = answer.get("floor_level") or row.floor_level or floor or None
+            row.confidence = max(row.confidence or 0, 0.85)
+        _merge_notes(notes, answer.get("notes") or {})
+        for m in answer.get("members") or []:
+            found.append((m, row, known))
+        label = part.sheet if part.of == 1 else f"{part.sheet} part {part.index}"
+        warnings += [f"{label}: {a}" for a in (answer.get("assumptions") or [])][:20]
     n = link(db, d, found, floor, warnings)
-    return {"members": n, "notes": notes, "warnings": warnings}
+    return {"members": n, "notes": notes, "warnings": warnings, "info": info}
 
 
 def _merge_notes(acc: dict, n: dict) -> None:
@@ -437,7 +535,8 @@ def link(db: Session, d: BbsDrawing, found: list, floor: str, warnings: list[str
             db.flush()
         if m.id not in touched:  # re-reading a drawing replaces its own earlier facts
             for f in db.query(BbsMemberFact).filter_by(member_id=m.id, source_drawing_id=d.id):
-                f.status = "superseded"
+                if f.extractor != "user":
+                    f.status = "superseded"
         conf = min(max(float(raw.get("confidence") or 0.75), 0), 1)
 
         def fact(ft, value, handles, c):
@@ -469,7 +568,6 @@ def main(argv: list[str]) -> int:
         python -m app.services.bbs.ai_reader drawing.dxf   (or .dwg)
     Reads the drawing with Claude into a throwaway database and prints members, notes and cost."""
     import tempfile
-    from pathlib import Path
 
     from ezdxf import recover
     from sqlalchemy import create_engine

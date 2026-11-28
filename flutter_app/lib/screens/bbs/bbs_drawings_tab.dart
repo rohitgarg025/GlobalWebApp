@@ -166,6 +166,23 @@ class _BbsDrawingsTabState extends State<BbsDrawingsTab> {
   }
 
   Future<void> _retry(BbsDrawing d) async {
+    if (d.status == 'done') {
+      final ok = await showDialog<bool>(
+        context: context,
+        builder: (c) => AlertDialog(
+          title: const Text('Read this drawing again?'),
+          content: const Text(
+            'Claude reads the whole drawing again (this is charged; the cost is shown afterwards). '
+            'What this drawing said before is replaced; your own corrections to members are kept.',
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Cancel')),
+            FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('Read again')),
+          ],
+        ),
+      );
+      if (ok != true) return;
+    }
     try {
       await BbsApi.retry(d.id);
       await _load();
@@ -353,6 +370,7 @@ class _BbsDrawingsTabState extends State<BbsDrawingsTab> {
                 StatusChip(d.status),
               const SizedBox(width: 8),
               if (d.status == 'failed') TextButton(onPressed: () => _retry(d), child: const Text('Retry')),
+              if (d.status == 'done') TextButton(onPressed: () => _retry(d), child: const Text('Read again')),
               if (d.status == 'done')
                 TextButton(onPressed: () => _toggle(d), child: Text(open ? 'Hide sheets' : 'Sheets')),
             ],

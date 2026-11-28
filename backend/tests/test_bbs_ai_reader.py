@@ -76,6 +76,56 @@ def answer(h: dict, cite: bool = True) -> dict:
     }
 
 
+def framing_drawing(tag: str) -> tuple[bytes, dict]:
+    """The case that read nothing on site: beam details far out in model space (survey-style
+    coordinates), and a Layout1 with only a title block and a viewport whose window is given relative
+    to its view target."""
+    doc = ezdxf.new(setup=True)
+    doc.header["$INSUNITS"] = 4
+    msp = doc.modelspace()
+    ox, oy = 4_600_000, -1_350_000
+    msp.add_line((ox, oy), (ox + 6000, oy))
+    h = {}
+    for key, text, at in [("mark", "B-701A{300X600}", (0, 800)), ("top", "3-20# Cont.", (500, 400)),
+                          ("extra", "+2-16# Extra", (3000, 400)),
+                          ("links", "{\\fTimes New Roman|b0|i0|c0|p18;#8@150C/C}", (2000, -300)),
+                          ("tag", f"PART {tag}", (0, 1200))]:
+        h[key] = msp.add_text(text, dxfattribs={"insert": (ox + at[0], oy + at[1]), "height": 100}).dxf.handle
+    lay = doc.layouts.get("Layout1")
+    h["title"] = lay.add_text("BASEMENT-1 FLOOR FRAMING PLAN", dxfattribs={"insert": (300, 20), "height": 5}).dxf.handle
+    target = (4_000_000, -1_500_000, 0)
+    vp = lay.add_viewport(center=(200, 150), size=(300, 200),
+                          view_center_point=(ox + 3000 - target[0], oy + 300 - target[1]), view_height=4000)
+    vp.dxf.view_target_point = target
+    buf = io.StringIO()
+    doc.write(buf)
+    return buf.getvalue().encode(), h
+
+
+def beam_answer(h: dict, spacing: int = 150) -> dict:
+    return {
+        "sheet_type": "beam_elevation", "sheet_title": "Beam details", "floor_level": "B1",
+        "notes": {"concrete_grade": "", "concrete_grade_by_member": [], "steel_grade": "", "covers": [],
+                  "lap_table": [], "other": [], "source_handles": []},
+        "members": [{
+            "member_type": "beam", "member_code": "B-701A", "floor_level": "B1", "count": 1,
+            "geometry": [{"key": "width", "value_mm": 300}, {"key": "depth", "value_mm": 600}],
+            "groups": [{"role": "stirrup", "dia": 8, "values": [{"field": "spacing_mm", "value": spacing},
+                                                                {"field": "legs", "value": 2}],
+                        "shape": "none", "end_left": "none", "end_right": "none", "params": [],
+                        "alternate_cranked": False, "description": "links", "source_handles": [h["links"]],
+                        "confidence": 0.95}],
+            "missing": [], "source_handles": [h["mark"]], "confidence": 0.95}],
+        "assumptions": [],
+    }
+
+
+TITLE_ONLY = {"sheet_type": "general_notes", "sheet_title": "Framing plan", "floor_level": "B1",
+              "notes": {"concrete_grade": "", "concrete_grade_by_member": [], "steel_grade": "", "covers": [],
+                        "lap_table": [], "other": [], "source_handles": []},
+              "members": [], "assumptions": []}
+
+
 class FakeMessage:
     def __init__(self, data, stop="end_turn"):
         self.content = [SimpleNamespace(type="text", text=json.dumps(data))]
@@ -108,7 +158,7 @@ class ReaderTests(unittest.TestCase):
         with cls.Session() as s:
             s.add(AuthRole(id=1, name="admin", modules="[]", is_system=True))
             s.add(AuthUser(id=1, email="a@example.com", display_name="Admin", role_id=1))
-            s.add_all([Project(id=1, name="Tower A"), Project(id=2, name="Tower B")])
+            s.add_all([Project(id=1, name="Tower A"), Project(id=2, name="Tower B"), Project(id=3, name="Tower C")])
             s.commit()
         app.dependency_overrides[get_db] = db
         app.dependency_overrides[get_current_user] = lambda: AuthUser(id=1, email="a@example.com",
@@ -216,6 +266,74 @@ class ReaderTests(unittest.TestCase):
             finally:
                 s.query(BbsLlmCall).filter_by(cache_key="x").delete()
                 s.commit()
+
+    def fake_by_space(self, model_answer):
+        def send(system, content, schema, max_tokens):
+            self.calls.append({"system": system, "content": content, "schema": schema})
+            sent = json.loads(content[-1]["text"])
+            return FakeMessage(model_answer if sent["space"] == "model" else TITLE_ONLY)
+        llm._send = send
+
+    def test_model_space_behind_a_viewport_is_read(self):
+        data, h = framing_drawing("viewport")
+        self.fake_by_space(beam_answer(h))
+        d = self.upload(1, "framing.dxf", data)
+        self.assertEqual(d["status"], "done", d)
+        sent = [json.loads(c["content"][-1]["text"]) for c in self.calls]
+        model = [x for x in sent if x["space"] == "model"]
+        paper = [x for x in sent if x["space"] == "paper"]
+        self.assertEqual(len(model), 1)
+        texts = {i["t"] for i in model[0]["items"]}
+        self.assertTrue({"3-20# Cont.", "+2-16# Extra", "#8@150C/C"} <= texts, texts)  # MTEXT codes stripped
+        self.assertEqual([x["sheet"] for x in paper], ["Layout1"])
+        self.assertEqual({i["h"] for i in paper[0]["items"]}, {h["title"]})
+        self.assertIn("model space in 1 part", " ".join(w["message"] for w in d["warnings"] if w["code"] == "read"))
+        m = next(m for m in self.client.get("/api/bbs/projects/1/members").json() if m["member_code"] == "B701A")
+        self.assertEqual((m["member_type"], m["floor_level"]), ("beam", "B1"))
+
+    def test_read_again_replaces_the_earlier_read(self):
+        data, h = framing_drawing("again")
+        self.fake_by_space(beam_answer(h, 150))
+        d = self.upload(3, "again.dxf", data)
+        self.fake_by_space(beam_answer(h, 100))  # e.g. a better reading after a fix
+        ai_reader.PROMPT_VERSION, old = "read-sheet-test", ai_reader.PROMPT_VERSION
+        try:
+            r = self.client.post(f"/api/bbs/drawings/{d['id']}/retry")
+        finally:
+            ai_reader.PROMPT_VERSION = old
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(r.json()["status"], "done")
+        m = next(m for m in self.client.get("/api/bbs/projects/3/members").json() if m["member_code"] == "B701A")
+        self.assertNotEqual(m["status"], "conflict")
+        full = self.client.get(f"/api/bbs/members/{m['id']}").json()
+        self.assertEqual([g["spacing_mm"] for g in full["spec"]["groups"]], [100])
+
+    def test_large_model_space_is_split_into_legible_parts(self):
+        doc = ezdxf.new()
+        msp = doc.modelspace()
+        for k in range(300):   # 10 mm text over 10 m × 3 m: parts at most 2 m (200 text heights) a side
+            msp.add_text(f"T{k}", dxfattribs={"insert": ((k * 37) % 10000, (k * 53) % 3000), "height": 10})
+        parts, info = ai_reader.plan_parts(doc, 1.0)
+        self.assertGreater(len(parts), 1)
+        for p in parts:
+            self.assertLessEqual(max(p.window[2] - p.window[0], p.window[3] - p.window[1]), 2000 + 1e-6)
+        handles = [i["h"] for p in parts for i in p.items]
+        self.assertEqual(len(handles), 300)
+        self.assertEqual(len(set(handles)), 300)    # every text in exactly one part
+        old, old_parts = ai_reader.MAX_ITEMS, ai_reader.MAX_PARTS
+        try:   # and a crowded part is halved until it fits
+            ai_reader.MAX_ITEMS, ai_reader.MAX_PARTS = 5, 1000
+            parts, _ = ai_reader.plan_parts(doc, 1.0)
+            self.assertTrue(all(len(p.items) <= 5 for p in parts))
+            self.assertEqual(sum(len(p.items) for p in parts), 300)
+        finally:
+            ai_reader.MAX_ITEMS, ai_reader.MAX_PARTS = old, old_parts
+
+    def test_text_codes_are_cleaned(self):
+        self.assertEqual(ai_reader._norm("{\\fArial|b0|i0|c0|p18;#8@200C/C\\PB/W}"), "#8@200C/C\nB/W")
+        self.assertEqual(ai_reader._norm("%%USECTION AT A-A"), "SECTION AT A-A")
+        self.assertEqual(ai_reader._norm("4-16%%c"), "4-16Φ")
+        self.assertEqual(ai_reader._norm("B-762A{450X600}"), "B-762A{450X600}")
 
     def test_schema_is_strict_and_covers_engine_vocabulary(self):
         def walk(node):

@@ -1,6 +1,21 @@
 [
   {
     "date": null,
+    "title": "BBS: Claude now reads plans and beam details behind layouts",
+    "area": "Bar Bending Schedule",
+    "summary": "Some drawings were read as title block only and showed 0 members, because the plan and beam details drawn in model space and shown through a layout's viewports were never sent to Claude. The whole model space is now read, in parts small enough for the text to stay legible, and each layout is read for its title block and notes. Each drawing shows what Claude was given.",
+    "sections": [
+      {
+        "heading": "What to do",
+        "points": [
+          "Press Read again on drawings that found no members. Reading again replaces what that drawing found before; your own corrections to members are kept.",
+          "Large drawings take more Claude calls (up to 40 per drawing); the cost is shown on the drawing."
+        ]
+      }
+    ]
+  },
+  {
+    "date": null,
     "title": "BBS: AutoCAD drawings now convert reliably",
     "area": "Bar Bending Schedule",
     "summary": "Uploaded DWG files failed with \"The DXF couldn't be opened\". The DWG converter on the server was missing system libraries, so a weaker fallback converter was used and its output couldn't be read. The converter now has everything it needs, and the server build checks a real conversion before it goes live.",
