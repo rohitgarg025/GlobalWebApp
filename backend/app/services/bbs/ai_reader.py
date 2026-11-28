@@ -29,11 +29,11 @@ from app.services.bbs.calc.settings import STANDARD_DIAS, BbsSettings
 
 log = logging.getLogger(__name__)
 
-PROMPT_VERSION = "read-sheet-2"
+PROMPT_VERSION = "read-sheet-3"
 MAX_ITEMS = 2500        # texts + dimensions per call; bigger parts are split further
 LONG_EDGE_PX = 1568
-# a part's long side is at most this many text heights, so text stays legible (~8 px) in the image
-TEXT_HEIGHTS_PER_PART = 200
+# a part's long side is at most this many text heights (text ≈ 5 px in the image; the text itself is sent as data)
+TEXT_HEIGHTS_PER_PART = 300
 MAX_PARTS = int(os.getenv("BBS_LLM_MAX_PARTS", "40"))  # Claude calls per drawing
 
 GEOMETRY_HELP = {
@@ -74,24 +74,34 @@ schedule. You receive one drawing sheet: a rendered image and a list of every te
 dimension on it, each with a handle (h). Report what the sheet shows, in the JSON schema given.
 
 Rules:
-1. Read, don't calculate. Give dimensions exactly as drawn (mm). Never subtract covers, add laps, apply \
-anchorage, or compute cut lengths, numbers of bars from spacing, or weights — a rule engine does that. \
-If a value is shown only as a calculation on the drawing (e.g. a table total), you may copy it.
-2. Every bar group must cite the handles (h) of the texts / dimensions it came from in source_handles. \
-Values you cannot trace to the sheet must be null; list what is missing in the member's missing list \
-together with the sheet type that normally carries it.
-3. Callouts: '4-16Φ', '4#16', '4T16', '4 nos 16 TOR' = 4 bars of 16 mm. '8Φ@150 c/c', '#8@150' = 8 mm at \
+1. Don't calculate bars. Give member sizes and bar data as drawn (mm). Never subtract covers, add laps, \
+apply anchorage, or compute cut lengths, numbers of bars from spacing, or weights — a rule engine does \
+that. If a value is shown only as a calculation on the drawing (e.g. a table total), you may copy it.
+2. Every value read from the sheet cites the handles (h) of the texts / dimensions it came from in \
+source_handles, with basis / assumed_basis "".
+3. Produce a complete BBS input for every member, the way an experienced Indian site engineer would from \
+this sheet. When a value the BBS needs is not written (a clear span not dimensioned, a support width, a \
+depth only given on the plan, a link zone, an extra bar's length), estimate it: scale it from the grid / \
+dimensions on the sheet, take it from the drawing's typical details, sections or general notes, or use \
+IS 456 / SP 34 / IS 13920 practice. Say how in basis (geometry) or assumed_basis (bar group), e.g. "span \
+scaled from grids 3–4 (6000) less 2 × 115 half columns" or "extra bars to 0.3 L per SP 34". Cite the \
+handles the estimate rests on where there are any. Never assume a bar diameter or a number of bars that \
+no callout, schedule, typical detail or note on the sheet gives: put that member's gap in missing, with \
+the sheet type that normally carries it.
+4. Callouts: '4-16Φ', '4#16', '4T16', '4 nos 16 TOR' = 4 bars of 16 mm. '8Φ@150 c/c', '#8@150' = 8 mm at \
 150 mm. '2L-8Φ' = 2-legged. 'EF' / 'each face' = both faces. 'T&B' = top and bottom. 'thru' = continuous. \
 '%%c' and 'Ø' mean dia. Bar codes in a table (e.g. A = 16#@200) apply where the plan shows that code.
-4. One member per distinct mark (B12, C3, F2, P1…); identical members share one entry with count. Use the \
+5. One member per distinct mark (B12, C3, F2, P1…); identical members share one entry with count. Use the \
 floor/level written on the sheet, else empty. Normalise marks: 'B-12', 'B 12' → 'B12'.
-5. General notes: report concrete and steel grades, clear covers by member type, the lap / Ld table by \
+6. General notes: report concrete and steel grades, clear covers by member type, the lap / Ld table by \
 concrete grade (as × dia) and anything else that changes detailing.
-6. Do not invent site practice (chairs, extra ties) that the sheet does not show.
-7. Bar-group numbers go in "values" as {{field, value}} pairs — include only the fields the sheet gives \
-(plus_one: 1 or 0). Choices not shown are "none"; grades not stated are "".
-8. confidence: 0.95 when read directly and unambiguously, 0.75 when you had to associate text with geometry \
-by position, 0.5 or less when unsure.
+7. Chairs and other site practice are added by the engine — do not report them.
+8. Bar-group numbers go in "values" as {{field, value}} pairs — include only the fields the sheet gives or \
+you estimated under rule 3 (plus_one: 1 or 0). Choices not shown are "none"; grades not stated are "".
+9. confidence: 0.95 when read directly and unambiguously, 0.75 when you had to associate text with geometry \
+by position or estimated it from clear evidence, 0.5 or less when unsure.
+10. You see one part of a larger drawing. Report every member whose bars or size appear in this part, even \
+if its other details are elsewhere (another part fills them in under the same mark).
 
 Member types and geometry keys (mm):
 {chr(10).join(f'- {t}: {h}' for t, h in GEOMETRY_HELP.items())}
@@ -114,7 +124,7 @@ _PAIRS = lambda keys: {"type": "array", "items": {  # noqa: E731
 _GROUP = {
     "type": "object", "additionalProperties": False,
     "required": ["role", "dia", "values", "shape", "params", "end_left", "end_right", "alternate_cranked",
-                 "description", "source_handles", "confidence"],
+                 "description", "assumed_basis", "source_handles", "confidence"],
     "properties": {
         "role": {"type": "string", "enum": ALL_ROLES}, "dia": {"type": "integer"},
         "values": _PAIRS(NUMBER_FIELDS),
@@ -127,6 +137,7 @@ _GROUP = {
         "end_right": {"type": "string", "enum": ["none", "straight", "bend"]},
         "alternate_cranked": {"type": "boolean"},
         "description": {"type": "string"},
+        "assumed_basis": {"type": "string"},
         "source_handles": {"type": "array", "items": {"type": "string"}},
         "confidence": {"type": "number"},
     },
@@ -169,8 +180,9 @@ OUTPUT_SCHEMA = {
                 "member_code": {"type": "string"}, "floor_level": {"type": "string"},
                 "count": {"type": "integer"},
                 "geometry": {"type": "array", "items": {
-                    "type": "object", "additionalProperties": False, "required": ["key", "value_mm"],
-                    "properties": {"key": {"type": "string", "enum": GEO_KEYS}, "value_mm": {"type": "number"}}}},
+                    "type": "object", "additionalProperties": False, "required": ["key", "value_mm", "basis"],
+                    "properties": {"key": {"type": "string", "enum": GEO_KEYS}, "value_mm": {"type": "number"},
+                                   "basis": {"type": "string"}}}},
                 "groups": {"type": "array", "items": _GROUP},
                 "missing": {"type": "array", "items": {
                     "type": "object", "additionalProperties": False, "required": ["needs", "typical_sheet_types"],
@@ -332,7 +344,7 @@ def plan_parts(doc, scale_mm: float) -> tuple[list[Part], list[str]]:
             desc.append(f"model space in {model_n} part{'s' * (model_n != 1)} "
                         f"({sum(len(p.items) for p in parts if p.window)} texts/dimensions)")
         desc += [f"{p.sheet} (paper, {len(p.items)} texts)" for p in parts if not p.window]
-        notes.insert(0, "Claude read " + "; ".join(desc) + ".")
+        notes.insert(0, "Drawing split for reading: " + "; ".join(desc) + ".")
     return parts, notes
 
 
@@ -405,19 +417,56 @@ def _render(doc, entities, win) -> bytes | None:
 # ─── reading and linking ───────────────────────────────────────────────────
 
 
+# texts that carry BBS information: bar callouts, spacings, sizes, thicknesses, notes, schedules
+_USEFUL = re.compile(
+    r"\d\s*(?:nos\.?\s*)?[-#Φ]\s*\d|[#Φ]\s*\d+\s*@|@\s*\d{2,3}|c\s*/\s*c|\d{2,4}\s*[xX×]\s*\d{2,4}|"
+    r"\b(?:thk|thick|depth|lap|ld|cover|schedule|notes?|typical|section|detail|extra|cont|top|bottom|bot|"
+    r"stirrups?|links?|ties?|ring|chair|dowel|mesh|fe\s?\d{3}|m\s?\d{2})\b", re.I)
+
+
+def relevance(part: Part) -> int:
+    return sum(1 for i in part.items if _USEFUL.search(i.get("t") or ""))
+
+
+def drawing_budget() -> float:
+    try:
+        return float(os.getenv("BBS_LLM_DRAWING_BUDGET_USD", "5"))
+    except ValueError:
+        return 5.0
+
+
 def read_drawing(db: Session, d: BbsDrawing, doc, sheets_by_layout: dict[str, BbsSheet], floor: str) -> dict:
-    """Claude reads every part of the drawing; returns {"members": n, "notes": {...}, "warnings": [...],
-    "info": [...]}. Raises llm.LlmError when Claude reading isn't available (the caller falls back to rules)."""
+    """Claude reads the useful parts of the drawing, most useful first, until the per-drawing budget is
+    reached. Returns {"members": n, "member_ids": [...], "notes": {...}, "warnings": [...], "info": [...]}.
+    Raises llm.LlmError when Claude reading isn't available (the caller falls back to rules)."""
+    from sqlalchemy import func
+
+    from app.db.models import BbsLlmCall
     from app.services.takeoff.drawing import units_to_m
 
     scale_mm = units_to_m(doc) * 1000
     msp = list(doc.modelspace())
     parts, info = plan_parts(doc, scale_mm)
+    useful = [p for p in parts if not p.window or relevance(p) > 0]
+    skipped = len(parts) - len(useful)
+    if skipped:
+        info.append(f"{skipped} part{'s' * (skipped != 1)} with no bar callouts, sizes or notes "
+                    "(e.g. plain grid or column-location plans) were not sent to Claude.")
+    useful.sort(key=lambda p: (p.window is not None, -relevance(p)))   # paper notes first, then busiest
+    budget = drawing_budget()
+    first_call = db.query(func.coalesce(func.max(BbsLlmCall.id), 0)).scalar() or 0
     warnings: list[str] = []
     notes: dict = {}
-    found: list[tuple[dict, BbsSheet | None, set]] = []
+    found: list[tuple] = []
     titled: set[str] = set()
-    for part in parts:
+    for n, part in enumerate(useful):
+        spent = float(db.query(func.coalesce(func.sum(BbsLlmCall.cost_usd), 0))
+                      .filter(BbsLlmCall.drawing_id == d.id, BbsLlmCall.id > first_call).scalar() or 0)
+        if budget > 0 and spent >= budget:
+            left = useful[n:]
+            info.append(f"Stopped at USD {spent:.2f} (limit USD {budget:g} per drawing): {len(left)} less busy "
+                        f"part{'s' * (len(left) != 1)} not read. Raise BBS_LLM_DRAWING_BUDGET_USD to read them.")
+            break
         items = [{k: v for k, v in i.items() if k != "ht"} for i in part.items]
         image = _render(doc, [e for e in msp if _inside(e, part.window)], part.window) if part.window else None
         text = json.dumps({"sheet": part.sheet, "space": "model" if part.window else "paper",
@@ -435,11 +484,11 @@ def read_drawing(db: Session, d: BbsDrawing, doc, sheets_by_layout: dict[str, Bb
             row.confidence = max(row.confidence or 0, 0.85)
         _merge_notes(notes, answer.get("notes") or {})
         for m in answer.get("members") or []:
-            found.append((m, row, known))
+            found.append((m, row, known, n))
         label = part.sheet if part.of == 1 else f"{part.sheet} part {part.index}"
         warnings += [f"{label}: {a}" for a in (answer.get("assumptions") or [])][:20]
-    n = link(db, d, found, floor, warnings)
-    return {"members": n, "notes": notes, "warnings": warnings, "info": info}
+    ids = link(db, d, found, floor, warnings)
+    return {"members": len(ids), "member_ids": ids, "notes": notes, "warnings": warnings, "info": info}
 
 
 def _merge_notes(acc: dict, n: dict) -> None:
@@ -484,9 +533,10 @@ def suggested_settings(notes: dict, current: BbsSettings) -> dict:
 
 def _group(raw: dict, member_type: str, known: set[str], code: str, warnings: list[str]) -> tuple[dict, list] | None:
     handles = [h for h in raw.get("source_handles") or [] if h in known]
-    if not handles:
-        warnings.append(f"{code}: '{raw.get('description') or raw.get('role')}' not used — Claude cited nothing "
-                        "on the sheet for it")
+    basis = (raw.get("assumed_basis") or "").strip()
+    if not handles and not basis:
+        warnings.append(f"{code}: '{raw.get('description') or raw.get('role')}' not used — Claude neither cited "
+                        "the drawing nor said how it was estimated")
         return None
     if raw.get("role") not in ROLES[member_type]:
         warnings.append(f"{code}: '{raw.get('role')}' isn't a {member_type} bar group — not used")
@@ -494,7 +544,8 @@ def _group(raw: dict, member_type: str, known: set[str], code: str, warnings: li
     if raw.get("dia") not in STANDARD_DIAS:
         warnings.append(f"{code}: {raw.get('dia')} mm isn't a standard bar size — not used")
         return None
-    v = {"role": raw["role"], "dia": raw["dia"], "description": raw.get("description") or None}
+    v = {"role": raw["role"], "dia": raw["dia"], "description": raw.get("description") or None,
+         "assumed": basis or None}
     for pair in raw.get("values") or []:
         f, x = pair.get("field"), pair.get("value")
         if f in NUMBER_FIELDS and x is not None:
@@ -517,50 +568,87 @@ def _group(raw: dict, member_type: str, known: set[str], code: str, warnings: li
     return g.model_dump(exclude_none=True, exclude={"confidence", "source_fact_id"}), handles
 
 
-def link(db: Session, d: BbsDrawing, found: list, floor: str, warnings: list[str]) -> int:
-    touched: dict[int, BbsMember] = {}
+def link(db: Session, d: BbsDrawing, found: list, floor: str, warnings: list[str]) -> list[int]:
+    """Claude's answers for every part become facts on members. Parts of one drawing are merged first:
+    a member seen in several parts gets one size and each bar group once (as often as any one part
+    shows it). Returns the ids of the members this drawing describes."""
     version = f"{llm.model()}/{PROMPT_VERSION}"
-    for raw, sheet, known in found:
+    merged: dict[tuple, dict] = {}
+    for raw, sheet, known, part in found:
         mtype = raw.get("member_type")
         code = re.sub(r"[\s\-_]", "", (raw.get("member_code") or "").upper())
         if mtype not in ROLES or not code:
             continue
         fl = (raw.get("floor_level") or floor or "").strip().upper()
-        m = db.query(BbsMember).filter_by(project_id=d.project_id, member_type=mtype, member_code=code,
-                                          floor_level=fl).first()
-        if m is None:
-            m = BbsMember(project_id=d.project_id, member_type=mtype, member_code=code, floor_level=fl,
-                          count=max(int(raw.get("count") or 1), 1), source="drawing", created_by_id=d.uploaded_by_id)
-            db.add(m)
-            db.flush()
-        if m.id not in touched:  # re-reading a drawing replaces its own earlier facts
-            for f in db.query(BbsMemberFact).filter_by(member_id=m.id, source_drawing_id=d.id):
-                if f.extractor != "user":
-                    f.status = "superseded"
+        acc = merged.setdefault((mtype, code, fl), {"count": 1, "sheet": sheet, "geo": {}, "geo_assumed": {},
+                                                     "groups": {}, "missing": {}, "conf": []})
         conf = min(max(float(raw.get("confidence") or 0.75), 0), 1)
-
-        def fact(ft, value, handles, c):
-            db.add(BbsMemberFact(member_id=m.id, fact_type=ft, value_json=value, source_drawing_id=d.id,
-                                 source_sheet_id=sheet.id if sheet else None, source_handles_json=handles,
-                                 confidence=c, extractor="llm", extractor_version=version))
-
-        geo = {g["key"]: g["value_mm"] for g in raw.get("geometry") or [] if g.get("value_mm") is not None}
-        geo_handles = [h for h in raw.get("source_handles") or [] if h in known]
-        if geo:
-            fact("geometry", geo, geo_handles, conf if geo_handles else min(conf, 0.5))
+        acc["conf"].append(conf)
+        acc["count"] = max(acc["count"], int(raw.get("count") or 1))
+        cited = [h for h in raw.get("source_handles") or [] if h in known]
+        for g in raw.get("geometry") or []:
+            k, val, basis = g.get("key"), g.get("value_mm"), (g.get("basis") or "").strip()
+            if k not in GEO_KEYS or val is None:
+                continue
+            if basis:
+                acc["geo_assumed"].setdefault(k, (val, basis))
+            elif k not in acc["geo"] or conf > acc["geo"][k][1]:
+                acc["geo"][k] = (val, conf if cited else min(conf, 0.5), cited)
+        per_part: dict[str, list] = {}
         for g in raw.get("groups") or []:
             res = _group(g, mtype, known, code, warnings)
             if res:
                 value, handles = res
-                fact(service.fact_type_for(mtype, value["role"]), value, handles,
-                     min(max(float(g.get("confidence") or conf), 0), 1))
+                c = min(max(float(g.get("confidence") or conf), 0), 1)
+                if value.get("assumed"):
+                    c = min(max(c, 0.6), 0.85)  # flagged for review anyway; don't block it as unreadable
+                key = json.dumps({k: x for k, x in value.items() if k not in ("description", "assumed")},
+                                 sort_keys=True)
+                per_part.setdefault(key, []).append((value, handles, c))
+        for key, items in per_part.items():
+            if len(items) > len(acc["groups"].get(key, [])):
+                acc["groups"][key] = items
         for miss in raw.get("missing") or []:
+            acc["missing"].setdefault(miss["needs"], miss)
+
+    touched: list[BbsMember] = []
+    for (mtype, code, fl), acc in merged.items():
+        m = db.query(BbsMember).filter_by(project_id=d.project_id, member_type=mtype, member_code=code,
+                                          floor_level=fl).first()
+        if m is None:
+            m = BbsMember(project_id=d.project_id, member_type=mtype, member_code=code, floor_level=fl,
+                          count=max(acc["count"], 1), source="drawing", created_by_id=d.uploaded_by_id)
+            db.add(m)
+            db.flush()
+        for f in db.query(BbsMemberFact).filter_by(member_id=m.id, source_drawing_id=d.id):
+            if f.extractor != "user":   # re-reading a drawing replaces its own earlier facts
+                f.status = "superseded"
+        sheet = acc["sheet"]
+        conf = max(acc["conf"]) if acc["conf"] else 0.75
+
+        def fact(ft, value, handles, c, extractor="llm"):
+            db.add(BbsMemberFact(member_id=m.id, fact_type=ft, value_json=value, source_drawing_id=d.id,
+                                 source_sheet_id=sheet.id if sheet else None, source_handles_json=handles,
+                                 confidence=c, extractor=extractor, extractor_version=version))
+
+        if acc["geo"]:
+            handles = sorted({h for _, _, hs in acc["geo"].values() for h in hs})
+            fact("geometry", {k: v for k, (v, _, _) in acc["geo"].items()}, handles,
+                 min(c for _, c, _ in acc["geo"].values()))
+        est = {k: vb for k, vb in acc["geo_assumed"].items() if k not in acc["geo"]}
+        if est:
+            fact("geometry_assumed", {"values": {k: v for k, (v, _) in est.items()},
+                                      "basis": {k: b for k, (_, b) in est.items()}}, [], min(conf, 0.75))
+        for items in acc["groups"].values():
+            for value, handles, c in items:
+                fact(service.fact_type_for(mtype, value["role"]), value, handles, c)
+        for miss in acc["missing"].values():
             fact("missing_info", {"needs": miss["needs"], "typical_sheet_types": miss["typical_sheet_types"]}, [], conf)
-        touched[m.id] = m
+        touched.append(m)
     db.flush()
-    for m in touched.values():
+    for m in touched:
         service.refresh_status(db, m)
-    return len(touched)
+    return [m.id for m in touched]
 
 
 def main(argv: list[str]) -> int:

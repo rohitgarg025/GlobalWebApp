@@ -243,6 +243,15 @@ class BbsDrawing {
   bool get fromRegister => j['drawing_revision_id'] != null;
   int get claudeCalls => (_map(j['claude'])['calls'] as int?) ?? 0;
   double get claudeCost => _d(_map(j['claude'])['cost_usd']);
+  // the draft BBS made automatically when the drawing was read
+  Json get bbs => _map(j['bbs']);
+  int? get bbsRunId => bbs['run_id'] as int?;
+  int get bbsMembers => (bbs['members'] as int?) ?? 0;
+  int get bbsBars => (bbs['bars'] as int?) ?? 0;
+  double get bbsWeightKg => _d(bbs['weight_kg']);
+  int get bbsAssumedRows => (bbs['assumed_rows'] as int?) ?? 0;
+  int get bbsFlaggedRows => (bbs['flagged_rows'] as int?) ?? 0;
+  String get bbsStatus => (bbs['status'] as String?) ?? '';
 }
 
 class BbsMember {

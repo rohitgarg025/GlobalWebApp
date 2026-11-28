@@ -104,6 +104,7 @@ class RebarGroup(BaseModel):
     params: dict[str, float] | None = None
     mark: str | None = None
     description: str | None = None
+    assumed: str | None = None    # why, when Claude estimated this group instead of reading it
     confidence: float = Field(default=1.0, ge=0, le=1)
     source_fact_id: int | None = None
 
@@ -115,6 +116,7 @@ class MemberSpec(BaseModel):
     count: int = Field(default=1, ge=1)
     geometry: dict[str, float] = Field(default_factory=dict)
     groups: list[RebarGroup] = Field(default_factory=list)
+    assumptions: dict[str, str] = Field(default_factory=dict)  # geometry key → why it was estimated
 
     @field_validator("member_code")
     @classmethod
@@ -793,5 +795,18 @@ def detail(m: MemberSpec, s: BbsSettings) -> list[Piece]:
     m.check()
     fn = DETAILERS.get(m.member_type)
     if fn is None:
-        return [p for g in m.groups for p in _generic(m, g, s, g.description or ROLE_LABEL[g.role])]
-    return fn(m, s)
+        pieces = [p for g in m.groups for p in _generic(m, g, s, g.description or ROLE_LABEL[g.role])]
+    else:
+        pieces = fn(m, s)
+    # rows built on estimated values are flagged for the engineer to check
+    by_fact = {g.source_fact_id: g.assumed for g in m.groups if g.assumed and g.source_fact_id is not None}
+    by_role = {g.role: g.assumed for g in m.groups if g.assumed and g.source_fact_id is None}
+    geo = "; ".join(f"{k} = {m.geometry.get(k, 0):g} mm ({b})" for k, b in m.assumptions.items()
+                    if k in m.geometry)
+    for p in pieces:
+        basis = by_fact.get(p.source_fact_id) if p.source_fact_id is not None else by_role.get(p.role)
+        if basis:
+            p.flags = p.flags + [flag("assumed", f"Estimated, not read from the drawing: {basis}")]
+        if geo:
+            p.flags = p.flags + [flag("assumed_geometry", f"Member size estimated: {geo}")]
+    return pieces

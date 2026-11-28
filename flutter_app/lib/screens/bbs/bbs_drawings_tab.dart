@@ -14,7 +14,14 @@ class BbsDrawingsTab extends StatefulWidget {
   final int projectId;
   final BbsCatalog catalog;
   final VoidCallback onChanged; // a drawing finished: members may have changed
-  const BbsDrawingsTab({super.key, required this.projectId, required this.catalog, required this.onChanged});
+  final void Function(int runId) onOpenRun;
+  const BbsDrawingsTab({
+    super.key,
+    required this.projectId,
+    required this.catalog,
+    required this.onChanged,
+    required this.onOpenRun,
+  });
 
   @override
   State<BbsDrawingsTab> createState() => _BbsDrawingsTabState();
@@ -165,6 +172,42 @@ class _BbsDrawingsTabState extends State<BbsDrawingsTab> {
     }
   }
 
+  static bool _info(Json w) => w['code'] == 'claude' || w['code'] == 'read';
+
+  Widget _bbsLine(BbsDrawing d) {
+    final t = d.bbsWeightKg / 1000;
+    final parts = [
+      '${d.bbsMembers} member${d.bbsMembers == 1 ? '' : 's'}',
+      '${d.bbsBars} bar rows',
+      '${t.toStringAsFixed(t < 10 ? 2 : 1)} t steel',
+    ];
+    final check = d.bbsAssumedRows > 0
+        ? '${d.bbsAssumedRows} row${d.bbsAssumedRows == 1 ? '' : 's'} use estimated values — check them before approving'
+        : d.bbsFlaggedRows > 0
+        ? '${d.bbsFlaggedRows} flagged row${d.bbsFlaggedRows == 1 ? '' : 's'} to check'
+        : 'nothing flagged';
+    final label = d.bbsStatus == 'draft' ? 'Draft BBS' : 'BBS (${d.bbsStatus})';
+    return Container(
+      margin: const EdgeInsets.only(top: 8),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      decoration: BoxDecoration(
+        color: kBbsAccent.withValues(alpha: 0.06),
+        border: Border.all(color: kBbsLine),
+        borderRadius: BorderRadius.circular(6),
+      ),
+      child: Wrap(
+        crossAxisAlignment: WrapCrossAlignment.center,
+        spacing: 12,
+        runSpacing: 4,
+        children: [
+          Text('$label · ${parts.join(' · ')}', style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14)),
+          Text(check, style: TextStyle(color: d.bbsAssumedRows > 0 ? kBbsAccent : kBbsMuted, fontSize: 13)),
+          FilledButton.tonal(onPressed: () => widget.onOpenRun(d.bbsRunId!), child: const Text('Open BBS')),
+        ],
+      ),
+    );
+  }
+
   Future<void> _retry(BbsDrawing d) async {
     if (d.status == 'done') {
       final ok = await showDialog<bool>(
@@ -236,8 +279,8 @@ class _BbsDrawingsTabState extends State<BbsDrawingsTab> {
           'Drawings',
           subtitle:
               'Add the structural DWG files for this project: upload them, drop them on this page, or pick '
-              'them from the Drawing Register. Beam elevations are read today; schedules, columns, footings '
-              'and slabs come next.',
+              'them from the Drawing Register. Claude reads every member on each drawing and a draft BBS is '
+              'calculated straight away; rows built on estimated values are marked for you to check.',
           actions: [
             SizedBox(
               width: 150,
@@ -388,6 +431,7 @@ class _BbsDrawingsTabState extends State<BbsDrawingsTab> {
                 style: const TextStyle(color: kBbsMuted, fontSize: 13),
               ),
             ),
+          if (d.bbsRunId != null) _bbsLine(d),
           for (final w in d.warnings)
             Padding(
               padding: const EdgeInsets.only(top: 4),
@@ -396,8 +440,8 @@ class _BbsDrawingsTabState extends State<BbsDrawingsTab> {
                 spacing: 8,
                 children: [
                   Text(
-                    '${w['code'] == 'claude' ? 'ℹ' : '⚠'} ${w['message']}',
-                    style: TextStyle(color: w['code'] == 'claude' ? kBbsMuted : kBbsAccent, fontSize: 13),
+                    '${_info(w) ? 'ℹ' : '⚠'} ${w['message']}',
+                    style: TextStyle(color: _info(w) ? kBbsMuted : kBbsAccent, fontSize: 13),
                   ),
                   if (w['code'] == 'notes' && AuthService.instance.isAdmin)
                     TextButton(onPressed: () => _applyNotes(d), child: const Text('Apply to project settings')),

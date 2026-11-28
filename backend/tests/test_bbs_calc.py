@@ -196,6 +196,21 @@ class BeamTests(unittest.TestCase):
         self.assertEqual(mid.flags[0]["severity"], "review")
 
 
+class AssumptionTests(unittest.TestCase):
+    def test_estimated_values_flag_their_rows_and_change_no_numbers(self):
+        plain = {r.bar_mark: r for r in generate([beam()], S)}
+        b = beam(assumptions={"clear_span": "scaled from grid 3-4"})
+        b.groups[1] = RebarGroup(role="bottom", dia=16, nos=3, assumed="typical section on this sheet")
+        rows = {r.bar_mark: r for r in generate([b], S)}
+        for mark, r in rows.items():
+            self.assertEqual(r.cut_length_mm, plain[mark].cut_length_mm)
+            codes = [f["code"] for f in r.flags]
+            self.assertIn("assumed_geometry", codes)
+            self.assertIn("clear_span = 4000 mm (scaled from grid 3-4)", next(
+                f["message"] for f in r.flags if f["code"] == "assumed_geometry"))
+            self.assertEqual("assumed" in codes, r.role == "bottom")
+
+
 class ColumnTests(unittest.TestCase):
     def test_column_bbs(self):
         c = MemberSpec(member_type="column", member_code="C1",

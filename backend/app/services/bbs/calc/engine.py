@@ -14,7 +14,7 @@ from app.services.bbs.calc.rules import Trace, lap_length, round2, round_to, sto
 from app.services.bbs.calc.settings import BbsSettings
 from app.services.bbs.calc.shapes import ShapeError, get_shape
 
-ENGINE_VERSION = "1.0.0"
+ENGINE_VERSION = "1.1.0"  # 1.1: rows built on estimated values carry an "assumed" flag
 
 
 class BarRow(BaseModel):

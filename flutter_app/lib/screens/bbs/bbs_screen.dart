@@ -140,6 +140,7 @@ class _BbsScreenState extends State<BbsScreen> with SingleTickerProviderStateMix
                         projectId: project.id,
                         catalog: catalog,
                         onChanged: () => setState(() => _refresh++),
+                        onOpenRun: _openRun,
                       ),
                       BbsMembersTab(
                         key: ValueKey('m${project.id}-$_refresh'),

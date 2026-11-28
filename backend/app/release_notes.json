@@ -1,6 +1,24 @@
 [
   {
     "date": null,
+    "title": "BBS: a draft schedule straight from the drawing",
+    "area": "Bar Bending Schedule",
+    "summary": "When a drawing has been read, its bar bending schedule is now calculated straight away for every member Claude found. You no longer need to go through Members and Schedules first. Where the drawing doesn't state a value the schedule needs, such as an undimensioned span or a support width, Claude estimates it from the grid, the drawing's typical details or IS practice and says how. Each bar row built on an estimate is flagged in the schedule.",
+    "sections": [
+      {
+        "heading": "What changes for you",
+        "points": [
+          "Each finished drawing shows its draft BBS: members, bar rows, tonnes of steel and how many rows use estimated values. Press Open BBS to review it.",
+          "Rows built on estimated values are flagged. Check them, accept or correct each one, then approve the BBS as before.",
+          "Bar sizes and numbers are never guessed. A member whose bars aren't given on the drawing waits on the Members tab until its detail drawing is added.",
+          "Parts of a drawing with no bar callouts, sizes or notes are skipped, and the busiest parts are read first. Claude stops at USD 5 per drawing by default and says what was left unread.",
+          "The same member seen in several parts of a drawing is merged, so its bars are not counted twice."
+        ]
+      }
+    ]
+  },
+  {
+    "date": null,
     "title": "BBS: Claude now reads plans and beam details behind layouts",
     "area": "Bar Bending Schedule",
     "summary": "Some drawings were read as title block only and showed 0 members, because the plan and beam details drawn in model space and shown through a layout's viewports were never sent to Claude. The whole model space is now read, in parts small enough for the text to stay legible, and each layout is read for its title block and notes. Each drawing shows what Claude was given.",

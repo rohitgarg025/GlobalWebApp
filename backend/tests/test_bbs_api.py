@@ -154,7 +154,7 @@ class BbsApiTests(unittest.TestCase):
                                                                 "title": "GF beams"})
         self.assertEqual(r.status_code, 201, r.text)
         run = r.json()
-        self.assertEqual((run["status"], run["revision"], run["engine_version"]), ("draft", 1, "1.0.0"))
+        self.assertEqual((run["status"], run["revision"], run["engine_version"]), ("draft", 1, "1.1.0"))
         self.assertEqual(run["open_flags"], 1)
         b20 = [b for b in run["bars"] if b["member_code"] == "B20"]
         expected = generate([MemberSpec(**{**BEAM, "member_code": "B20"})], BbsSettings())
@@ -194,7 +194,7 @@ class BbsApiTests(unittest.TestCase):
             head = " ".join(str(ws.cell(row=i, column=1).value or "") for i in range(1, 6))
             self.assertIn("R1", head, ws.title)
             self.assertIn("Approved by Engineer E", head, ws.title)
-            self.assertIn("Engine 1.0.0", head, ws.title)
+            self.assertIn("Engine 1.1.0", head, ws.title)
             self.assertIn("approved by Engineer E", ws.oddFooter.center.text)
         run_now = self.client.get(f"/api/bbs/runs/{run['id']}").json()
         bbs = wb["BBS"]

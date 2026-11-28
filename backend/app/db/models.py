@@ -403,6 +403,8 @@ class BbsRun(Base):
     status = Column(String, nullable=False, default="draft")  # draft | approved | superseded
     revision = Column(Integer, nullable=False, default=1)
     parent_run_id = Column(Integer, ForeignKey("bbs_runs.id"))
+    # set on the draft generated automatically when this drawing was read
+    source_drawing_id = Column(Integer, ForeignKey("bbs_drawings.id"), index=True)
     totals_json = Column(Json, nullable=False, default=dict)
     created_by_id = Column(Integer, ForeignKey("auth_users.id"))
     created_at = Column(DateTime, default=datetime.utcnow)
