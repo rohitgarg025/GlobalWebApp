@@ -16,7 +16,7 @@ class BbsSettingsTab extends StatefulWidget {
 
 const _grades = ['M15', 'M20', 'M25', 'M30', 'M35', 'M40', 'M45', 'M50'];
 const _steels = ['Fe415', 'Fe415D', 'Fe500', 'Fe500D', 'Fe550', 'Fe550D', 'Fe600'];
-const _coverTypes = ['beam', 'column', 'footing', 'raft', 'slab', 'wall', 'staircase', 'other'];
+const _coverTypes = ['beam', 'column', 'footing', 'raft', 'pedestal', 'pit', 'slab', 'wall', 'staircase', 'other'];
 const _exposures = {
   'mild': 'Mild',
   'moderate': 'Moderate',
@@ -318,6 +318,23 @@ class _BbsSettingsTabState extends State<BbsSettingsTab> {
               _num('$g lap (× dia)', ['lap_rule', 'table', g], width: 140, nullable: true, hint: 'IS 456'),
           if (lap['mode'] != 'flat') _num('Tension min (× dia)', ['lap_rule', 'tension_min_d'], width: 200),
           if (lap['mode'] != 'flat') _num('Compression min (× dia)', ['lap_rule', 'compression_min_d'], width: 200),
+        ]),
+        _section('Walls, pedestals and chairs', [
+          _num('Wall vertical legs (mm)', ['wall_leg_mm'], width: 200),
+          _num('Pedestal tie legs (mm)', ['tie_leg_mm'], width: 200),
+          SizedBox(
+            width: 230,
+            child: CheckboxListTile(
+              dense: true,
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Add chairs under raft top mats'),
+              value: s['auto_chairs'] != false,
+              onChanged: _admin ? (v) => setState(() => s['auto_chairs'] = v ?? true) : null,
+            ),
+          ),
+          _num('Chair dia (mm)', ['chair_dia'], width: 140),
+          _num('Chair spacing (mm)', ['chair_spacing_mm'], width: 170),
+          _num('Chair length (mm)', ['chair_length_mm'], width: 170, nullable: true, hint: 'from raft depth'),
         ]),
         _section('Anchorage', [
           _drop('Beam end supports', 'beam_end_anchorage', _anchorage.keys.toList(), labels: _anchorage, width: 400),

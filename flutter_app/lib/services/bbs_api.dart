@@ -76,6 +76,9 @@ class BbsApi {
     ),
   ).map(BbsDrawing.new).toList();
 
+  static Future<Json> applyNotes(int drawingId) async =>
+      _map(await _send('POST', '/drawings/$drawingId/apply-notes', fail: 'Could not apply the notes'));
+
   static Future<BbsDrawing> retry(int drawingId) async =>
       BbsDrawing(_map(await _send('POST', '/drawings/$drawingId/retry', fail: 'Retry failed')));
 
@@ -238,6 +241,8 @@ class BbsDrawing {
   int get progress => (task['progress_pct'] as int?) ?? 0;
   bool get working => !(status == 'done' || status == 'failed');
   bool get fromRegister => j['drawing_revision_id'] != null;
+  int get claudeCalls => (_map(j['claude'])['calls'] as int?) ?? 0;
+  double get claudeCost => _d(_map(j['claude'])['cost_usd']);
 }
 
 class BbsMember {

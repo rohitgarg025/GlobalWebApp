@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 
+import '../../services/auth_service.dart';
 import '../../services/bbs_api.dart';
 import 'bbs_common.dart';
 import 'bbs_file_drop.dart';
@@ -147,6 +148,20 @@ class _BbsDrawingsTabState extends State<BbsDrawingsTab> {
       if (mounted) setState(() => _error = bbsErr(e));
     } finally {
       if (mounted) setState(() => _sending.remove(label));
+    }
+  }
+
+  Future<void> _applyNotes(BbsDrawing d) async {
+    try {
+      await BbsApi.applyNotes(d.id);
+      await _load();
+      if (mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(const SnackBar(content: Text('General notes applied to the BBS settings')));
+      }
+    } catch (e) {
+      if (mounted) setState(() => _error = bbsErr(e));
     }
   }
 
@@ -347,10 +362,29 @@ class _BbsDrawingsTabState extends State<BbsDrawingsTab> {
               padding: const EdgeInsets.only(top: 6),
               child: Text(d.error!, style: const TextStyle(color: kBbsError, fontSize: 13)),
             ),
+          if (d.claudeCalls > 0)
+            Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: Text(
+                'Read by Claude · ${d.claudeCalls} sheet call(s) · USD ${d.claudeCost.toStringAsFixed(2)}',
+                style: const TextStyle(color: kBbsMuted, fontSize: 13),
+              ),
+            ),
           for (final w in d.warnings)
             Padding(
               padding: const EdgeInsets.only(top: 4),
-              child: Text('⚠ ${w['message']}', style: const TextStyle(color: kBbsAccent, fontSize: 13)),
+              child: Wrap(
+                crossAxisAlignment: WrapCrossAlignment.center,
+                spacing: 8,
+                children: [
+                  Text(
+                    '${w['code'] == 'claude' ? 'ℹ' : '⚠'} ${w['message']}',
+                    style: TextStyle(color: w['code'] == 'claude' ? kBbsMuted : kBbsAccent, fontSize: 13),
+                  ),
+                  if (w['code'] == 'notes' && AuthService.instance.isAdmin)
+                    TextButton(onPressed: () => _applyNotes(d), child: const Text('Apply to project settings')),
+                ],
+              ),
             ),
           if (open) _sheetTable(),
         ],

@@ -19,7 +19,45 @@ const Map<String, String> kGeometryLabel = {
   'span_y': 'Clear span Y (mm)',
   'support_x': 'Support X (mm)',
   'support_y': 'Support Y (mm)',
+  'area_m2': 'Area for chairs (m²)',
+  'size_x': 'Size X at raft soffit',
+  'size_y': 'Size Y at raft soffit',
+  'raft_depth': 'Raft thickness',
+  'drop': 'Drop below raft',
+  'slope_run': 'Slope run (45°)',
+  'slope_rise': 'Slope rise (bar)',
+  'top_height': 'Top pedestal height',
+  'top_x': 'Top pedestal X',
+  'top_y': 'Top pedestal Y',
+  'extra_x': 'Bottom-extra zone X',
+  'extra_y': 'Bottom-extra zone Y',
+  'edge_n': 'On raft edge N (1/0)',
+  'edge_s': 'On raft edge S (1/0)',
+  'edge_e': 'On raft edge E (1/0)',
+  'edge_w': 'On raft edge W (1/0)',
+  'edge_projection': 'Raft beyond edge',
+  'edge_leg': 'Edge up-leg',
+  'wall_thickness': 'Wall thickness',
+  'base_thickness': 'Base thickness',
+  'wall_height': 'Wall height (from base bottom)',
+  'top_cover': 'Top cover',
+  'cover_slab_cover': 'Cover slab cover',
+  'thickness': 'Thickness',
+  'base_depth': 'Raft it starts in (thk)',
+  'base_cover': 'Raft bottom cover',
 };
+
+/// Group fields beyond the basics: the columns of a site BBS row.
+const Map<String, String> kMoreFields = {
+  'faces': 'Faces / layers',
+  'laps': 'Laps (lifts)',
+  'end_leg2_mm': 'Second leg (mm)',
+  'perimeter_mm': 'Perimeter (mm)',
+  'distribution_mm': 'Spread over (mm)',
+  'distribution_covers': 'Covers off spread',
+  'run_covers': 'Covers off length',
+};
+const Set<String> kIntFields = {'nos', 'legs', 'faces', 'laps', 'distribution_covers', 'run_covers'};
 
 /// Add or edit a member entered by hand. Returns the saved member.
 Future<BbsMember?> editMember(BuildContext context, int projectId, BbsCatalog catalog, {BbsMember? member}) =>
@@ -35,6 +73,7 @@ class _Group {
   final Map<String, TextEditingController> f = {};
   bool cranked;
   String? shape;
+  bool more = false;
   _Group(this.role, this.dia, Map<String, dynamic> v)
     : cranked = v['alternate_cranked'] == true,
       shape = v['shape'] as String? {
@@ -46,6 +85,7 @@ class _Group {
       'length_mm',
       'end_leg_mm',
       'inner_link_width_mm',
+      ...kMoreFields.keys,
     ]) {
       f[k] = TextEditingController(text: v[k] == null ? '' : _num(v[k]));
     }
@@ -62,14 +102,21 @@ class _Group {
   Json toJson(BbsCatalog catalog) {
     num? n(String k) => num.tryParse(ctl(k).text.trim());
     final g = <String, dynamic>{'role': role, 'dia': dia};
-    for (final k in ['nos', 'legs']) {
-      if (n(k) != null) g[k] = n(k)!.toInt();
-    }
-    for (final k in ['spacing_mm', 'confinement_spacing_mm', 'length_mm', 'end_leg_mm', 'inner_link_width_mm']) {
-      if (n(k) != null) g[k] = n(k);
+    for (final k in [
+      'nos',
+      'legs',
+      'spacing_mm',
+      'confinement_spacing_mm',
+      'length_mm',
+      'end_leg_mm',
+      'inner_link_width_mm',
+      ...kMoreFields.keys,
+    ]) {
+      final v = n(k);
+      if (v != null) g[k] = kIntFields.contains(k) ? v.toInt() : v;
     }
     if (cranked) g['alternate_cranked'] = true;
-    if (role == 'custom' && shape != null) {
+    if ((role == 'custom' || role == 'bars') && shape != null) {
       final sh = catalog.shapes.firstWhere((s) => s['key'] == shape);
       g['shape'] = shape;
       g['params'] = {
@@ -295,8 +342,17 @@ class _MemberDialogState extends State<_MemberDialog> {
 
   Widget _groupCard(_Group g) {
     final link = g.role == 'stirrup' || g.role == 'tie';
-    final mesh = g.role.endsWith('_x') || g.role.endsWith('_y');
-    final custom = g.role == 'custom';
+    const longitudinal = {
+      'top',
+      'bottom',
+      'extra_top_left',
+      'extra_top_right',
+      'extra_bottom',
+      'side_face',
+      'vertical',
+    };
+    final mesh = !link && !(longitudinal.contains(g.role) && (_type == 'beam' || _type == 'column'));
+    final custom = g.role == 'custom' || g.role == 'bars';
     final shape = custom && g.shape != null ? widget.catalog.shapes.firstWhere((s) => s['key'] == g.shape) : null;
     return Container(
       margin: const EdgeInsets.only(top: 8),
@@ -334,8 +390,14 @@ class _MemberDialogState extends State<_MemberDialog> {
           if (link) _numField(g.ctl('confinement_spacing_mm'), 'End-zone spacing'),
           if (link) _numField(g.ctl('legs'), 'Legs', width: 80),
           if (link) _numField(g.ctl('inner_link_width_mm'), 'Inner link width', width: 150),
-          if (!link && !custom) _numField(g.ctl('length_mm'), 'Length (mm)', width: 150),
-          if (!link && !custom) _numField(g.ctl('end_leg_mm'), 'End leg (mm)', width: 150),
+          if (!link) _numField(g.ctl('length_mm'), 'Length (mm)', width: 150),
+          if (!link) _numField(g.ctl('end_leg_mm'), 'End leg (mm)', width: 150),
+          if (g.more)
+            for (final e in kMoreFields.entries) _numField(g.ctl(e.key), e.value, width: 150),
+          TextButton(
+            onPressed: () => setState(() => g.more = !g.more),
+            child: Text(g.more ? 'Fewer fields' : 'More fields'),
+          ),
           if (g.role.startsWith('bottom') && _type == 'slab')
             Row(
               mainAxisSize: MainAxisSize.min,

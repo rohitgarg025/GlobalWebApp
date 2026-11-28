@@ -16,7 +16,9 @@ engine in `calc/`, which follows IS 456, IS 2502, SP 34, IS 13920 and IS 1786.
 | `drawings.py` | Upload (SHA-256 reuse), the processing pipeline, sheets, beam linking |
 | `convert.py` | DWG → DXF: ODA File Converter under `xvfb-run`, LibreDWG fallback |
 | `tasks.py` | Background work in the API process, tracked in `bbs_tasks` |
-| `reader.py` | Beam elevation reader (span marks, callouts, stirrup zones) |
+| `ai_reader.py` | Claude reads each sheet (image + every text/dimension with its handle) into member specs; validation and linking |
+| `llm.py` | The only Claude gateway: model, structured output, cache by content hash, cost log, monthly budget |
+| `reader.py` | Rule-based beam elevation reader, used when Claude reading is off |
 | `optimiser.py` | Cutting-stock optimiser (OR-Tools), kept for Phase 5 |
 | `xlsx.py` | Excel export of approved runs |
 | `app/routers/bbs.py` | API under `/api/bbs` |
@@ -37,6 +39,35 @@ engine in `calc/`, which follows IS 456, IS 2502, SP 34, IS 13920 and IS 1786.
 
 All new tables are prefixed `bbs_`, created by migration `0002` (reversible, seeds
 `bbs_requirements`). JSON columns are JSONB on PostgreSQL and JSON on SQLite.
+
+## How a drawing is read
+
+1. DWG → DXF (ODA File Converter), audit, XREF/proxy warnings.
+2. Sheets: each paper-space layout (its viewport's model-space window), else the model space; very
+   dense sheets are split into tiles.
+3. **Claude** gets each sheet as a rendered image plus every text, block attribute and dimension
+   with its CAD handle and position (dimensions converted to mm in code). It answers in the
+   engine's vocabulary — member type, geometry keys, bar-group roles — with values **as drawn**
+   and the handles it read them from. It never subtracts covers, adds laps or works out lengths.
+4. Code checks every group: it must cite a handle that exists on the sheet, use a role that member
+   type has, and a standard dia; anything else is dropped and listed on the drawing.
+5. Members link across drawings (same type, mark and floor). Two drawings that disagree make the
+   member a Conflict; what a sheet says is missing keeps it Partial until a later drawing adds to it.
+6. General notes (grades, covers, lap table) become suggested settings; an admin applies them.
+
+Claude calls are cached by a hash of their full input, logged with tokens and cost
+(`bbs_llm_calls`), and stop at `BBS_LLM_MONTHLY_BUDGET_USD`. Without an API key or budget the
+rule-based beam reader runs instead. Smoke test on the server:
+`python -m app.services.bbs.ai_reader some-drawing.dwg`.
+
+## Element types the engine details
+
+Beams, columns, footings, rafts (with chairs), **pedestals** (raft drops: interior, edge, corner,
+combined, top-only; PD bars, slope ties, bottom extras, top pedestal U-bars and side ties), slabs,
+**walls** (verticals lapped at construction lifts, horizontals anchored into returns), **pits and
+sumps** (base mat, perimeter verticals, RG rings with a closing lap, cover slab), and a general
+**bars** group that takes a site BBS row's fields (spread length, covers deducted, +1, faces,
+laps) for anything else. Shapes: S, L, U, CR, ST, PD, RG, CH.
 
 ## Background work
 
@@ -61,11 +92,11 @@ Not yet:
 - **Golden tests against 10 past company BBS sheets.** One (a raft mesh) is checked;
   nine more are needed. Company data can't go in this public repo: put the sheets as JSON (format
   in `tests/test_bbs_golden.py`) in a private folder and set `BBS_GOLDEN_DIR`.
-- Sheet classification beyond "beam elevation", schedules and tables, notes → settings, columns,
-  footings and slabs from drawings, SVG previews with source highlighting (`source_handles`
-  are empty until the extractors record entity handles)
-- PDF export, consultant profile suggestions, example library, LLM gateway, evaluation set
-- Pedestal (PD), ring (RG) and chair (CH) shapes from the company BBS, and wall detailing rules
+- **Claude reading has not been run against the live API from here** (no key in this environment);
+  run the smoke test above on the server with a real drawing before relying on it
+- SVG previews with source highlighting (facts already carry the CAD handles to highlight)
+- PDF export, consultant profile suggestions, example library (few-shot from corrections),
+  evaluation set and CI
 
 ## Default rules (Indian standards)
 
@@ -101,8 +132,9 @@ edits) and **Shape Codes**. Every sheet shows the revision, approver, date and e
 
 ## Checked against a company BBS
 
-The raft-mesh rows (27) of a site-reviewed company raft BBS were run through the engine with that
-drawing's settings (Fe550D, lap 49d for M25, 50 mm cover, 200 mm legs): every row is within 5 mm on
-cutting length with the same bar count, and the total weight differs by 0.003 % (the 5 mm
-rounding). The case is kept outside this public repository; add it and further approved BBS to
+A complete site-reviewed raft and basement BBS (167 rows: raft mesh, top extras, every pedestal
+type, lift pit, sumps, basement walls with lifts, step-zone bars, chairs) was rebuilt from member
+descriptions as the drawings state them, with that project's settings (Fe550D, lap 49d M25 / 46d
+M30, covers 50/40/25): every row is within 5 mm on cutting length with the same bar count, and the
+total weight differs by 0.001 %. The case is kept outside this public repository; add it and further approved BBS to
 the `BBS_GOLDEN_DIR` folder.

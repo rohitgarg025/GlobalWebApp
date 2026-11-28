@@ -8,7 +8,8 @@
       {
         "heading": "What you can do",
         "points": [
-          "Add a project's structural DWG files by uploading several at once, dropping them on the page, or picking them from the Drawing Register. You can keep adding drawings while others are being read. Beam elevations are read automatically; each beam becomes a member with its size, bars and stirrups.",
+          "Add a project's structural DWG files by uploading several at once, dropping them on the page, or picking them from the Drawing Register. You can keep adding drawings while others are being read. Claude reads every sheet — rafts, pedestals, lift pits, sumps, basement walls, footings, columns, beams, slabs — and lists the members it found; the rule engine then works out every bar. Values Claude can't trace to the drawing are not used.",
+          "The engine details pedestals (interior, edge, corner and top-only), walls with lap lifts, lift pits and sumps with rings and closing laps, and chairs under raft top mats, using the company BBS shape codes (S, L, U, PD, RG, CH).",
           "Add any beam, column, footing or slab by hand, with its size and bars.",
           "See which members are Ready, Partial (and which drawing is missing), Not detectable, or in Conflict when two drawings disagree.",
           "Generate a BBS for the members you pick: bar mark, shape with sketch, diameter, numbers, cut length, total length and weight, with totals per member and per diameter.",
@@ -28,6 +29,7 @@
         "heading": "Settings",
         "points": [
           "Admins set the project's rules on the Settings tab. Defaults follow IS 456, IS 13920:2016, IS 2502 and SP 34 (moderate exposure covers, M25, Fe500D, laps by IS 456). Enter the drawing's own covers, lap table (e.g. 49d for M25) and grades per member type — the drawing governs.",
+          "When a drawing's general notes give different covers, grades or lap lengths, the drawing shows them and an admin can apply them to the project settings with one click.",
           "Schedules made with the old BBS screen are no longer shown. Their data is kept in the database."
         ]
       },
