@@ -288,11 +288,11 @@ def revise(run_id: int, db: Session = Depends(get_db), user: AuthUser = Depends(
     return svc.revise_run(db, run_id, user)
 
 
-def _xlsx(db: Session, run, waiting: list[dict] | None = None) -> Response:
+def _xlsx(db: Session, run, waiting: list[dict] | None = None, specs: list[dict] | None = None) -> Response:
     p = project_service.project_to_dict(svc.project(db, run.project_id))
     consultant = (svc.settings_dict(db, run.project_id).get("consultant") or {}).get("name")
     data, filename = xlsx.build(project=p, run=svc.run_dict(db, run), consultant=consultant,
-                                drawings=svc.run_drawings(db, run), waiting=waiting)
+                                drawings=svc.run_drawings(db, run), waiting=waiting, specs=specs)
     return Response(content=data,
                     media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                     headers={"Content-Disposition": f'attachment; filename="{filename}"'})
@@ -301,7 +301,15 @@ def _xlsx(db: Session, run, waiting: list[dict] | None = None) -> Response:
 @router.get("/runs/{run_id}/export")
 def export(run_id: int, format: Literal["xlsx"] = Query("xlsx"), db: Session = Depends(get_db)):
     """An approved BBS is the issued record; a draft exports too, marked DRAFT with rows to check."""
-    return _xlsx(db, svc.get_run(db, run_id))
+    run = svc.get_run(db, run_id)
+    specs = None
+    if run.source_drawing_id:   # a drawing's BBS lists the specs it was calculated with
+        from app.db.models import BbsDrawing
+        from app.services.bbs.specs import drawing_specs
+        d = db.get(BbsDrawing, run.source_drawing_id)
+        if d is not None:
+            _, specs = drawing_specs(db, d, {m.get("member_type") for m in run.member_specs_json or []})
+    return _xlsx(db, run, None, specs)
 
 
 @router.get("/projects/{project_id}/overview")
@@ -325,6 +333,29 @@ def issue(project_id: int, db: Session = Depends(get_db),
           user: AuthUser = Depends(require_module(MODULE_BBS_APPROVE))):
     """Approve and issue the project's BBS (every complete member, all drawings)."""
     return attention.issue(db, project_id, user)
+
+
+@router.get("/drawings/{drawing_id}/result")
+def drawing_result(drawing_id: int, db: Session = Depends(get_db)):
+    """One drawing's BBS: specs read from it, totals, members, assumptions made and details missing."""
+    return attention.drawing_result(db, drawing_id)
+
+
+@router.post("/drawings/{drawing_id}/bbs-xlsx")
+def drawing_bbs_xlsx(drawing_id: int, db: Session = Depends(get_db), user: AuthUser = Depends(_user)):
+    """The drawing's BBS as an Excel file (draft until issued), with its specs, assumptions and
+    the members still missing details."""
+    run, waiting, specs = attention.drawing_bbs(db, drawing_id, user)
+    if run is None:
+        raise HTTPException(409, "No member on this drawing has everything the BBS needs yet"
+                                 + (f" ({len(waiting)} found — see what is missing)." if waiting else "."))
+    return _xlsx(db, run, waiting, specs)
+
+
+@router.post("/drawings/{drawing_id}/issue")
+def issue_drawing(drawing_id: int, db: Session = Depends(get_db),
+                  user: AuthUser = Depends(require_module(MODULE_BBS_APPROVE))):
+    return attention.issue_drawing(db, drawing_id, user)
 
 
 @router.post("/projects/{project_id}/bbs-xlsx")

@@ -126,7 +126,8 @@ def _open(b: dict) -> list[dict]:
 
 
 def build(*, project: dict, run: dict, consultant: str | None = None, drawings: list[str] | None = None,
-          company: str = "Global Buildestate Projects Pvt. Ltd.", waiting: list[dict] | None = None) -> tuple[bytes, str]:
+          company: str = "Global Buildestate Projects Pvt. Ltd.", waiting: list[dict] | None = None,
+          specs: list[dict] | None = None) -> tuple[bytes, str]:
     st = run.get("settings") or {}
     draft = run.get("status") == "draft"
     approved = (run.get("approved_at") or "")[:10]
@@ -361,6 +362,26 @@ def build(*, project: dict, run: dict, consultant: str | None = None, drawings: 
     if r == 4:
         _cell(ws, 5, 1, "No flags or edits.")
     _page(ws, 4, footer)
+
+    # ── Specs: what the BBS was calculated with, and where each value came from ──
+    if specs:
+        ws = wb.create_sheet("Specs & Assumptions", 1)
+        ws["A1"] = "SPECIFICATIONS USED IN THIS BBS"
+        ws["A1"].font = Font(bold=True, size=14, color=NAVY)
+        ws["A2"] = approval
+        ws["A2"].font = F9
+        ws["A3"] = ("Read from the drawing where its general notes state them; otherwise taken from another drawing of "
+                    "the project, or assumed to IS standards (marked ASSUMED). Check the assumed ones.")
+        ws["A3"].font = F9
+        _header_row(ws, 5, [("Item", 30), ("Value used", 44), ("Source", 22), ("Basis", 60)])
+        label = {"drawing": "Read from the drawing", "project": "Other drawing of the project",
+                 "default": "ASSUMED (IS default)", "standard": "Standard practice"}
+        for i, sp in enumerate(specs, start=6):
+            fill = CHECK_FILL if sp.get("source") == "default" else None
+            for j, v in enumerate([sp["item"], sp["value"], label.get(sp.get("source"), sp.get("source")),
+                                   sp.get("basis") or ""], start=1):
+                _cell(ws, i, j, v, fill=fill)
+        _page(ws, 5, footer)
 
     # ── To Check / Not Included (drafts) ──
     if to_check or draft:

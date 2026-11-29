@@ -63,18 +63,20 @@ def _open(flags: list[dict]) -> list[dict]:
     return [f for f in flags if f.get("severity") != "info" and not f.get("resolved")]
 
 
-def overview(db: Session, project_id: int) -> dict:
-    service.project(db, project_id)
-    settings = service.get_settings(db, project_id)
-    members = db.query(BbsMember).filter_by(project_id=project_id).all()
+def _collect(db: Session, members: list[BbsMember], settings) -> dict:
+    """Engine rows for the members' current specs: totals, per-member weight, and what needs a look."""
     by_dia: dict[int, float] = defaultdict(float)
     by_type: dict[str, float] = defaultdict(float)
     items: list[dict] = []
+    rows_out: list[dict] = []
     ready = 0
     for m in service._order(members):
         facts = service._active_facts(db, m.id)
         base = {"member_id": m.id, "member_code": m.member_code, "member_type": m.member_type,
                 "floor_level": m.floor_level}
+        row = {"id": m.id, "member_code": m.member_code, "member_type": m.member_type,
+               "floor_level": m.floor_level, "count": m.count, "status": m.status, "weight_kg": None, "bars": 0}
+        rows_out.append(row)
         if m.status == "conflict":
             items += _conflicts(db, m, facts, base)
             continue
@@ -83,10 +85,13 @@ def overview(db: Session, project_id: int) -> dict:
         spec = service.member_spec(m, facts)
         try:
             rows = generate([spec], settings)
-        except SpecError:
+        except SpecError as e:
+            row["status"], row["problem"] = "partial", str(e)
             continue
         ready += 1
         mark_accepted(rows, accepted_flags(facts))
+        row["weight_kg"] = round(sum(r.weight_kg for r in rows), 1)
+        row["bars"] = len(rows)
         for r in rows:
             by_dia[r.dia_mm] += r.weight_kg
             by_type[m.member_type] += r.weight_kg
@@ -123,25 +128,98 @@ def overview(db: Session, project_id: int) -> dict:
                               "severity": f.get("severity"), "text": text, "detail": detail, "action": action,
                               "can_confirm": f.get("severity") != "error", "can_change": False})
     items += _missing(members)
-    issued = (db.query(BbsRun).filter_by(project_id=project_id, title=service.PROJECT_DRAFT_TITLE, status="approved")
-              .order_by(BbsRun.id.desc()).first())
-    names = service._user_names(db, [issued.approved_by_id]) if issued else {}
-    busy = db.query(BbsDrawing).filter(BbsDrawing.project_id == project_id,
-                                       BbsDrawing.status.notin_(("done", "failed"))).count()
     order = {"conflict": 0, "estimate": 1, "check": 2, "missing": 3}
     items.sort(key=lambda i: order[i["kind"]])
     return {
-        "project_id": project_id,
         "totals": {"weight_kg": round(sum(by_dia.values()), 1),
                    "by_dia": {str(d): round(w, 1) for d, w in sorted(by_dia.items())},
                    "by_type": {t: round(w, 1) for t, w in sorted(by_type.items(), key=lambda x: -x[1])},
                    "members_ready": ready, "members_total": len(members)},
         "attention": items,
         "to_check": sum(1 for i in items if i["kind"] in ("estimate", "check", "conflict")),
-        "issued": {"run_id": issued.id, "revision": issued.revision, "approved_by": names.get(issued.approved_by_id),
-                   "approved_at": service._iso(issued.approved_at)} if issued else None,
-        "drawings_busy": busy,
+        "members": rows_out,
     }
+
+
+def _issued(db: Session, run: BbsRun | None) -> dict | None:
+    if run is None:
+        return None
+    names = service._user_names(db, [run.approved_by_id])
+    return {"run_id": run.id, "revision": run.revision, "approved_by": names.get(run.approved_by_id),
+            "approved_at": service._iso(run.approved_at)}
+
+
+def overview(db: Session, project_id: int) -> dict:
+    """All of a project's members together (the project download)."""
+    service.project(db, project_id)
+    members = db.query(BbsMember).filter_by(project_id=project_id).all()
+    out = _collect(db, members, service.get_settings(db, project_id))
+    issued = (db.query(BbsRun).filter_by(project_id=project_id, title=service.PROJECT_DRAFT_TITLE, status="approved")
+              .order_by(BbsRun.id.desc()).first())
+    busy = db.query(BbsDrawing).filter(BbsDrawing.project_id == project_id,
+                                       BbsDrawing.status.notin_(("done", "failed"))).count()
+    return {"project_id": project_id, **out, "issued": _issued(db, issued), "drawings_busy": busy}
+
+
+def drawing_result(db: Session, drawing_id: int) -> dict:
+    """What one drawing gives: its specs (read, from another drawing, or IS default), its BBS totals,
+    the members, the assumptions made and the details missing."""
+    from app.services.bbs.specs import drawing_specs
+
+    d = db.get(BbsDrawing, drawing_id)
+    if d is None:
+        raise HTTPException(404, "Drawing not found")
+    service.project(db, d.project_id)
+    ids = service.drawing_member_ids(db, d.id)
+    members = db.query(BbsMember).filter(BbsMember.id.in_(set(ids))).all() if ids else []
+    settings, specs = drawing_specs(db, d, {m.member_type for m in members})
+    out = _collect(db, members, settings)
+    issued = (db.query(BbsRun).filter_by(source_drawing_id=d.id, status="approved")
+              .order_by(BbsRun.id.desc()).first())
+    return {"drawing_id": d.id, "filename": d.filename, "status": d.status, "specs": specs, **out,
+            "issued": _issued(db, issued)}
+
+
+def drawing_bbs(db: Session, drawing_id: int, user: AuthUser) -> tuple[BbsRun | None, list[dict], list[dict]]:
+    """A fresh draft BBS of the drawing (its members, its specs) plus the members it can't include
+    and the specs list, for the Excel file."""
+    from app.services.bbs.specs import drawing_specs
+
+    d = db.get(BbsDrawing, drawing_id)
+    if d is None:
+        raise HTTPException(404, "Drawing not found")
+    service.project(db, d.project_id, write=True)
+    ids = service.drawing_member_ids(db, d.id)
+    members = db.query(BbsMember).filter(BbsMember.id.in_(set(ids))).all() if ids else []
+    for m in members:
+        service.refresh_status(db, m)
+    res = service.auto_run(db, d.id, d.project_id, d.filename, ids, user.id)
+    _, specs = drawing_specs(db, d, {m.member_type for m in members})
+    failed = {x.split(":")[0] for x in res["skipped"]}
+    waiting = [{"member_code": m.member_code, "member_type": m.member_type, "floor_level": m.floor_level,
+                "status": m.status if m.member_code not in failed else "partial", "missing": m.missing_json or []}
+               for m in service._order([m for m in members if m.status != "ready" or m.member_code in failed])]
+    db.commit()
+    run = db.get(BbsRun, res["run_id"]) if res["run_id"] else None
+    return run, waiting, specs
+
+
+def issue_drawing(db: Session, drawing_id: int, user: AuthUser) -> dict:
+    """Approve the drawing's BBS as it stands: locked as the drawing's next issued revision."""
+    run, _, _ = drawing_bbs(db, drawing_id, user)
+    if run is None:
+        raise HTTPException(409, "No member on this drawing is complete yet.")
+    previous = db.query(BbsRun).filter_by(source_drawing_id=drawing_id, status="approved").all()
+    run.revision = max([r.revision for r in previous] + [0]) + 1
+    for r in previous:
+        r.status = "superseded"
+    db.flush()
+    try:
+        service.approve_run(db, run.id, user)
+    except HTTPException:
+        db.rollback()
+        raise HTTPException(409, "Some rows still need checking — clear the assumptions list first.")
+    return drawing_result(db, drawing_id)
 
 
 def _missing(members: list[BbsMember]) -> list[dict]:

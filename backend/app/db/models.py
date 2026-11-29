@@ -304,6 +304,7 @@ class BbsDrawing(Base):
     status = Column(String, nullable=False, default="queued")
     error = Column(Text)
     warnings_json = Column(Json, nullable=False, default=list)
+    notes_json = Column(Json)   # general notes as read: grades, covers, lap table (the drawing's specs)
     uploaded_by_id = Column(Integer, ForeignKey("auth_users.id"))
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
