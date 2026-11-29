@@ -76,42 +76,11 @@ class BbsApi {
     ),
   ).map(BbsDrawing.new).toList();
 
-  static Future<Json> applyNotes(int drawingId) async =>
-      _map(await _send('POST', '/drawings/$drawingId/apply-notes', fail: 'Could not apply the notes'));
-
   static Future<BbsDrawing> retry(int drawingId) async =>
       BbsDrawing(_map(await _send('POST', '/drawings/$drawingId/retry', fail: 'Retry failed')));
 
-  static Future<List<Json>> sheets(int drawingId) async => _list(await _send('GET', '/drawings/$drawingId/sheets'));
-
-  static Future<Json> correctSheet(int sheetId, String type, String reason, String? note) async => _map(
-    await _send(
-      'PATCH',
-      '/sheets/$sheetId',
-      body: {'sheet_type': type, 'reason_code': reason, 'note': note},
-      fail: 'Could not save',
-    ),
-  );
-
   // members
-  static Future<BbsAvailability> availability(int projectId) async =>
-      BbsAvailability(_map(await _send('GET', '/projects/$projectId/availability')));
-
-  static Future<List<BbsMember>> members(int projectId) async => _list(
-    await _send('GET', '/projects/$projectId/members', fail: 'Could not load members'),
-  ).map(BbsMember.new).toList();
-
   static Future<BbsMember> member(int id) async => BbsMember(_map(await _send('GET', '/members/$id')));
-
-  static Future<BbsMember> saveMember(int projectId, Json spec, {int? id}) async => BbsMember(
-    _map(
-      id == null
-          ? await _send('POST', '/projects/$projectId/members', body: spec, fail: 'Could not add member')
-          : await _send('PUT', '/members/$id', body: spec, fail: 'Could not save member'),
-    ),
-  );
-
-  static Future<void> deleteMember(int id) => _send('DELETE', '/members/$id', fail: 'Could not delete');
 
   static Future<BbsMember> correctFact(int factId, Json value, String reason, String? note) async => BbsMember(
     _map(
@@ -136,107 +105,37 @@ class BbsApi {
   );
 
   // settings
-  static Future<Json> settings(int projectId) async => _map(await _send('GET', '/projects/$projectId/settings'));
-
-  static Future<Json> saveSettings(int projectId, Json settings, int? consultantId) async => _map(
-    await _send(
-      'PUT',
-      '/projects/$projectId/settings',
-      body: {'settings': settings, 'consultant_id': consultantId},
-      fail: 'Could not save settings',
-    ),
-  );
-
-  static Future<List<Json>> consultants() async => _list(await _send('GET', '/consultants'));
-
-  static Future<Json> addConsultant(String name) async =>
-      _map(await _send('POST', '/consultants', body: {'name': name}, fail: 'Could not add consultant'));
-
   // runs
-  static Future<List<BbsRunSummary>> runs(int projectId) async =>
-      _list(await _send('GET', '/projects/$projectId/runs')).map(BbsRunSummary.new).toList();
-
-  static Future<BbsRun> createRun(int projectId, List<int> memberIds, String? title) async => BbsRun(
-    _map(
-      await _send(
-        'POST',
-        '/projects/$projectId/runs',
-        body: {'member_ids': memberIds, 'title': title},
-        fail: 'Could not generate the BBS',
-      ),
-    ),
-  );
-
-  static Future<BbsRun> run(int id) async => BbsRun(_map(await _send('GET', '/runs/$id', fail: 'Could not load')));
-
-  static Future<void> deleteRun(int id) => _send('DELETE', '/runs/$id', fail: 'Could not delete');
-
-  static Future<BbsRun> editBar(int barId, Json changes, String reason, String? note) async => BbsRun(
-    _map(
-      await _send(
-        'PATCH',
-        '/bars/$barId',
-        body: {'changes': changes, 'reason_code': reason, 'note': note},
-        fail: 'Could not save',
-      ),
-    ),
-  );
-
-  static Future<BbsRun> resolveFlag(int barId, String code, String reason, String? note) async => BbsRun(
-    _map(
-      await _send(
-        'POST',
-        '/bars/$barId/resolve-flag',
-        body: {'code': code, 'reason_code': reason, 'note': note},
-        fail: 'Could not resolve',
-      ),
-    ),
-  );
-
-  static Future<BbsRun> approve(int runId) async =>
-      BbsRun(_map(await _send('POST', '/runs/$runId/approve', fail: 'Could not approve')));
-
-  static Future<BbsRun> revise(int runId) async =>
-      BbsRun(_map(await _send('POST', '/runs/$runId/revise', fail: 'Could not start a revision')));
-
   // ── a drawing's BBS ──
   static Future<Json> drawingResult(int drawingId) async => _map(await _send('GET', '/drawings/$drawingId/result'));
 
   static Future<Json> issueDrawing(int drawingId) async =>
       _map(await _send('POST', '/drawings/$drawingId/issue', fail: 'Could not issue the BBS'));
 
-  static Future<(Uint8List, String)> drawingXlsx(int drawingId) async {
-    final res = await http
-        .post(Uri.parse('$_base/drawings/$drawingId/bbs-xlsx'), headers: _auth)
-        .timeout(const Duration(seconds: 120));
+  static Future<(Uint8List, String)> drawingXlsx(int drawingId) => _xlsx('/drawings/$drawingId/bbs-xlsx');
+
+  static Future<(Uint8List, String)> _xlsx(String path) async {
+    final res = await http.post(Uri.parse('$_base$path'), headers: _auth).timeout(const Duration(seconds: 120));
     if (res.statusCode != 200) _fail(res, 'Could not make the BBS');
     final cd = res.headers['content-disposition'] ?? '';
     final name = RegExp(r'filename="([^"]+)"').firstMatch(cd)?.group(1) ?? 'BBS.xlsx';
     return (res.bodyBytes, name);
   }
 
-  // ── the simple screen ──
-  static Future<Json> overview(int projectId) async => _map(await _send('GET', '/projects/$projectId/overview'));
+  // ── the whole project: all its drawings in one BBS ──
+  static Future<Json> projectResult(int projectId) async => _map(await _send('GET', '/projects/$projectId/result'));
 
+  static Future<Json> issueProject(int projectId) async =>
+      _map(await _send('POST', '/projects/$projectId/issue', fail: 'Could not issue the BBS'));
+
+  static Future<(Uint8List, String)> projectXlsx(int projectId) => _xlsx('/projects/$projectId/bbs-xlsx');
+
+  // ── answers ──
   static Future<void> confirm(int memberId, Json body) async =>
       _send('POST', '/members/$memberId/confirm', body: body, fail: 'Could not save');
 
   static Future<void> choose(int memberId, Json body) async =>
       _send('POST', '/members/$memberId/choose', body: body, fail: 'Could not save');
-
-  static Future<Json> issue(int projectId) async =>
-      _map(await _send('POST', '/projects/$projectId/issue', fail: 'Could not issue the BBS'));
-
-  /// Drawings in, BBS out: one draft workbook of every complete member from all the project's drawings.
-  static Future<(Uint8List, String)> projectXlsx(int projectId) async {
-    final res = await http
-        .post(Uri.parse('$_base/projects/$projectId/bbs-xlsx'), headers: _auth)
-        .timeout(const Duration(seconds: 120));
-    if (res.statusCode != 200) _fail(res, 'Could not make the BBS');
-    final cd = res.headers['content-disposition'] ?? '';
-    final name = RegExp(r'filename="([^"]+)"').firstMatch(cd)?.group(1) ?? 'BBS.xlsx';
-    return (res.bodyBytes, name);
-  }
 
   static Future<Uint8List> exportXlsx(int runId) async {
     final res = await http
@@ -306,60 +205,4 @@ class BbsMember {
   List<Json> get missing => _list(j['missing']);
   List<Json> get facts => _list(j['facts']);
   Json? get spec => j['spec'] == null ? null : _map(j['spec']);
-}
-
-class BbsAvailability {
-  final Json j;
-  BbsAvailability(this.j);
-  List<Json> get rows => _list(j['rows']);
-}
-
-class BbsRunSummary {
-  final Json j;
-  BbsRunSummary(this.j);
-  int get id => j['id'] as int;
-  String get title => (j['title'] as String?) ?? 'BBS ${j['id']}';
-  String get status => j['status'] as String;
-  int get revision => j['revision'] as int;
-  int get memberCount => (j['member_count'] as int?) ?? 0;
-  double get totalKg => _d(j['total_kg']);
-  String? get createdBy => j['created_by'] as String?;
-  String? get createdAt => j['created_at'] as String?;
-  String? get approvedBy => j['approved_by'] as String?;
-  String? get approvedAt => j['approved_at'] as String?;
-  String get engineVersion => (j['engine_version'] as String?) ?? '';
-}
-
-class BbsRun extends BbsRunSummary {
-  BbsRun(super.j);
-  List<BbsBar> get bars => _list(j['bars']).map(BbsBar.new).toList();
-  Json get totals => _map(j['totals']);
-  int get openFlags => (j['open_flags'] as int?) ?? 0;
-  List<BbsRunSummary> get revisions => _list(j['revisions']).map(BbsRunSummary.new).toList();
-}
-
-class BbsBar {
-  final Json j;
-  BbsBar(this.j);
-  int get id => j['id'] as int;
-  String get mark => j['bar_mark'] as String;
-  String get member => '${j['floor_level'] ?? ''} ${j['member_code']}'.trim();
-  String get description => (j['description'] as String?) ?? '';
-  String get shapeKey => j['shape_key'] as String;
-  String get shapeCode => j['shape_code'] as String;
-  Json get params => _map(j['params']);
-  String? get sketch => j['sketch_svg'] as String?;
-  int get dia => j['dia_mm'] as int;
-  int get nosPerMember => j['nos_per_member'] as int;
-  int get members => j['members'] as int;
-  int get nos => j['nos'] as int;
-  int get laps => (j['laps'] as int?) ?? 0;
-  double get cutLength => _d(j['cut_length_mm']);
-  double get totalLength => _d(j['total_length_m']);
-  double get weight => _d(j['weight_kg']);
-  double get confidence => _d(j['confidence']);
-  bool get overridden => j['overridden'] == true;
-  List<Json> get flags => _list(j['flags']);
-  List<Json> get openFlags => flags.where((f) => f['severity'] != 'info' && f['resolved'] == null).toList();
-  List<Json> get trace => _list(j['trace']);
 }

@@ -10,19 +10,19 @@ engine in `calc/`, which follows IS 456, IS 2502, SP 34, IS 13920 and IS 1786.
 |---|---|
 | `calc/` | The calculation engine. Pure Python, no database, no AI. `MemberSpec` + `BbsSettings` → `BarRow`s with a trace. `ENGINE_VERSION` is stored on every run |
 | `calc/rules.py` | Ld, laps, bend deductions, hooks, spacing counts, rounding, laps over stock length |
-| `calc/shapes.py` | Straight, L, U, crank, closed link: dimensions, cut length, SVG sketch |
-| `calc/members.py` | Detailing rules per member type (beam, column, footing, slab, custom bars) |
-| `service.py` | Settings, consultants, members and facts, availability, runs, overrides, approval, revisions |
-| `drawings.py` | Upload (SHA-256 reuse), the processing pipeline, sheets, beam linking |
+| `calc/shapes.py` | Straight, L, U, crank, link, bent, ring, chair: dimensions, cut length, SVG sketch |
+| `calc/members.py` | Detailing per member type: footing, raft, pedestal, pit, column, wall, beam (incl. continuous), slab, staircase, generic site-BBS rows |
+| `drawings.py` | Upload (SHA-256 reuse), Drawing Register, the reading pipeline per drawing |
 | `convert.py` | DWG → DXF: ODA File Converter under `xvfb-run`, LibreDWG fallback |
 | `tasks.py` | Background work in the API process, tracked in `bbs_tasks` |
-| `ai_reader.py` | Claude reads each sheet (image + every text/dimension with its handle) into member specs; validation and linking |
-| `llm.py` | The only Claude gateway: model, structured output, cache by content hash, cost log, monthly budget |
-| `reader.py` | Rule-based beam elevation reader, used when Claude reading is off |
-| `optimiser.py` | Cutting-stock optimiser (OR-Tools), kept for Phase 5 |
-| `xlsx.py` | Excel export of approved runs |
-| `app/routers/bbs.py` | API under `/api/bbs` |
-| `flutter_app/lib/screens/bbs/` | Drawings, Members, Schedules (review), Settings |
+| `ai_reader.py` | Splits a drawing into readable parts; Claude reads them (notes first, then parts in parallel with the drawing's context); validation; merging into members |
+| `llm.py` | The only Claude gateway: prepare (cache, budget) → send (any thread) → record (cost log) |
+| `specs.py` | A drawing's specs: its notes, else another drawing's notes, else IS defaults — each with its source |
+| `service.py` | Members and their facts (merge, conflicts, status), BBS runs, approval |
+| `attention.py` | What a drawing / the project gives: totals, assumptions, missing details; answers; issuing |
+| `xlsx.py` | Excel in the company BBS format (+ Specs & Assumptions, To Check, Not Included) |
+| `app/routers/bbs.py` | API under `/api/bbs` — only what the app uses |
+| `flutter_app/lib/screens/bbs/` | One page: add drawings → each drawing's BBS, and all drawings together |
 
 ## Mapping to the existing app
 
@@ -30,8 +30,8 @@ engine in `calc/`, which follows IS 456, IS 2502, SP 34, IS 13920 and IS 1786.
 |---|---|---|
 | Users | `auth_users` | Foreign keys on every "by" column |
 | Projects | `projects` | Every BBS record has `project_id`; archived projects are read-only |
-| Roles | `auth_roles.modules` | `bbs` uses the module; `bbs_approve` may approve; settings and consultant profiles are admin-only |
-| Consultants | new `bbs_consultants` | The app had no consultant table; projects only have a free-text client name |
+| Roles | `auth_roles.modules` | `bbs` uses the module; `bbs_approve` may issue a BBS |
+| Consultants, project settings | `bbs_consultants`, `bbs_consultant_profiles`, `bbs_project_settings` | Tables kept for their data; the app no longer uses them (specs come from the drawings) |
 | Files | `BBS_DIR` on the data disk | The app has no file table; paths stored relative to `BBS_DIR` |
 | Drawing register | `bbs_drawings.drawing_revision_id` (optional) | Drawings tab → "From Drawing Register" copies the chosen DWG revision and reads it |
 | Background jobs | `bbs_tasks` (the PRD's `bbs_job`) | Named to avoid confusion with the legacy `bbs_jobs` table |
@@ -42,15 +42,20 @@ All new tables are prefixed `bbs_`, created by migration `0002` (reversible, see
 
 ## How a drawing is read
 
-1. DWG → DXF (ODA File Converter), audit, XREF/proxy warnings.
+1. DWG → DXF (ODA File Converter), audit, XREF/proxy warnings. Units come from the drawing's own
+   dimensions when its header disagrees (an mm drawing saved as inches).
 2. Parts: the model space is read region by region — the windows the paper-space viewports show
    (view centre + view target), plus any model content outside them — and each region is split
-   into parts no longer than 200 text heights a side (≤ 2,500 items, ≤ `BBS_LLM_MAX_PARTS` = 40
+   into parts no longer than 300 text heights a side (≤ 2,500 items, ≤ `BBS_LLM_MAX_PARTS` = 40
    calls per drawing) so text stays legible in the image. Each paper layout is read on its own for
    its title block, notes and tables. The drawing lists what was read ("Claude read model space in
    N parts …"). **Read again** on a done drawing replaces that drawing's earlier facts (a user's
    corrections stay).
-3. **Claude** gets each sheet as a rendered image plus every text, block attribute and dimension
+   The title block and general notes are read first; then the model-space parts are read
+   `BBS_LLM_PARALLEL` (4) at a time, busiest first, each given the drawing's context (title,
+   grades, covers, lap table). If Claude can't be used the drawing fails with the reason and
+   **Try again** — there is no rule-based fallback (it could only find beams).
+3. **Claude** gets each part as a rendered image plus every text, block attribute and dimension
    with its CAD handle and position (dimensions converted to mm in code). It answers in the
    engine's vocabulary — member type, geometry keys, bar-group roles — with values **as drawn**
    and the handles it read them from. It never subtracts covers, adds laps or works out lengths.

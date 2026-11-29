@@ -16,5 +16,4 @@ anthropic==1.8.0
 ezdxf==1.4.4
 matplotlib==3.11.2
 shapely==2.1.2
-ortools==9.15.6755
 httpx==0.29.0  # FastAPI TestClient (tests)
