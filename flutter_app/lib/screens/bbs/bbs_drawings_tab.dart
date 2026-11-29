@@ -3,7 +3,6 @@ import 'dart:async';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 
-import '../../services/auth_service.dart';
 import '../../services/bbs_api.dart';
 import 'bbs_common.dart';
 import 'bbs_file_drop.dart';
@@ -14,15 +13,7 @@ import 'bbs_result_panel.dart';
 class BbsDrawingsTab extends StatefulWidget {
   final int projectId;
   final BbsCatalog catalog;
-  final VoidCallback onChanged; // a drawing finished: members may have changed
-  final void Function(int runId) onOpenRun;
-  const BbsDrawingsTab({
-    super.key,
-    required this.projectId,
-    required this.catalog,
-    required this.onChanged,
-    required this.onOpenRun,
-  });
+  const BbsDrawingsTab({super.key, required this.projectId, required this.catalog});
 
   @override
   State<BbsDrawingsTab> createState() => _BbsDrawingsTabState();
@@ -42,13 +33,10 @@ class _BbsDrawingsTabState extends State<BbsDrawingsTab> {
   String? _error;
   Timer? _poll;
   final _floor = TextEditingController();
-  int? _openId;
-  final Set<int> _details = {};
-  int _version = 0; // tells the BBS panel to reload when a drawing finishes
-
-  // engineers see sheet types, the per-drawing BBS and how each drawing was read
-  bool get _expert => AuthService.instance.isAdmin || AuthService.instance.modules.contains('bbs_approve');
-  List<Json> _sheets = [];
+  final Set<int> _open = {}; // drawings whose BBS is shown
+  final Set<int> _details = {}; // drawings whose reading notes are shown
+  final Map<int, int> _versions = {}; // bumped when a drawing is read again, so its BBS reloads
+  bool _first = true;
 
   @override
   void initState() {
@@ -70,13 +58,20 @@ class _BbsDrawingsTabState extends State<BbsDrawingsTab> {
       final list = await BbsApi.drawings(widget.projectId);
       if (!mounted) return;
       final wasWorking = _drawings.where((d) => d.working).map((d) => d.id).toSet();
-      final finished = list.any((d) => wasWorking.contains(d.id) && !d.working);
+      final finished = list.where((d) => wasWorking.contains(d.id) && !d.working).map((d) => d.id).toList();
       setState(() {
         _drawings = list;
         _loading = false;
-        if (finished) _version++;
+        for (final id in finished) {
+          _versions[id] = (_versions[id] ?? 0) + 1;
+          _open.add(id); // a drawing that just finished shows its BBS straight away
+        }
+        if (_first) {
+          final latest = list.where((d) => d.status == 'done').firstOrNull;
+          if (latest != null) _open.add(latest.id);
+          _first = false;
+        }
       });
-      if (finished) widget.onChanged();
       _schedulePoll();
     } catch (e) {
       if (mounted) {
@@ -120,7 +115,6 @@ class _BbsDrawingsTabState extends State<BbsDrawingsTab> {
       final up = await BbsApi.upload(widget.projectId, ok, _floor.text);
       _reportReused(up);
       await _load();
-      widget.onChanged();
     } catch (e) {
       if (mounted) setState(() => _error = bbsErr(e));
     } finally {
@@ -157,7 +151,6 @@ class _BbsDrawingsTabState extends State<BbsDrawingsTab> {
       final up = await BbsApi.fromRegister(widget.projectId, ids, _floor.text);
       _reportReused(up);
       await _load();
-      widget.onChanged();
     } catch (e) {
       if (mounted) setState(() => _error = bbsErr(e));
     } finally {
@@ -165,22 +158,9 @@ class _BbsDrawingsTabState extends State<BbsDrawingsTab> {
     }
   }
 
-  Future<void> _applyNotes(BbsDrawing d) async {
-    try {
-      await BbsApi.applyNotes(d.id);
-      await _load();
-      if (mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(const SnackBar(content: Text('General notes applied to the BBS settings')));
-      }
-    } catch (e) {
-      if (mounted) setState(() => _error = bbsErr(e));
-    }
-  }
-
   // technical notes (what Claude assumed, how the drawing was split) sit behind "Details"
-  static bool _info(Json w) => const {'claude', 'read', 'audit', 'proxy', 'waiting', 'engine'}.contains(w['code']);
+  static bool _info(Json w) =>
+      const {'claude', 'read', 'audit', 'proxy', 'waiting', 'engine', 'notes'}.contains(w['code']);
 
   static String _plainStatus(String s) {
     if (s.startsWith('reading part')) return 'Reading ${s.substring(8)}';
@@ -194,40 +174,6 @@ class _BbsDrawingsTabState extends State<BbsDrawingsTab> {
           'calculating BBS': 'Calculating the BBS',
         }[s] ??
         titleCase(s);
-  }
-
-  Widget _bbsLine(BbsDrawing d) {
-    final t = d.bbsWeightKg / 1000;
-    final parts = [
-      '${d.bbsMembers} member${d.bbsMembers == 1 ? '' : 's'}',
-      '${d.bbsBars} bar rows',
-      '${t.toStringAsFixed(t < 10 ? 2 : 1)} t steel',
-    ];
-    final check = d.bbsAssumedRows > 0
-        ? '${d.bbsAssumedRows} row${d.bbsAssumedRows == 1 ? '' : 's'} use estimated values — check them before approving'
-        : d.bbsFlaggedRows > 0
-        ? '${d.bbsFlaggedRows} flagged row${d.bbsFlaggedRows == 1 ? '' : 's'} to check'
-        : 'nothing flagged';
-    final label = d.bbsStatus == 'draft' ? 'Draft BBS' : 'BBS (${d.bbsStatus})';
-    return Container(
-      margin: const EdgeInsets.only(top: 8),
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-      decoration: BoxDecoration(
-        color: kBbsAccent.withValues(alpha: 0.06),
-        border: Border.all(color: kBbsLine),
-        borderRadius: BorderRadius.circular(6),
-      ),
-      child: Wrap(
-        crossAxisAlignment: WrapCrossAlignment.center,
-        spacing: 12,
-        runSpacing: 4,
-        children: [
-          Text('$label · ${parts.join(' · ')}', style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14)),
-          Text(check, style: TextStyle(color: d.bbsAssumedRows > 0 ? kBbsAccent : kBbsMuted, fontSize: 13)),
-          FilledButton.tonal(onPressed: () => widget.onOpenRun(d.bbsRunId!), child: const Text('Open BBS')),
-        ],
-      ),
-    );
   }
 
   Future<void> _retry(BbsDrawing d) async {
@@ -251,42 +197,6 @@ class _BbsDrawingsTabState extends State<BbsDrawingsTab> {
     try {
       await BbsApi.retry(d.id);
       await _load();
-    } catch (e) {
-      if (mounted) setState(() => _error = bbsErr(e));
-    }
-  }
-
-  Future<void> _toggle(BbsDrawing d) async {
-    if (_openId == d.id) {
-      setState(() => _openId = null);
-      return;
-    }
-    try {
-      final s = await BbsApi.sheets(d.id);
-      if (mounted) {
-        setState(() {
-          _openId = d.id;
-          _sheets = s;
-        });
-      }
-    } catch (e) {
-      if (mounted) setState(() => _error = bbsErr(e));
-    }
-  }
-
-  Future<void> _setSheetType(Json sheet, String type) async {
-    final reason = await askReason(
-      context,
-      widget.catalog,
-      title: 'Change sheet type',
-      message: '${sheet['title']}: ${titleCase(type)}',
-    );
-    if (reason == null) return;
-    try {
-      final updated = await BbsApi.correctSheet(sheet['id'] as int, type, reason.$1, reason.$2);
-      if (mounted) {
-        setState(() => _sheets = [for (final s in _sheets) s['id'] == updated['id'] ? updated : s]);
-      }
     } catch (e) {
       if (mounted) setState(() => _error = bbsErr(e));
     }
@@ -355,8 +265,9 @@ class _BbsDrawingsTabState extends State<BbsDrawingsTab> {
         const SizedBox(height: 16),
         _step(
           '2',
-          'Reading',
-          'Each drawing is read and every member on it is calculated.',
+          'Drawings and their BBS',
+          'Each drawing is read on its own: its BBS, the specs read from it, the assumptions made and the details '
+              'missing appear under it.',
           _loading
               ? const Padding(
                   padding: EdgeInsets.all(16),
@@ -368,15 +279,6 @@ class _BbsDrawingsTabState extends State<BbsDrawingsTab> {
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [for (final d in _drawings) _drawingRow(d)],
                 ),
-        ),
-        const SizedBox(height: 16),
-        BbsResultPanel(
-          projectId: widget.projectId,
-          catalog: widget.catalog,
-          version: _version,
-          hasDrawings: _drawings.isNotEmpty,
-          onUpload: _pick,
-          onOpenRun: widget.onOpenRun,
         ),
       ],
     );
@@ -438,14 +340,16 @@ class _BbsDrawingsTabState extends State<BbsDrawingsTab> {
   );
 
   Widget _drawingRow(BbsDrawing d) {
-    final open = _openId == d.id;
+    final open = _open.contains(d.id);
+    final t = d.bbsWeightKg / 1000;
+    final visible = d.warnings.where((w) => !_info(w) || _details.contains(d.id)).toList();
     return Container(
       decoration: const BoxDecoration(
         border: Border(bottom: BorderSide(color: kBbsLine)),
       ),
-      padding: const EdgeInsets.symmetric(vertical: 12),
+      padding: const EdgeInsets.symmetric(vertical: 14),
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Row(
             children: [
@@ -455,19 +359,18 @@ class _BbsDrawingsTabState extends State<BbsDrawingsTab> {
                   children: [
                     Text(
                       d.filename,
-                      style: const TextStyle(fontWeight: FontWeight.w600, color: kBbsInk),
+                      style: const TextStyle(fontWeight: FontWeight.w600, color: kBbsInk, fontSize: 15),
                     ),
                     const SizedBox(height: 2),
                     Text(
                       [
                         if (d.status == 'done')
-                          d.bbsRunId != null || d.membersFound > 0
+                          d.membersFound > 0
                               ? '${d.membersFound} member${d.membersFound == 1 ? '' : 's'} found'
-                                    '${d.bbsWeightKg > 0 ? ' · ${(d.bbsWeightKg / 1000).toStringAsFixed(2)} t in the BBS' : ''}'
+                                    '${t > 0 ? ' · ${t.toStringAsFixed(t < 10 ? 2 : 1)} t steel in the BBS' : ''}'
                               : 'No members found',
                         if (d.floor != null) 'Floor ${d.floor}',
                         if (d.fromRegister) 'from Drawing Register',
-                        if (_expert && d.dwgVersion != null) d.dwgVersion == 'DXF' ? 'DXF' : 'AutoCAD ${d.dwgVersion}',
                         '${d.uploadedBy ?? ''} ${fmtDate(d.createdAt)}'.trim(),
                       ].join(' · '),
                       style: const TextStyle(color: kBbsMuted, fontSize: 13),
@@ -477,7 +380,7 @@ class _BbsDrawingsTabState extends State<BbsDrawingsTab> {
               ),
               if (d.working)
                 SizedBox(
-                  width: 180,
+                  width: 200,
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.end,
                     children: [
@@ -487,15 +390,18 @@ class _BbsDrawingsTabState extends State<BbsDrawingsTab> {
                     ],
                   ),
                 )
-              else
-                d.status == 'done'
-                    ? const Icon(Icons.check_circle, color: Color(0xFF2E7D32), size: 20)
-                    : const Icon(Icons.error_outline, color: kBbsError, size: 20),
-              const SizedBox(width: 8),
-              if (d.status == 'failed') TextButton(onPressed: () => _retry(d), child: const Text('Try again')),
-              if (d.status == 'done') TextButton(onPressed: () => _retry(d), child: const Text('Read again')),
-              if (d.status == 'done' && _expert)
-                TextButton(onPressed: () => _toggle(d), child: Text(open ? 'Hide sheets' : 'Sheets')),
+              else ...[
+                if (d.status == 'done')
+                  FilledButton.tonal(
+                    onPressed: () => setState(() => open ? _open.remove(d.id) : _open.add(d.id)),
+                    child: Text(open ? 'Hide BBS' : 'Show BBS'),
+                  )
+                else
+                  const Icon(Icons.error_outline, color: kBbsError, size: 20),
+                const SizedBox(width: 8),
+                if (d.status == 'failed') TextButton(onPressed: () => _retry(d), child: const Text('Try again')),
+                if (d.status == 'done') TextButton(onPressed: () => _retry(d), child: const Text('Read again')),
+              ],
             ],
           ),
           if (d.error != null)
@@ -503,79 +409,42 @@ class _BbsDrawingsTabState extends State<BbsDrawingsTab> {
               padding: const EdgeInsets.only(top: 6),
               child: Text(d.error!, style: const TextStyle(color: kBbsError, fontSize: 13)),
             ),
-          if (d.claudeCalls > 0 && (_expert || _details.contains(d.id)))
-            Padding(
-              padding: const EdgeInsets.only(top: 4),
-              child: Text(
-                'Read by Claude · ${d.claudeCalls} sheet call(s) · USD ${d.claudeCost.toStringAsFixed(2)}',
-                style: const TextStyle(color: kBbsMuted, fontSize: 13),
+          if (open && d.status == 'done')
+            Container(
+              margin: const EdgeInsets.only(top: 12),
+              padding: const EdgeInsets.all(16),
+              decoration: BoxDecoration(
+                color: kBbsHead,
+                border: Border.all(color: kBbsLine),
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: BbsDrawingResult(
+                drawingId: d.id,
+                projectId: widget.projectId,
+                catalog: widget.catalog,
+                version: _versions[d.id] ?? 0,
+                onUpload: _pick,
               ),
             ),
-          if (d.bbsRunId != null && _expert) _bbsLine(d),
-          if (d.warnings.any(_info))
+          if (d.warnings.any(_info) || d.claudeCalls > 0)
             Align(
               alignment: Alignment.centerLeft,
               child: TextButton(
                 onPressed: () => setState(() => _details.contains(d.id) ? _details.remove(d.id) : _details.add(d.id)),
-                child: Text(_details.contains(d.id) ? 'Hide details' : 'Details'),
+                child: Text(_details.contains(d.id) ? 'Hide reading notes' : 'How it was read'),
               ),
             ),
-          for (final w in d.warnings.where((w) => !_info(w) || _details.contains(d.id)))
+          if (d.claudeCalls > 0 && _details.contains(d.id))
+            Text(
+              'Read by Claude · ${d.claudeCalls} call(s) · USD ${d.claudeCost.toStringAsFixed(2)}',
+              style: const TextStyle(color: kBbsMuted, fontSize: 13),
+            ),
+          for (final w in visible)
             Padding(
               padding: const EdgeInsets.only(top: 4),
-              child: Wrap(
-                crossAxisAlignment: WrapCrossAlignment.center,
-                spacing: 8,
-                children: [
-                  Text(
-                    '${_info(w) ? 'ℹ' : '⚠'} ${w['message']}',
-                    style: TextStyle(color: _info(w) ? kBbsMuted : kBbsAccent, fontSize: 13),
-                  ),
-                  if (w['code'] == 'notes' && AuthService.instance.isAdmin)
-                    TextButton(onPressed: () => _applyNotes(d), child: const Text('Apply to project settings')),
-                ],
-              ),
-            ),
-          if (open) _sheetTable(),
-        ],
-      ),
-    );
-  }
-
-  Widget _sheetTable() {
-    if (_sheets.isEmpty) {
-      return const Padding(padding: EdgeInsets.only(top: 8), child: Text('No sheets found.'));
-    }
-    return Padding(
-      padding: const EdgeInsets.only(top: 8, left: 12),
-      child: Column(
-        children: [
-          for (final s in _sheets)
-            Padding(
-              padding: const EdgeInsets.symmetric(vertical: 4),
-              child: Row(
-                children: [
-                  Expanded(child: Text('${s['title']}')),
-                  Text(
-                    '${(((s['confidence'] as num?) ?? 0) * 100).round()}%${s['corrected'] == true ? ' · corrected' : ''}',
-                    style: const TextStyle(color: kBbsMuted, fontSize: 13),
-                  ),
-                  const SizedBox(width: 12),
-                  SizedBox(
-                    width: 230,
-                    child: DropdownButton<String>(
-                      value: s['sheet_type'] as String,
-                      isExpanded: true,
-                      items: [
-                        for (final t in widget.catalog.sheetTypes)
-                          DropdownMenuItem(value: t, child: Text(titleCase(t))),
-                      ],
-                      onChanged: (t) {
-                        if (t != null && t != s['sheet_type']) _setSheetType(s, t);
-                      },
-                    ),
-                  ),
-                ],
+              child: Text(
+                '${_info(w) ? 'ℹ' : '⚠'} ${w['message']}',
+                style: TextStyle(color: _info(w) ? kBbsMuted : kBbsAccent, fontSize: 13),
               ),
             ),
         ],

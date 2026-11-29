@@ -70,8 +70,14 @@ All new tables are prefixed `bbs_`, created by migration `0002` (reversible, see
    (`bbs_runs.source_drawing_id`); Read again replaces that draft, an approved BBS is never touched.
    Rows built on estimates carry an `assumed` / `assumed_geometry` review flag, so they must be
    checked before approval.
-8. General notes (grades, covers, lap table) become suggested settings; an admin applies them.
-9. **Simple page** (`attention.py`): `GET /projects/{id}/overview` gives the project's totals (by dia
+8. **Specs are per drawing** (`specs.py`): the drawing's general notes (`bbs_drawings.notes_json`),
+   else another drawing of the project with notes, else IS defaults — each spec says which. The
+   drawing's BBS and Excel ("Specs & Assumptions" sheet) use them. The project settings API still
+   exists but the app no longer shows it.
+9. **Per drawing** (`attention.py`): `GET /drawings/{id}/result` (specs, totals, members,
+   assumptions, missing), `POST /drawings/{id}/bbs-xlsx`, `POST /drawings/{id}/issue` (bbs_approve).
+   The app's page is the drawings list, each with its result; no Settings / Schedules / Members tabs.
+   Project level (`attention.py`): `GET /projects/{id}/overview` gives the project's totals (by dia
    and element) and the "Needs attention" list — estimates, engine checks, members waiting for a
    drawing, and conflicts. Answers (`POST /members/{id}/confirm`, `/choose`) are stored as user
    facts (a confirmed engine check as an `accepted_flag` fact), so they survive re-reading and

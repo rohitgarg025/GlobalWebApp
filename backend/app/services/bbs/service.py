@@ -16,7 +16,7 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.db.models import (
-    AuthUser, BbsBar, BbsConsultant, BbsConsultantProfile, BbsCorrection, BbsMember, BbsMemberFact,
+    AuthUser, BbsBar, BbsConsultant, BbsDrawing, BbsConsultantProfile, BbsCorrection, BbsMember, BbsMemberFact,
     BbsProjectSettings, BbsRequirement, BbsRun, Project,
 )
 from app.services.bbs.calc import (
@@ -615,10 +615,11 @@ def _order(members: list[BbsMember]) -> list[BbsMember]:
 
 
 def _build_run(db: Session, project_id: int, members: list[BbsMember], title: str | None, user_id: int | None,
-               source_drawing_id: int | None = None, skip_errors: list[str] | None = None) -> BbsRun | None:
+               source_drawing_id: int | None = None, skip_errors: list[str] | None = None,
+               settings: BbsSettings | None = None) -> BbsRun | None:
     """Engine rows for the members, saved as a draft run. With skip_errors, a member the engine
     can't detail is left out (and named there) instead of failing the whole run."""
-    settings = get_settings(db, project_id)
+    settings = settings or get_settings(db, project_id)
     done: list[tuple[BbsMember, MemberSpec, list]] = []
     from app.services.bbs.attention import accepted_flags, mark_accepted
 
@@ -668,18 +669,32 @@ def create_run(db: Session, project_id: int, member_ids: list[int], title: str |
     return run_dict(db, run)
 
 
-def auto_run(db: Session, drawing_id: int, project_id: int, filename: str, member_ids: list[int],
+def drawing_member_ids(db: Session, drawing_id: int) -> list[int]:
+    """The members a drawing describes (anything it read about them that is still current)."""
+    return [r[0] for r in db.query(BbsMemberFact.member_id).filter(
+        BbsMemberFact.source_drawing_id == drawing_id,
+        BbsMemberFact.status.in_(("active", "conflict"))).distinct()]
+
+
+def auto_run(db: Session, drawing_id: int, project_id: int, filename: str, member_ids: list[int] | None,
              user_id: int | None) -> dict:
-    """The draft BBS made as soon as a drawing is read: every Ready member it describes. Reading the
-    drawing again replaces its earlier draft (an approved BBS is never touched)."""
+    """The drawing's draft BBS: every Ready member it describes, calculated with the drawing's own
+    specs. Made again whenever the drawing is read or an answer changes it; an approved BBS is
+    never touched."""
+    from app.services.bbs.specs import drawing_specs
+
+    d = db.get(BbsDrawing, drawing_id)
     for old in db.query(BbsRun).filter_by(source_drawing_id=drawing_id, status="draft"):
         db.query(BbsBar).filter_by(run_id=old.id).delete()
         db.delete(old)
     db.flush()
-    members = db.query(BbsMember).filter(BbsMember.id.in_(set(member_ids))).all() if member_ids else []
+    ids = member_ids if member_ids is not None else drawing_member_ids(db, drawing_id)
+    members = db.query(BbsMember).filter(BbsMember.id.in_(set(ids))).all() if ids else []
+    settings, _ = drawing_specs(db, d, {m.member_type for m in members})
     ready = [m for m in members if m.status == "ready"]
     skipped: list[str] = []
-    run = _build_run(db, project_id, ready, f"Draft from {filename}", user_id, drawing_id, skipped) if ready else None
+    run = _build_run(db, project_id, ready, f"BBS – {filename}", user_id, drawing_id, skipped,
+                     settings) if ready else None
     waiting = sorted(f"{m.member_code} ({m.status.replace('_', ' ')})" for m in members if m.status != "ready")
     return {"run_id": run.id if run else None, "members": len(ready) - len(skipped), "waiting": waiting,
             "skipped": skipped}

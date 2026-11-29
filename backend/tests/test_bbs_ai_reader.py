@@ -162,7 +162,8 @@ class ReaderTests(unittest.TestCase):
             s.add_all([Project(id=1, name="Tower A"), Project(id=2, name="Tower B"), Project(id=3, name="Tower C"), Project(id=4, name="Tower D"),
                        Project(id=5, name="Tower E"),
                        Project(id=6, name="Tower F"),
-                       Project(id=7, name="Tower G")])
+                       Project(id=7, name="Tower G"),
+                       Project(id=8, name="Tower H")])
             s.commit()
         app.dependency_overrides[get_db] = db
         app.dependency_overrides[get_current_user] = lambda: AuthUser(id=1, email="a@example.com",
@@ -220,13 +221,14 @@ class ReaderTests(unittest.TestCase):
         self.assertEqual((fact["extractor"], fact["source_handles"]), ("llm", [h["bars"]]))
         warns = " ".join(w["message"] for w in d["warnings"])
         self.assertIn("isn't a pedestal bar group", warns)
-        # general notes → suggested settings an admin can apply
-        note = next(w for w in d["warnings"] if w["code"] == "notes")
-        self.assertEqual(note["suggested_settings"]["steel_grade"], "Fe550D")
-        self.assertEqual(note["suggested_settings"]["lap_rule"]["table"], {"M30": 50})
-        r = self.client.post(f"/api/bbs/drawings/{d['id']}/apply-notes")
-        self.assertEqual(r.status_code, 200, r.text)
-        self.assertEqual(r.json()["settings"]["concrete_grade"], "M30")
+        # the drawing's own general notes are its specs: no project settings involved
+        res = self.client.get(f"/api/bbs/drawings/{d['id']}/result").json()
+        specs = {x["item"]: x for x in res["specs"]}
+        self.assertEqual((specs["Concrete grade"]["value"], specs["Concrete grade"]["source"]), ("M30", "drawing"))
+        self.assertEqual(specs["Steel grade"]["value"], "Fe550D")
+        self.assertEqual(specs["Lap length"]["value"], "M30: 50d")
+        self.assertEqual((specs["Clear cover, pedestals"]["source"]), "default")   # notes give the raft cover only
+        self.assertIn("IS 456", specs["Clear cover, pedestals"]["basis"])
         # cost is logged per drawing: 20k in × $4 + 5k out × $20 per million
         self.assertEqual(d["claude"]["cost_usd"], 0.18)
 
@@ -401,7 +403,7 @@ class ReaderTests(unittest.TestCase):
         self.assertEqual((bbs["status"], bbs["members"]), ("draft", 1))
         self.assertGreater(bbs["weight_kg"], 0)
         run = self.client.get(f"/api/bbs/runs/{bbs['run_id']}").json()
-        self.assertTrue(run["title"].startswith("Draft from"))
+        self.assertTrue(run["title"].startswith("BBS – estimate"))
         codes = {(b["role"], f["code"]) for b in run["bars"] for f in b["flags"]}
         self.assertIn(("bottom", "assumed"), codes)                 # estimated group
         self.assertIn(("top", "assumed_geometry"), codes)           # every row of a member with an estimated size
@@ -428,7 +430,7 @@ class ReaderTests(unittest.TestCase):
             ai_reader.PROMPT_VERSION = old
         self.assertEqual(again["bbs"]["status"], "draft")
         runs = self.client.get("/api/bbs/projects/4/runs").json()
-        self.assertEqual(sum(1 for r in runs if (r.get("title") or "").startswith("Draft from estimate")), 1)
+        self.assertEqual(sum(1 for r in runs if (r.get("title") or "").startswith("BBS – estimate")), 1)
 
     def test_a_member_seen_in_two_parts_is_merged_not_doubled(self):
         from app.services.bbs import drawings  # noqa: F401
@@ -541,6 +543,63 @@ class ReaderTests(unittest.TestCase):
             left = [i for i in ov["attention"] if i["kind"] != "missing"]
             self.assertEqual([i["action"] for i in left], [{"kind": "fact", "fact_id": left[0]["action"]["fact_id"]}]
                              if left else [], left)
+        finally:
+            app.dependency_overrides[get_current_user_modules] = lambda: [MODULE_BBS]
+
+    def test_each_drawing_has_its_own_bbs_specs_and_excel(self):
+        from openpyxl import load_workbook
+        from app.db.models import BbsDrawing
+        from app.services.modules import MODULE_BBS_APPROVE
+        data, h = framing_drawing("own-specs")
+
+        def make(sent):
+            a = beam_answer(h, 150)
+            m = a["members"][0]
+            m["geometry"] += [{"key": "clear_span", "value_mm": 5770, "basis": "grid 3-4 less columns"},
+                              {"key": "support_left", "value_mm": 230, "basis": ""},
+                              {"key": "support_right", "value_mm": 230, "basis": ""}]
+            return a
+
+        # an earlier drawing of the project carries the general notes (M35, Fe550D, 40 cover to beams)
+        with self.Session() as s:
+            s.add(BbsDrawing(project_id=8, filename="GA-notes.dwg", sha256="ga-notes", status="done",
+                             notes_json={"concrete_grade": "M35", "steel_grade": "Fe 550D",
+                                         "covers": [{"member_type": "beam", "cover_mm": 40}]}))
+            s.commit()
+        self.fake_citing(make)
+        d = self.upload(8, "beam-sheet.dxf", data)
+        res = self.client.get(f"/api/bbs/drawings/{d['id']}/result").json()
+        specs = {x["item"]: x for x in res["specs"]}
+        self.assertEqual((specs["Concrete grade"]["value"], specs["Concrete grade"]["source"]), ("M35", "project"))
+        self.assertIn("GA-notes.dwg", specs["Concrete grade"]["basis"])
+        self.assertEqual(specs["Clear cover, beams"]["value"], "40 mm")
+        self.assertEqual(specs["Lap length"]["source"], "default")
+        self.assertEqual(res["totals"]["members_ready"], 1)
+        self.assertEqual([m["member_code"] for m in res["members"]], ["B701A"])
+        self.assertEqual([i["kind"] for i in res["attention"]], ["estimate"])
+        # the drawing's Excel: calculated with those specs, which are listed with their source
+        r = self.client.post(f"/api/bbs/drawings/{d['id']}/bbs-xlsx")
+        self.assertEqual(r.status_code, 200, r.text)
+        wb = load_workbook(io.BytesIO(r.content))
+        self.assertEqual(wb.sheetnames[:2], ["Summary", "Specs & Assumptions"])
+        rows = [[c.value for c in row] for row in wb["Specs & Assumptions"].iter_rows(min_row=6)]
+        self.assertIn(["Concrete grade", "M35", "Other drawing of the project",
+                       "general notes on GA-notes.dwg"], rows)
+        self.assertTrue(any(r[2] == "ASSUMED (IS default)" for r in rows))
+        top = next(b for b in self.client.get(f"/api/bbs/runs/{d['bbs']['run_id']}").json()["bars"]
+                   if b["role"] == "stirrup")
+        self.assertEqual(top["params"]["A"], 300 - 2 * 40 - 8)          # 40 cover from the notes, not 30
+        # issue the drawing's BBS once its assumption is answered
+        app.dependency_overrides[get_current_user_modules] = lambda: [MODULE_BBS, MODULE_BBS_APPROVE]
+        try:
+            self.assertEqual(self.client.post(f"/api/bbs/drawings/{d['id']}/issue").status_code, 409)
+            item = res["attention"][0]
+            self.client.post(f"/api/bbs/members/{item['member_id']}/confirm", json=item["action"])
+            r = self.client.post(f"/api/bbs/drawings/{d['id']}/issue")
+            self.assertEqual(r.status_code, 200, r.text)
+            self.assertEqual(r.json()["issued"]["revision"], 1)
+            issued = self.client.get(f"/api/bbs/runs/{r.json()['issued']['run_id']}/export")
+            self.assertIn("Specs & Assumptions", load_workbook(io.BytesIO(issued.content)).sheetnames)
         finally:
             app.dependency_overrides[get_current_user_modules] = lambda: [MODULE_BBS]
 

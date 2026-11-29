@@ -1,6 +1,23 @@
 [
   {
     "date": null,
+    "title": "BBS: one drawing in, its BBS out",
+    "area": "Bar Bending Schedule",
+    "summary": "Drop in any structural drawing and it comes back with its bar bending schedule, the specs read from it, the assumptions made and the details missing. There are no BBS settings to fill in any more. Each drawing's grades, covers and lap lengths come from its own general notes, or from another drawing of the project that has the notes. Anything not stated anywhere is assumed to IS standards and listed as an assumption.",
+    "sections": [
+      {
+        "heading": "What changes for you",
+        "points": [
+          "The Settings, Schedules and Members tabs are gone. Everything is on one page under each drawing.",
+          "Under each drawing: the BBS totals and Download BBS (Excel), Specs used (each marked read from the drawing, from another drawing, or assumed), Assumptions made with Looks right / Change, Details missing with Upload drawing, and the members found with Edit.",
+          "The Excel file has a Specs & Assumptions sheet: every spec used and where it came from, with assumed values shaded.",
+          "Engineers approve and issue each drawing's BBS once its assumptions are answered."
+        ]
+      }
+    ]
+  },
+  {
+    "date": null,
     "title": "BBS: one simple page, from drawings to the BBS",
     "area": "Bar Bending Schedule",
     "summary": "The BBS module is now one page in three steps: add drawings, they are read, download the BBS. Every member on the drawings is calculated straight away. Where a drawing doesn't state a value the schedule needs, it is estimated and listed under Needs attention, with buttons to confirm or correct it. Members still missing information are listed there too, with the drawing that usually has it. Multi-line texts on drawings (many beam marks and general notes) were being skipped; they are now read.",

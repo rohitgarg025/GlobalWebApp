@@ -347,12 +347,8 @@ def _pipeline(db: Session, d: BbsDrawing, task_id: int) -> None:
             warnings.append({"code": "nothing_read", "message": "Claude found no reinforced members on this drawing."})
         for w in result["warnings"][:30]:
             warnings.append({"code": "claude", "message": w})
-        current = service.get_settings(db, d.project_id)
-        suggested = ai_reader.suggested_settings(result["notes"], current)
-        if suggested:
-            warnings.append({"code": "notes", "message": "The general notes differ from the project's BBS settings: "
-                             + ", ".join(sorted(suggested)) + ". An admin can apply them.",
-                             "suggested_settings": suggested})
+        # the drawing's own specs (grades, covers, lap table): its BBS is calculated with them
+        d.notes_json = result["notes"] or None
         d.warnings_json = warnings
     except llm.LlmError as e:
         warnings.append({"code": "claude_off", "message": f"Not read by Claude ({e}). Beam elevations were read by "

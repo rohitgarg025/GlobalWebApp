@@ -199,6 +199,22 @@ class BbsApi {
   static Future<BbsRun> revise(int runId) async =>
       BbsRun(_map(await _send('POST', '/runs/$runId/revise', fail: 'Could not start a revision')));
 
+  // ── a drawing's BBS ──
+  static Future<Json> drawingResult(int drawingId) async => _map(await _send('GET', '/drawings/$drawingId/result'));
+
+  static Future<Json> issueDrawing(int drawingId) async =>
+      _map(await _send('POST', '/drawings/$drawingId/issue', fail: 'Could not issue the BBS'));
+
+  static Future<(Uint8List, String)> drawingXlsx(int drawingId) async {
+    final res = await http
+        .post(Uri.parse('$_base/drawings/$drawingId/bbs-xlsx'), headers: _auth)
+        .timeout(const Duration(seconds: 120));
+    if (res.statusCode != 200) _fail(res, 'Could not make the BBS');
+    final cd = res.headers['content-disposition'] ?? '';
+    final name = RegExp(r'filename="([^"]+)"').firstMatch(cd)?.group(1) ?? 'BBS.xlsx';
+    return (res.bodyBytes, name);
+  }
+
   // ── the simple screen ──
   static Future<Json> overview(int projectId) async => _map(await _send('GET', '/projects/$projectId/overview'));
 
