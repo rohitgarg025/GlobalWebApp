@@ -17,6 +17,7 @@ import hashlib
 import json
 import logging
 import os
+from dataclasses import dataclass
 from datetime import datetime
 
 from sqlalchemy import func
@@ -102,44 +103,73 @@ def _send(system: str, content: list, schema: dict, max_tokens: int):
         raise
 
 
-def read_json(db: Session, *, purpose: str, prompt_version: str, system: str, text: str,
-              image_png: bytes | None, schema: dict, project_id: int | None, drawing_id: int | None,
-              max_tokens: int = 64000) -> dict:
-    """Ask Claude for JSON matching `schema`. Cached, logged and budget-checked."""
+@dataclass
+class Request:
+    """A call prepared in the request's own thread (cache and budget checked); `send` may then run in
+    any thread — it touches no database — and `record` logs it back in the request's thread."""
+    key: str
+    model: str
+    purpose: str
+    prompt_version: str
+    system: str
+    content: list
+    schema: dict
+    max_tokens: int
+    project_id: int | None
+    drawing_id: int | None
+    cached: dict | None = None
+
+    def send(self):
+        if self.cached is not None:
+            return None
+        try:
+            return _send(self.system, self.content, self.schema, self.max_tokens)
+        except LlmError as e:
+            return e
+
+
+def prepare(db: Session, *, purpose: str, prompt_version: str, system: str, text: str, image_png: bytes | None,
+            schema: dict, project_id: int | None, drawing_id: int | None, max_tokens: int = 64000) -> Request:
     m = model()
     key = _key([m, prompt_version, system, schema, text, image_png or b""])
+    req = Request(key, m, purpose, prompt_version, system, [], schema, max_tokens, project_id, drawing_id)
     hit = (db.query(BbsLlmCall).filter_by(cache_key=key, status="ok")
            .order_by(BbsLlmCall.id.desc()).first())
     if hit and hit.response_json is not None:
-        db.add(BbsLlmCall(cache_key=key, project_id=project_id, drawing_id=drawing_id, purpose=purpose, model=m,
-                          prompt_version=prompt_version, status="cached", response_json=hit.response_json))
-        db.commit()
-        return hit.response_json
+        req.cached = hit.response_json
+        return req
     budget = monthly_budget()
     if budget <= 0:
         raise LlmError("Claude reading is turned off (BBS_LLM_MONTHLY_BUDGET_USD is 0).")
     if spent_this_month(db) >= budget:
-        raise LlmError(f"This month's Claude budget (USD {budget:g}) is used up; members can still be added by "
-                       "hand, or raise BBS_LLM_MONTHLY_BUDGET_USD.")
-    content = []
+        raise LlmError(f"This month's Claude budget (USD {budget:g}) is used up; raise BBS_LLM_MONTHLY_BUDGET_USD "
+                       "or wait for next month.")
     if image_png:
-        content.append({"type": "image", "source": {"type": "base64", "media_type": "image/png",
-                                                    "data": base64.standard_b64encode(image_png).decode()}})
-    content.append({"type": "text", "text": text})
-    row = BbsLlmCall(cache_key=key, project_id=project_id, drawing_id=drawing_id, purpose=purpose, model=m,
-                     prompt_version=prompt_version)
-    try:
-        msg = _send(system, content, schema, max_tokens)
-    except LlmError as e:
-        row.status, row.error = "error", str(e)
+        req.content.append({"type": "image", "source": {"type": "base64", "media_type": "image/png",
+                                                        "data": base64.standard_b64encode(image_png).decode()}})
+    req.content.append({"type": "text", "text": text})
+    return req
+
+
+def record(db: Session, req: Request, msg) -> dict:
+    """Log the call (tokens, cost, or the cached answer reused) and return Claude's JSON."""
+    row = BbsLlmCall(cache_key=req.key, project_id=req.project_id, drawing_id=req.drawing_id, purpose=req.purpose,
+                     model=req.model, prompt_version=req.prompt_version)
+    if req.cached is not None:
+        row.status, row.response_json = "cached", req.cached
         db.add(row)
         db.commit()
-        raise
+        return req.cached
+    if isinstance(msg, LlmError):
+        row.status, row.error = "error", str(msg)
+        db.add(row)
+        db.commit()
+        raise msg
     usage = getattr(msg, "usage", None)
     row.input_tokens = getattr(usage, "input_tokens", 0) or 0
     row.output_tokens = getattr(usage, "output_tokens", 0) or 0
     row.cache_read_tokens = getattr(usage, "cache_read_input_tokens", 0) or 0
-    row.model = getattr(msg, "model", m) or m
+    row.model = getattr(msg, "model", req.model) or req.model
     row.cost_usd = cost(row.model, row.input_tokens, row.output_tokens, row.cache_read_tokens)
     if msg.stop_reason == "refusal":
         row.status, row.error = "refused", "Claude declined to read this sheet."
@@ -153,11 +183,17 @@ def read_json(db: Session, *, purpose: str, prompt_version: str, system: str, te
             row.status, row.error = "error", "Claude returned an unreadable answer."
     db.add(row)
     db.commit()
-    log.info("bbs llm %s: %s in / %s out tokens, USD %.4f", purpose, row.input_tokens, row.output_tokens,
+    log.info("bbs llm %s: %s in / %s out tokens, USD %.4f", req.purpose, row.input_tokens, row.output_tokens,
              row.cost_usd)
     if row.status != "ok":
         raise LlmError(row.error)
     return row.response_json
+
+
+def read_json(db: Session, **kw) -> dict:
+    """Ask Claude for JSON matching `schema`, in this thread. Cached, logged and budget-checked."""
+    req = prepare(db, **kw)
+    return record(db, req, req.send())
 
 
 def usage_summary(db: Session, project_id: int | None = None, drawing_id: int | None = None) -> dict:

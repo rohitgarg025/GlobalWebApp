@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'package:flutter/material.dart';
 
 import '../../services/auth_service.dart';
@@ -36,6 +38,9 @@ class BbsDrawingResult extends StatefulWidget {
   final int version; // bumped when the drawing is read again
   final VoidCallback onUpload;
   final Future<Json> Function(int drawingId) loader;
+  final Future<(Uint8List, String)> Function(int drawingId) download;
+  final Future<Json> Function(int drawingId) issue;
+  final bool wholeProject; // the combined BBS of all the project's drawings (drawingId = project id)
   const BbsDrawingResult({
     super.key,
     required this.drawingId,
@@ -44,6 +49,9 @@ class BbsDrawingResult extends StatefulWidget {
     required this.version,
     required this.onUpload,
     this.loader = BbsApi.drawingResult,
+    this.download = BbsApi.drawingXlsx,
+    this.issue = BbsApi.issueDrawing,
+    this.wholeProject = false,
   });
 
   @override
@@ -107,7 +115,7 @@ class _BbsDrawingResultState extends State<BbsDrawingResult> {
   }
 
   Future<void> _download() => _run(() async {
-    final (bytes, name) = await BbsApi.drawingXlsx(widget.drawingId);
+    final (bytes, name) = await widget.download(widget.drawingId);
     downloadFileOnWeb(bytes, name);
   });
 
@@ -125,8 +133,9 @@ class _BbsDrawingResultState extends State<BbsDrawingResult> {
       context: context,
       builder: (c) => AlertDialog(
         title: const Text('Approve and issue this BBS?'),
-        content: const Text(
-          "The drawing's BBS is locked as an issued revision for execution. Reading the drawing again or "
+        content: Text(
+          "${widget.wholeProject ? "The project's combined BBS" : "The drawing's BBS"} is locked as an issued "
+          'revision for execution. Reading a drawing again or '
           'answering more questions later makes a new revision.',
         ),
         actions: [
@@ -135,7 +144,7 @@ class _BbsDrawingResultState extends State<BbsDrawingResult> {
         ],
       ),
     );
-    if (ok == true) await _run(() async => BbsApi.issueDrawing(widget.drawingId));
+    if (ok == true) await _run(() async => widget.issue(widget.drawingId));
   }
 
   Future<void> _confirm(Json item, {num? value}) {
@@ -172,9 +181,7 @@ class _BbsDrawingResultState extends State<BbsDrawingResult> {
     try {
       final m = await BbsApi.member(memberId);
       if (!mounted) return;
-      final changed = m.source == 'manual'
-          ? await editMember(context, widget.projectId, widget.catalog, member: m) != null
-          : await showMemberFacts(context, m, widget.catalog) == true;
+      final changed = await showMemberFacts(context, m, widget.catalog) == true;
       if (changed) await _load();
     } catch (e) {
       if (mounted) setState(() => _error = bbsErr(e));

@@ -1,9 +1,11 @@
-"""BBS drawings: upload DWG/DXF to a project, convert, read, and link what was found to
-members as facts.
+"""BBS drawings: upload DWG/DXF to a project, convert it, have Claude read it (`ai_reader`),
+and make the drawing's draft BBS.
 
-What is read today: beam elevations (span marks, continuous/extra callouts, stirrup zones)
-via `reader.py`. Sheet classification, schedules, columns, footings and slabs arrive with
-Phase 1; the pipeline stages and tables are already in place for them.
+Pipeline per drawing (a background task): converting → opening → reading (Claude, part by
+part) → linking members → calculating the BBS → done. Every member type is read: footings,
+pedestals, raft, pits, walls, columns, beams, slabs, staircases. Members link across drawings
+by mark, so a beam's span from the framing plan and its bars from the detail sheet make one
+member.
 
 Files live under BBS_DIR (on the server's data volume), at
 projects/<project>/drawings/<drawing>/<file>; the database stores paths relative to it.
@@ -13,7 +15,6 @@ from __future__ import annotations
 import hashlib
 import logging
 import os
-import re
 import shutil
 from pathlib import Path
 
@@ -21,11 +22,10 @@ from fastapi import HTTPException, UploadFile
 from sqlalchemy.orm import Session
 
 from app.db.models import AuthUser, BbsDrawing, BbsMember, BbsMemberFact, BbsSheet, BbsTask
-from app.services.bbs import ai_reader, convert, llm, reader, service, tasks
+from app.services.bbs import ai_reader, convert, llm, service, tasks
 
 log = logging.getLogger(__name__)
 
-EXTRACTOR_VERSION = "beam-reader-1"
 MAX_UPLOAD_MB = int(os.getenv("BBS_MAX_UPLOAD_MB", "50"))
 
 
@@ -198,44 +198,6 @@ def retry(db: Session, drawing_id: int) -> dict:
     return drawing_dict(db, d)
 
 
-def get_task(db: Session, task_id: int) -> dict:
-    t = db.get(BbsTask, task_id)
-    if not t:
-        raise HTTPException(404, "Job not found")
-    service.project(db, t.project_id)
-    return tasks.task_dict(t)
-
-
-def list_sheets(db: Session, drawing_id: int) -> list[dict]:
-    d = db.get(BbsDrawing, drawing_id)
-    if not d:
-        raise HTTPException(404, "Drawing not found")
-    service.project(db, d.project_id)
-    return [sheet_dict(s) for s in db.query(BbsSheet).filter_by(drawing_id=d.id).order_by(BbsSheet.id)]
-
-
-def sheet_dict(s: BbsSheet) -> dict:
-    return {"id": s.id, "drawing_id": s.drawing_id, "layout_name": s.layout_name, "title": s.title,
-            "sheet_type": s.sheet_type, "floor_level": s.floor_level, "confidence": s.confidence,
-            "corrected": s.corrected}
-
-
-def correct_sheet(db: Session, sheet_id: int, sheet_type: str, reason_code: str, note: str | None,
-                  user: AuthUser) -> dict:
-    s = db.get(BbsSheet, sheet_id)
-    if not s:
-        raise HTTPException(404, "Sheet not found")
-    d = db.get(BbsDrawing, s.drawing_id)
-    service.project(db, d.project_id, write=True)
-    if sheet_type not in service.SHEET_TYPES:
-        raise HTTPException(422, f"Sheet type must be one of: {', '.join(service.SHEET_TYPES)}")
-    service._correction(db, d.project_id, user, "sheet", s.id, "sheet_type", s.sheet_type, sheet_type,
-                        reason_code, note, d.id)
-    s.sheet_type, s.corrected, s.confidence = sheet_type, True, 1.0
-    db.commit()
-    return sheet_dict(s)
-
-
 # ─── background pipeline ──────────────────────────────────────────────────
 
 
@@ -275,7 +237,6 @@ def process_drawing(task_id: int) -> None:
 def _pipeline(db: Session, d: BbsDrawing, task_id: int) -> None:
     from ezdxf import recover
 
-    from app.services.takeoff.drawing import units_to_m
 
     src = root() / d.dwg_path
     _set(db, d, task_id, "converting", 10)
@@ -309,7 +270,7 @@ def _pipeline(db: Session, d: BbsDrawing, task_id: int) -> None:
     d.warnings_json = warnings
     floor = next((w["floor_level"] for w in warnings if w.get("code") == "floor"), "") or ""
 
-    _set(db, d, task_id, "classifying", 55)
+    _set(db, d, task_id, "reading", 50)
     # reading again replaces what this drawing said before (a user's corrections stay)
     earlier: set[int] = set()
     for f in db.query(BbsMemberFact).filter_by(source_drawing_id=d.id):
@@ -319,151 +280,39 @@ def _pipeline(db: Session, d: BbsDrawing, task_id: int) -> None:
         f.source_sheet_id = None
     db.flush()
     db.query(BbsSheet).filter_by(drawing_id=d.id).delete()
-    strips = reader.read_beams(doc)
     sheets = {}
     for lay in doc.layouts:
         if lay.name != "Model" and not len(lay):
             continue
-        is_model = lay.name == "Model"
-        s = BbsSheet(drawing_id=d.id, layout_name=lay.name, title=lay.name, floor_level=floor or None,
-                     sheet_type="beam_elevation" if (is_model and strips) else "unknown",
-                     confidence=0.6 if (is_model and strips) else 0.0)
-        db.add(s)
-        sheets[lay.name] = s
+        sheets[lay.name] = BbsSheet(drawing_id=d.id, layout_name=lay.name, title=lay.name,
+                                    floor_level=floor or None, sheet_type="unknown", confidence=0.0)
+        db.add(sheets[lay.name])
     db.flush()
 
-    _set(db, d, task_id, "reading with Claude", 60)
-    read_by_claude = False
-    member_ids: list[int] = []
     try:
         result = ai_reader.read_drawing(
             db, d, doc, sheets, floor,
-            progress=lambda k, n: _set(db, d, task_id, f"reading part {k} of {n}", 60 + 25 * (k - 1) // max(n, 1)))
-        member_ids = result.get("member_ids") or []
-        read_by_claude = True
-        for msg in result.get("info") or []:
-            warnings.append({"code": "read", "message": msg})
-        if result["members"] == 0:
-            warnings.append({"code": "nothing_read", "message": "Claude found no reinforced members on this drawing."})
-        for w in result["warnings"][:30]:
-            warnings.append({"code": "claude", "message": w})
-        # the drawing's own specs (grades, covers, lap table): its BBS is calculated with them
-        d.notes_json = result["notes"] or None
-        d.warnings_json = warnings
+            progress=lambda k, n: _set(db, d, task_id, f"reading part {k} of {n}", 55 + 30 * k // max(n, 1)))
     except llm.LlmError as e:
-        warnings.append({"code": "claude_off", "message": f"Not read by Claude ({e}). Beam elevations were read by "
-                                                          "rules; add other members by hand."})
-        d.warnings_json = warnings
-
-    _set(db, d, task_id, "linking", 85)
-    if not read_by_claude:
-        scale, _ = ai_reader.drawing_scale_mm(doc)
-        model_sheet = sheets.get("Model")
-        member_ids = link_beams(db, d, strips, scale, floor, model_sheet.id if model_sheet else None)
+        raise StageError(f"Claude couldn't read this drawing: {e} Press Try again.")
+    member_ids = result.get("member_ids") or []
+    for msg in result.get("info") or []:
+        warnings.append({"code": "read", "message": msg})
+    if result["members"] == 0:
+        warnings.append({"code": "nothing_read", "message": "No reinforced members were found on this drawing."})
+    for w in result["warnings"][:30]:
+        warnings.append({"code": "claude", "message": w})
+    # the drawing's own specs (grades, covers, lap table): its BBS is calculated with them
+    d.notes_json = result["notes"] or None
     db.flush()
     for mid in earlier:  # members this drawing no longer describes
         m = db.get(BbsMember, mid)
         if m is not None:
             service.refresh_status(db, m)
-    if not read_by_claude and not strips:
-        warnings = warnings + [{"code": "nothing_read", "message":
-                                "No beam elevations were recognised. Members can still be added by hand."}]
 
     _set(db, d, task_id, "calculating BBS", 92)
     auto = service.auto_run(db, d.id, d.project_id, d.filename, member_ids, d.uploaded_by_id)
-    if auto["waiting"]:
-        warnings = warnings + [{"code": "waiting", "message":
-                                f"{len(auto['waiting'])} member(s) are not in the draft BBS yet because information is "
-                                "missing or two drawings disagree: " + ", ".join(auto["waiting"][:40])
-                                + ". Open them on the Members tab, or add the drawing that details them."}]
     if auto["skipped"]:
-        warnings = warnings + [{"code": "engine", "message": "Left out of the draft BBS: " + "; ".join(auto["skipped"][:20])}]
+        warnings.append({"code": "engine", "message": "Left out of the BBS: " + "; ".join(auto["skipped"][:20])})
     d.warnings_json = warnings
     db.commit()
-
-
-def normalise_code(mark: str) -> str:
-    """'B-12', 'B 12' → 'B12'. Consultant-specific patterns come with the learning loop."""
-    return re.sub(r"[\s\-_]", "", mark.upper())
-
-
-def _support_width(strip, x: float, side: str, scale: float) -> float | None:
-    tol = max((strip.y_top - strip.y_bot) * 0.1, 1e-6)
-    for a, b in strip.supports:
-        if side == "left" and abs(b - x) <= tol:
-            return round((b - a) * scale)
-        if side == "right" and abs(a - x) <= tol:
-            return round((b - a) * scale)
-    return None
-
-
-def link_beams(db: Session, d: BbsDrawing, strips, scale: float, floor: str, sheet_id: int | None) -> list[int]:
-    """Each span mark becomes a beam member; what the reader found becomes its facts."""
-    touched: dict[int, BbsMember] = {}
-    for strip in strips:
-        for sp in strip.spans:
-            code = normalise_code(sp.mark)
-            m = (db.query(BbsMember).filter_by(project_id=d.project_id, member_type="beam", member_code=code,
-                                               floor_level=floor).first())
-            if m is None:
-                m = BbsMember(project_id=d.project_id, member_type="beam", member_code=code, floor_level=floor,
-                              source="drawing", created_by_id=d.uploaded_by_id)
-                db.add(m)
-                db.flush()
-            # re-reading the same drawing replaces its own earlier facts
-            for f in db.query(BbsMemberFact).filter_by(member_id=m.id, source_drawing_id=d.id):
-                if f.status != "superseded" and f.extractor != "user":
-                    f.status = "superseded"
-            sl = _support_width(strip, sp.x0, "left", scale)
-            sr = _support_width(strip, sp.x1, "right", scale)
-            geo = {"width": sp.b, "depth": sp.d, "clear_span": round((sp.x1 - sp.x0) * scale),
-                   "support_left": sl or 0, "support_right": sr or 0}
-
-            def fact(ft, value, conf):
-                db.add(BbsMemberFact(member_id=m.id, fact_type=ft, value_json=value, source_drawing_id=d.id,
-                                     source_sheet_id=sheet_id, confidence=conf, extractor="rule",
-                                     extractor_version=EXTRACTOR_VERSION))
-
-            fact("geometry", geo, 0.92 if (sl and sr) else 0.75)
-            inside = [c for c in strip.callouts if sp.x0 - 1 <= c.x <= sp.x1 + 1] or strip.callouts
-            for pos in ("top", "bottom"):
-                conts = {(c.n, c.dia) for c in inside if c.position == pos and c.kind == "cont"}
-                for n, dia in sorted(conts):
-                    fact(f"rebar_{pos}", {"role": pos, "dia": dia, "nos": n}, 0.92)
-            for c in inside:
-                if c.kind != "extra":
-                    continue
-                if c.position == "top":
-                    role = "extra_top_left" if c.x < (sp.x0 + sp.x1) / 2 else "extra_top_right"
-                    fact("extra_bars", {"role": role, "dia": c.dia, "nos": c.n}, 0.75)
-                else:
-                    fact("extra_bars", {"role": "extra_bottom", "dia": c.dia, "nos": c.n}, 0.6)
-            zones = [z for z in strip.stirrups if sp.x0 - 1 <= (z.x0 + z.x1) / 2 <= sp.x1 + 1]
-            if zones:
-                fact("stirrups", {"role": "stirrup", "dia": zones[0].dia, "legs": zones[0].legs,
-                                  "zones": [{"name": z.text, "length_mm": z.length, "spacing_mm": z.spacing}
-                                            for z in sorted(zones, key=lambda z: z.x0)]},
-                     0.9 if len({z.dia for z in zones}) == 1 else 0.6)
-            touched[m.id] = m
-    db.flush()
-    for m in touched.values():
-        service.refresh_status(db, m)
-    return list(touched)
-
-
-def apply_notes(db: Session, drawing_id: int, user: AuthUser) -> dict:
-    """Admin applies the settings the drawing's general notes call for."""
-    d = db.get(BbsDrawing, drawing_id)
-    if not d:
-        raise HTTPException(404, "Drawing not found")
-    note = next((w for w in d.warnings_json or [] if w.get("code") == "notes"), None)
-    if not note:
-        raise HTTPException(409, "This drawing has no settings to apply.")
-    current = service.get_settings(db, d.project_id).model_dump()
-    row = service.settings_dict(db, d.project_id)
-    consultant = (row.get("consultant") or {}).get("id")
-    out = service.save_settings(db, d.project_id, {**current, **note["suggested_settings"]}, consultant, user)
-    d.warnings_json = [w for w in d.warnings_json if w.get("code") != "notes"] + [
-        {"code": "notes_applied", "message": "General notes applied to the project's BBS settings."}]
-    db.commit()
-    return out

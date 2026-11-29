@@ -1,29 +1,24 @@
-"""BBS module: project settings, members and their facts, availability, runs, approval.
+"""BBS module: members and their facts, BBS runs, approval.
 
 The calculation itself is in `calc/` (pure). This module only loads what the engine needs
 from the database, stores what it returns, and records every engineer correction.
 """
 from __future__ import annotations
 
-import copy
 import json
 from collections import defaultdict
 from datetime import datetime
 
 from fastapi import HTTPException
 from pydantic import ValidationError
-from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.db.models import (
-    AuthUser, BbsBar, BbsConsultant, BbsDrawing, BbsConsultantProfile, BbsCorrection, BbsMember, BbsMemberFact,
-    BbsProjectSettings, BbsRequirement, BbsRun, Project,
+    AuthUser, BbsBar, BbsCorrection, BbsDrawing, BbsMember, BbsMemberFact, BbsRequirement, BbsRun, Project,
 )
 from app.services.bbs.calc import (
-    ENGINE_VERSION, BarRow, BbsSettings, MemberSpec, RebarGroup, SpecError, generate, get_shape,
-    recompute, totals,
+    ENGINE_VERSION, BarRow, BbsSettings, MemberSpec, RebarGroup, SpecError, generate, get_shape, totals,
 )
-from app.services.bbs.calc.members import ROLES
 
 REASON_CODES = {
     "misread": "Drawing was read wrongly",
@@ -98,126 +93,11 @@ def project(db: Session, project_id: int, write: bool = False) -> Project:
 # ─── settings ──────────────────────────────────────────────────────────────
 
 
-def _row_to_settings(row: BbsProjectSettings | None) -> BbsSettings:
-    if row is None:
-        return BbsSettings()
-    return BbsSettings(
-        concrete_grade=row.concrete_grade, steel_grade=row.steel_grade, cover_mm=row.cover_json,
-        lap_rule=row.lap_rule_json, hooks=row.hook_rules_json, bend_deductions_d=row.bend_deductions_json,
-        code_edition=row.code_edition, stock_length_mm=row.stock_length_mm, rounding_mm=row.rounding_mm,
-        **(row.other_json or {}),
-    )
-
-
 _COLUMNS = {"concrete_grade", "steel_grade", "cover_mm", "lap_rule", "hooks", "bend_deductions_d",
             "code_edition", "stock_length_mm", "rounding_mm"}
 
 
-def get_settings(db: Session, project_id: int) -> BbsSettings:
-    row = db.query(BbsProjectSettings).filter_by(project_id=project_id).first()
-    return _row_to_settings(row)
-
-
-def settings_dict(db: Session, project_id: int) -> dict:
-    project(db, project_id)
-    row = db.query(BbsProjectSettings).filter_by(project_id=project_id).first()
-    consultant = db.get(BbsConsultant, row.consultant_id) if row and row.consultant_id else None
-    return {
-        "project_id": project_id,
-        "settings": _row_to_settings(row).model_dump(),
-        "is_default": row is None,
-        "consultant": {"id": consultant.id, "name": consultant.name} if consultant else None,
-        "updated_at": _iso(row.updated_at) if row else None,
-        "updated_by": _user_names(db, [row.updated_by_id]).get(row.updated_by_id) if row else None,
-    }
-
-
-def save_settings(db: Session, project_id: int, data: dict, consultant_id: int | None, user: AuthUser) -> dict:
-    project(db, project_id, write=True)
-    try:
-        s = BbsSettings(**data)
-    except ValidationError as e:
-        raise HTTPException(422, "; ".join(err["msg"].removeprefix("Value error, ") for err in e.errors()))
-    if consultant_id is not None and not db.get(BbsConsultant, consultant_id):
-        raise HTTPException(404, "Consultant not found")
-    row = db.query(BbsProjectSettings).filter_by(project_id=project_id).first()
-    if row is None:
-        row = BbsProjectSettings(project_id=project_id)
-        db.add(row)
-    d = s.model_dump()
-    row.consultant_id = consultant_id
-    row.concrete_grade, row.steel_grade = d["concrete_grade"], d["steel_grade"]
-    row.cover_json, row.lap_rule_json, row.hook_rules_json = d["cover_mm"], d["lap_rule"], d["hooks"]
-    row.bend_deductions_json, row.code_edition = d["bend_deductions_d"], d["code_edition"]
-    row.stock_length_mm, row.rounding_mm = d["stock_length_mm"], d["rounding_mm"]
-    row.other_json = {k: v for k, v in d.items() if k not in _COLUMNS}
-    row.updated_by_id = user.id
-    row.updated_at = datetime.utcnow()
-    db.commit()
-    return settings_dict(db, project_id)
-
-
-def _consultant_id(db: Session, project_id: int) -> int | None:
-    row = db.query(BbsProjectSettings).filter_by(project_id=project_id).first()
-    return row.consultant_id if row else None
-
-
 # ─── consultants ───────────────────────────────────────────────────────────
-
-
-def list_consultants(db: Session) -> list[dict]:
-    return [{"id": c.id, "name": c.name, "notes": c.notes}
-            for c in db.query(BbsConsultant).order_by(func.lower(BbsConsultant.name))]
-
-
-def create_consultant(db: Session, name: str, notes: str | None, user: AuthUser) -> dict:
-    name = (name or "").strip()
-    if not name:
-        raise HTTPException(422, "Consultant name is required")
-    if db.query(BbsConsultant).filter(func.lower(BbsConsultant.name) == name.lower()).first():
-        raise HTTPException(409, f"Consultant '{name}' already exists")
-    c = BbsConsultant(name=name, notes=notes, created_by_id=user.id)
-    db.add(c)
-    db.commit()
-    return {"id": c.id, "name": c.name, "notes": c.notes}
-
-
-def _profile_dict(p: BbsConsultantProfile) -> dict:
-    return {"id": p.id, "consultant_id": p.consultant_id, "version": p.version, "status": p.status,
-            "layer_map": p.layer_map_json, "id_patterns": p.id_patterns_json,
-            "abbreviations": p.abbreviations_json, "callout_rules": p.callout_rules_json, "note": p.note,
-            "created_at": _iso(p.created_at), "approved_at": _iso(p.approved_at)}
-
-
-def get_profile(db: Session, consultant_id: int) -> dict:
-    c = db.get(BbsConsultant, consultant_id)
-    if not c:
-        raise HTTPException(404, "Consultant not found")
-    rows = (db.query(BbsConsultantProfile).filter_by(consultant_id=consultant_id)
-            .order_by(BbsConsultantProfile.version.desc()).all())
-    active = next((r for r in rows if r.status == "active"), None)
-    return {"consultant": {"id": c.id, "name": c.name},
-            "active": _profile_dict(active) if active else None,
-            "proposed": [_profile_dict(r) for r in rows if r.status == "proposed"],
-            "history": [_profile_dict(r) for r in rows if r.status in ("retired", "rejected")]}
-
-
-def save_profile(db: Session, consultant_id: int, body: dict, user: AuthUser) -> dict:
-    """Admin approves a profile: it becomes a new active version (old one retired)."""
-    if not db.get(BbsConsultant, consultant_id):
-        raise HTTPException(404, "Consultant not found")
-    last = (db.query(func.max(BbsConsultantProfile.version))
-            .filter_by(consultant_id=consultant_id).scalar()) or 0
-    for r in db.query(BbsConsultantProfile).filter_by(consultant_id=consultant_id, status="active"):
-        r.status = "retired"
-    db.add(BbsConsultantProfile(
-        consultant_id=consultant_id, version=last + 1, status="active",
-        layer_map_json=body.get("layer_map") or {}, id_patterns_json=body.get("id_patterns") or [],
-        abbreviations_json=body.get("abbreviations") or {}, callout_rules_json=body.get("callout_rules") or {},
-        note=body.get("note"), approved_by_id=user.id, approved_at=datetime.utcnow(),
-    ))
-    db.commit()
-    return get_profile(db, consultant_id)
 
 
 # ─── members & facts ───────────────────────────────────────────────────────
@@ -377,100 +257,11 @@ def member_dict(db: Session, m: BbsMember, full: bool = False) -> dict:
     return d
 
 
-def list_members(db: Session, project_id: int, member_type: str | None = None) -> list[dict]:
-    project(db, project_id)
-    q = db.query(BbsMember).filter_by(project_id=project_id)
-    if member_type:
-        q = q.filter_by(member_type=member_type)
-    q = q.order_by(BbsMember.floor_level, BbsMember.member_type, BbsMember.member_code)
-    return [member_dict(db, m) for m in q]
-
-
 def get_member(db: Session, member_id: int) -> BbsMember:
     m = db.get(BbsMember, member_id)
     if not m:
         raise HTTPException(404, "Member not found")
     return m
-
-
-def _validate_spec(spec: MemberSpec) -> None:
-    try:
-        spec.check()
-    except SpecError as e:
-        raise HTTPException(422, str(e))
-    for g in spec.groups:
-        if g.role == "custom":
-            if not g.shape or g.params is None:
-                raise HTTPException(422, f"{spec.member_code}: a custom bar needs a shape and its dimensions")
-            try:
-                get_shape(g.shape).check(g.params)
-            except ValueError as e:
-                raise HTTPException(422, f"{spec.member_code}: {e}")
-
-
-def _write_manual_facts(db: Session, m: BbsMember, spec: MemberSpec, user: AuthUser) -> None:
-    for f in db.query(BbsMemberFact).filter(BbsMemberFact.member_id == m.id,
-                                            BbsMemberFact.extractor == "user",
-                                            BbsMemberFact.status.in_(("active", "conflict"))):
-        f.status = "superseded"
-    if spec.geometry:
-        db.add(BbsMemberFact(member_id=m.id, fact_type="geometry", value_json=spec.geometry,
-                             extractor="user", confidence=1.0, created_by_id=user.id))
-    for g in spec.groups:
-        value = g.model_dump(exclude_none=True, exclude={"confidence", "source_fact_id"})
-        db.add(BbsMemberFact(member_id=m.id, fact_type=fact_type_for(m.member_type, g.role),
-                             value_json=value, extractor="user", confidence=1.0, created_by_id=user.id))
-    db.flush()
-
-
-def create_member(db: Session, project_id: int, spec: MemberSpec, user: AuthUser) -> dict:
-    project(db, project_id, write=True)
-    _validate_spec(spec)
-    dup = db.query(BbsMember).filter_by(project_id=project_id, member_type=spec.member_type,
-                                         member_code=spec.member_code, floor_level=spec.floor_level).first()
-    if dup:
-        floor = f" on {spec.floor_level}" if spec.floor_level else ""
-        raise HTTPException(409, f"{spec.member_type.title()} {spec.member_code}{floor} already exists")
-    m = BbsMember(project_id=project_id, member_type=spec.member_type, member_code=spec.member_code,
-                  floor_level=spec.floor_level, count=spec.count, source="manual", created_by_id=user.id)
-    db.add(m)
-    db.flush()
-    _write_manual_facts(db, m, spec, user)
-    refresh_status(db, m)
-    db.commit()
-    return member_dict(db, m, full=True)
-
-
-def update_member(db: Session, member_id: int, spec: MemberSpec, user: AuthUser) -> dict:
-    m = get_member(db, member_id)
-    project(db, m.project_id, write=True)
-    if m.source != "manual":
-        raise HTTPException(409, "This member was read from a drawing; correct its facts one by one so the "
-                                 "corrections are recorded.")
-    if spec.member_type != m.member_type:
-        raise HTTPException(422, "The member type can't be changed; delete it and add it again.")
-    _validate_spec(spec)
-    clash = db.query(BbsMember).filter(BbsMember.id != m.id, BbsMember.project_id == m.project_id,
-                                       BbsMember.member_type == m.member_type,
-                                       BbsMember.member_code == spec.member_code,
-                                       BbsMember.floor_level == spec.floor_level).first()
-    if clash:
-        raise HTTPException(409, f"{spec.member_code} already exists on that floor")
-    m.member_code, m.floor_level, m.count = spec.member_code, spec.floor_level, spec.count
-    _write_manual_facts(db, m, spec, user)
-    refresh_status(db, m)
-    db.commit()
-    return member_dict(db, m, full=True)
-
-
-def delete_member(db: Session, member_id: int) -> None:
-    m = get_member(db, member_id)
-    project(db, m.project_id, write=True)
-    if db.query(BbsBar.id).filter_by(member_id=m.id).first():
-        raise HTTPException(409, f"{m.member_code} is in a BBS run and can't be deleted.")
-    db.query(BbsMemberFact).filter_by(member_id=m.id).delete()
-    db.delete(m)
-    db.commit()
 
 
 def _correction(db: Session, project_id: int, user: AuthUser, target_type: str, target_id: int, field: str,
@@ -481,7 +272,7 @@ def _correction(db: Session, project_id: int, user: AuthUser, target_type: str, 
         raise HTTPException(422, "Explain the reason in the note.")
     db.add(BbsCorrection(project_id=project_id, target_type=target_type, target_id=target_id, field=field,
                          before_json=before, after_json=after, reason_code=reason_code, note=note,
-                         consultant_id=_consultant_id(db, project_id), drawing_id=drawing_id, user_id=user.id))
+                         drawing_id=drawing_id, user_id=user.id))
 
 
 def correct_fact(db: Session, fact_id: int, value, reason_code: str, note: str | None, user: AuthUser) -> dict:
@@ -542,36 +333,6 @@ def resolve_conflict(db: Session, member_id: int, fact_id: int | None, value, re
 
 # ─── availability ──────────────────────────────────────────────────────────
 
-STATUSES = ("ready", "partial", "not_detectable", "conflict")
-
-
-def availability(db: Session, project_id: int) -> dict:
-    project(db, project_id)
-    members = db.query(BbsMember).filter_by(project_id=project_id).all()
-    cells: dict[tuple, dict] = {}
-    for m in members:
-        c = cells.setdefault((m.member_type, m.floor_level), {
-            "member_type": m.member_type, "floor_level": m.floor_level, "count": 0,
-            **{s: 0 for s in STATUSES}, "missing": defaultdict(list)})
-        c["count"] += 1
-        c[m.status] += 1
-        for miss in m.missing_json or []:
-            c["missing"][miss["fact_type"]].append(m.member_code)
-    rows = []
-    for (_, _), c in sorted(cells.items()):
-        status = ("conflict" if c["conflict"] else "ready" if c["ready"] == c["count"]
-                  else "not_detectable" if c["not_detectable"] == c["count"] else "partial")
-        reqs = {r.fact_type: r for r in db.query(BbsRequirement).filter_by(member_type=c["member_type"])}
-        missing = []
-        for ft, codes in c["missing"].items():
-            r = reqs.get(ft)
-            missing.append({"fact_type": ft, "members": sorted(codes),
-                            "needs": r.description if r else ft,
-                            "typical_sheet_types": r.typical_sheet_types_json if r else []})
-        rows.append({**{k: v for k, v in c.items() if k != "missing"}, "status": status, "missing": missing})
-    return {"project_id": project_id, "rows": rows,
-            "totals": {s: sum(r[s] for r in rows) for s in STATUSES} | {"count": len(members)}}
-
 
 # ─── runs ──────────────────────────────────────────────────────────────────
 
@@ -584,14 +345,6 @@ def _bar_from_row(run_id: int, member_id: int | None, k: int, r: BarRow) -> BbsB
                   pieces_json=r.pieces_mm, cut_length_mm=r.cut_length_mm, total_length_m=r.total_length_m,
                   weight_kg=r.weight_kg, confidence=r.confidence, source_fact_id=r.source_fact_id,
                   flags_json=r.flags, trace_json=r.trace)
-
-
-def _apply_row(b: BbsBar, r: BarRow) -> None:
-    b.shape_key, b.shape_code, b.params_json = r.shape_key, r.shape_code, r.params
-    b.dia_mm, b.nos_per_member, b.members, b.nos, b.laps = r.dia_mm, r.nos_per_member, r.members, r.nos, r.laps
-    b.pieces_json, b.cut_length_mm, b.total_length_m = r.pieces_mm, r.cut_length_mm, r.total_length_m
-    b.weight_kg, b.flags_json, b.trace_json = r.weight_kg, r.flags, r.trace
-    b.bar_mark, b.description = r.bar_mark, r.description
 
 
 def _bar_plain(b: BbsBar) -> dict:
@@ -616,10 +369,10 @@ def _order(members: list[BbsMember]) -> list[BbsMember]:
 
 def _build_run(db: Session, project_id: int, members: list[BbsMember], title: str | None, user_id: int | None,
                source_drawing_id: int | None = None, skip_errors: list[str] | None = None,
-               settings: BbsSettings | None = None) -> BbsRun | None:
+               settings: BbsSettings | None = None, settings_for=None) -> BbsRun | None:
     """Engine rows for the members, saved as a draft run. With skip_errors, a member the engine
     can't detail is left out (and named there) instead of failing the whole run."""
-    settings = settings or get_settings(db, project_id)
+    settings = settings or BbsSettings()   # settings_for(member) overrides it per member
     done: list[tuple[BbsMember, MemberSpec, list]] = []
     from app.services.bbs.attention import accepted_flags, mark_accepted
 
@@ -628,7 +381,7 @@ def _build_run(db: Session, project_id: int, members: list[BbsMember], title: st
         facts = _active_facts(db, m.id)
         spec = member_spec(m, facts)
         try:
-            rows = generate([spec], settings)
+            rows = generate([spec], settings_for(m) if settings_for else settings)
             mark_accepted(rows, accepted_flags(facts), who)
             done.append((m, spec, rows))
         except SpecError as e:
@@ -651,22 +404,6 @@ def _build_run(db: Session, project_id: int, members: list[BbsMember], title: st
     db.flush()
     _update_totals(db, run)
     return run
-
-
-def create_run(db: Session, project_id: int, member_ids: list[int], title: str | None, user: AuthUser) -> dict:
-    project(db, project_id, write=True)
-    if not member_ids:
-        raise HTTPException(422, "Select at least one member.")
-    members = db.query(BbsMember).filter(BbsMember.id.in_(set(member_ids)),
-                                         BbsMember.project_id == project_id).all()
-    if len(members) != len(set(member_ids)):
-        raise HTTPException(404, "Some selected members aren't in this project.")
-    not_ready = [m.member_code for m in members if m.status != "ready"]
-    if not_ready:
-        raise HTTPException(409, f"Only Ready members can be scheduled. Not ready: {', '.join(sorted(not_ready))}")
-    run = _build_run(db, project_id, members, title, user.id)
-    db.commit()
-    return run_dict(db, run)
 
 
 def drawing_member_ids(db: Session, drawing_id: int) -> list[int]:
@@ -700,35 +437,6 @@ def auto_run(db: Session, drawing_id: int, project_id: int, filename: str, membe
             "skipped": skipped}
 
 
-PROJECT_DRAFT_TITLE = "All drawings"
-
-
-def project_draft(db: Session, project_id: int, user: AuthUser) -> tuple[BbsRun | None, list[dict]]:
-    """One draft BBS of every complete member from all the project's drawings (made fresh each
-    time, replacing the previous one), and the members it couldn't include with what each needs."""
-    project(db, project_id, write=True)
-    for old in db.query(BbsRun).filter_by(project_id=project_id, status="draft", source_drawing_id=None,
-                                          title=PROJECT_DRAFT_TITLE):
-        db.query(BbsBar).filter_by(run_id=old.id).delete()
-        db.delete(old)
-    db.flush()
-    members = db.query(BbsMember).filter_by(project_id=project_id).all()
-    for m in members:
-        refresh_status(db, m)
-    ready = [m for m in members if m.status == "ready"]
-    skipped: list[str] = []
-    run = _build_run(db, project_id, ready, PROJECT_DRAFT_TITLE, user.id, None, skipped) if ready else None
-    failed = {x.split(":")[0] for x in skipped}
-    waiting = [{"member_code": m.member_code, "member_type": m.member_type, "floor_level": m.floor_level,
-                "status": m.status, "missing": m.missing_json or []}
-               for m in _order([m for m in members if m.status != "ready" or m.member_code in failed])]
-    for w in waiting:
-        if w["member_code"] in failed:
-            w["status"] = "partial"
-            w["missing"] = [{"needs": x.split(":", 1)[1].strip(), "typical_sheet_types": []}
-                            for x in skipped if x.split(":")[0] == w["member_code"]]
-    db.commit()
-    return run, waiting
 
 
 def drawing_run_summary(db: Session, drawing_id: int) -> dict | None:
@@ -815,66 +523,7 @@ def run_drawings(db: Session, run: BbsRun) -> list[str]:
     return [d.filename for d in db.query(BbsDrawing).filter(BbsDrawing.id.in_(ids)).order_by(BbsDrawing.filename)]
 
 
-def list_runs(db: Session, project_id: int) -> list[dict]:
-    project(db, project_id)
-    runs = db.query(BbsRun).filter_by(project_id=project_id).order_by(BbsRun.id.desc()).all()
-    names = _user_names(db, [i for r in runs for i in (r.created_by_id, r.approved_by_id)])
-    return [_run_summary(r, names) for r in runs]
-
-
-def _draft_bar(db: Session, bar_id: int) -> tuple[BbsBar, BbsRun]:
-    b = db.get(BbsBar, bar_id)
-    if not b:
-        raise HTTPException(404, "Bar not found")
-    run = get_run(db, b.run_id)
-    project(db, run.project_id, write=True)
-    if run.status != "draft":
-        raise HTTPException(409, f"Revision {run.revision} is {run.status} and locked. "
-                                 "Start a new revision to change it.")
-    return b, run
-
-
 EDITABLE = ("bar_mark", "description", "shape_key", "params", "dia_mm", "nos_per_member")
-
-
-def override_bar(db: Session, bar_id: int, changes: dict, reason_code: str, note: str | None,
-                 user: AuthUser) -> dict:
-    b, run = _draft_bar(db, bar_id)
-    changes = {k: v for k, v in changes.items() if k in EDITABLE and v is not None}
-    if not changes:
-        raise HTTPException(422, f"Nothing to change. Editable: {', '.join(EDITABLE)}")
-    before = {k: (b.params_json if k == "params" else getattr(b, k)) for k in changes}
-    row = bar_dict(b) | changes
-    row["params"] = changes.get("params", b.params_json)
-    try:
-        get_shape(row["shape_key"])
-        new = recompute(row, BbsSettings(**run.settings_snapshot_json))
-    except (ValueError, KeyError, TypeError) as e:
-        raise HTTPException(422, str(e))
-    _correction(db, run.project_id, user, "bar", b.id, ",".join(sorted(changes)), before, changes,
-                reason_code, note)
-    _apply_row(b, new)
-    b.overridden = True
-    _update_totals(db, run)
-    db.commit()
-    return run_dict(db, run)
-
-
-def resolve_flag(db: Session, bar_id: int, code: str, reason_code: str, note: str | None, user: AuthUser) -> dict:
-    """Engineer accepts a 'review' flag. 'error' flags need the value fixed instead."""
-    b, run = _draft_bar(db, bar_id)
-    flags = copy.deepcopy(b.flags_json or [])
-    f = next((x for x in flags if x["code"] == code and not x.get("resolved")), None)
-    if not f:
-        raise HTTPException(404, "No open flag with that code on this bar")
-    if f.get("severity") == "error":
-        raise HTTPException(409, "This needs a corrected value — edit the bar instead.")
-    _correction(db, run.project_id, user, "flag", b.id, code, f, "accepted", reason_code, note)
-    f["resolved"] = {"by": _who(user), "at": datetime.utcnow().isoformat(), "reason_code": reason_code,
-                     "note": note}
-    b.flags_json = flags
-    db.commit()
-    return run_dict(db, run)
 
 
 def approve_run(db: Session, run_id: int, user: AuthUser) -> dict:
@@ -898,34 +547,3 @@ def approve_run(db: Session, run_id: int, user: AuthUser) -> dict:
     return run_dict(db, run)
 
 
-def revise_run(db: Session, run_id: int, user: AuthUser) -> dict:
-    """New draft revision copied from an approved (locked) run."""
-    run = get_run(db, run_id)
-    project(db, run.project_id, write=True)
-    if run.status == "draft":
-        raise HTTPException(409, "This revision is still a draft; edit it directly.")
-    chain = _revision_chain(db, run)
-    if any(r.status == "draft" for r in chain):
-        raise HTTPException(409, "A draft revision already exists for this BBS.")
-    new = BbsRun(project_id=run.project_id, title=run.title, member_ids_json=run.member_ids_json,
-                 member_specs_json=run.member_specs_json, engine_version=ENGINE_VERSION,
-                 settings_snapshot_json=run.settings_snapshot_json, status="draft",
-                 revision=max(r.revision for r in chain) + 1, parent_run_id=run.id,
-                 totals_json=run.totals_json, created_by_id=user.id)
-    db.add(new)
-    db.flush()
-    for b in db.query(BbsBar).filter_by(run_id=run.id).order_by(BbsBar.sort_order):
-        cols = {c.name: getattr(b, c.name) for c in BbsBar.__table__.columns if c.name not in ("id", "run_id")}
-        db.add(BbsBar(run_id=new.id, **copy.deepcopy(cols)))
-    db.commit()
-    return run_dict(db, new)
-
-
-def delete_run(db: Session, run_id: int) -> None:
-    run = get_run(db, run_id)
-    project(db, run.project_id, write=True)
-    if run.status != "draft":
-        raise HTTPException(409, "Approved BBS revisions are kept for the record and can't be deleted.")
-    db.query(BbsBar).filter_by(run_id=run.id).delete()
-    db.delete(run)
-    db.commit()

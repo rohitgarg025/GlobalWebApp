@@ -37,6 +37,7 @@ class _BbsDrawingsTabState extends State<BbsDrawingsTab> {
   final Set<int> _details = {}; // drawings whose reading notes are shown
   final Map<int, int> _versions = {}; // bumped when a drawing is read again, so its BBS reloads
   bool _first = true;
+  bool _projectOpen = true;
 
   @override
   void initState() {
@@ -277,7 +278,10 @@ class _BbsDrawingsTabState extends State<BbsDrawingsTab> {
               ? const Text('No drawings yet.', style: TextStyle(color: kBbsMuted))
               : Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [for (final d in _drawings) _drawingRow(d)],
+                  children: [
+                    if (_drawings.where((d) => d.status == 'done').length >= 2) _projectCard(),
+                    for (final d in _drawings) _drawingRow(d),
+                  ],
                 ),
         ),
       ],
@@ -338,6 +342,65 @@ class _BbsDrawingsTabState extends State<BbsDrawingsTab> {
       ),
     ),
   );
+
+  /// One BBS for all the project's drawings: a beam's span from the framing plan and its bars from
+  /// the detail sheet are one member; each member is calculated with its own drawing's specs.
+  Widget _projectCard() {
+    final done = _drawings.where((d) => d.status == 'done').length;
+    final version = _versions.values.fold<int>(0, (a, b) => a + b);
+    return Container(
+      margin: const EdgeInsets.only(bottom: 12),
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        border: Border.all(color: kBbsAccent),
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'All $done drawings together — one BBS',
+                      style: const TextStyle(fontWeight: FontWeight.w700, color: kBbsInk, fontSize: 15),
+                    ),
+                    const Text(
+                      'Members detailed across several drawings are combined (e.g. span from the framing plan, bars '
+                      'from the beam details).',
+                      style: TextStyle(color: kBbsMuted, fontSize: 13),
+                    ),
+                  ],
+                ),
+              ),
+              FilledButton.tonal(
+                onPressed: () => setState(() => _projectOpen = !_projectOpen),
+                child: Text(_projectOpen ? 'Hide' : 'Show BBS'),
+              ),
+            ],
+          ),
+          if (_projectOpen) ...[
+            const SizedBox(height: 12),
+            BbsDrawingResult(
+              drawingId: widget.projectId,
+              projectId: widget.projectId,
+              catalog: widget.catalog,
+              version: version,
+              onUpload: _pick,
+              loader: BbsApi.projectResult,
+              download: BbsApi.projectXlsx,
+              issue: BbsApi.issueProject,
+              wholeProject: true,
+            ),
+          ],
+        ],
+      ),
+    );
+  }
 
   Widget _drawingRow(BbsDrawing d) {
     final open = _open.contains(d.id);

@@ -1,5 +1,5 @@
-"""BBS drawing upload → convert → read beams → members, with generated DXFs (no company
-drawings in the repo) and a stand-in for ODA File Converter.
+"""BBS drawing upload → convert → read (a stand-in for Claude) → members → the drawing's BBS, with
+generated DXFs (no company drawings in the repo) and a stand-in for ODA File Converter.
 
 Run: python -m unittest discover -s tests
 """
@@ -13,6 +13,10 @@ import textwrap
 import unittest
 from pathlib import Path
 
+import json
+import re
+from types import SimpleNamespace
+
 import ezdxf
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
@@ -21,10 +25,10 @@ from sqlalchemy.orm import sessionmaker
 import app.db.models  # noqa: F401
 from app.db import database
 from app.db.database import Base, get_db
-from app.db.models import AuthUser, BbsRequirement, Drawing, DrawingRevision, Project
+from app.db.models import AuthUser, BbsMember, BbsRequirement, Drawing, DrawingRevision, Project
 from app.main_api import app
 from app.services.auth_deps import get_current_user, get_current_user_modules
-from app.services.bbs import convert, drawings, tasks
+from app.services.bbs import convert, drawings, llm, service, tasks
 from app.services.modules import MODULE_BBS
 
 
@@ -49,6 +53,37 @@ def beam_dxf(depth=450, mark="B-12", top="2-12# Cont.", bottom="3-16# Cont.") ->
     return buf.getvalue().encode()
 
 
+def fake_claude(system, content, schema, max_tokens):
+    """Reads a beam the way Claude would: the mark "B-12(230X450)" and the callouts around it."""
+    sent = json.loads(content[-1]["text"])
+    members = []
+    for i in sent["items"]:
+        m = re.match(r"(B-\d+)\((\d+)X(\d+)\)", i.get("t") or "")
+        if not m:
+            continue
+        h = i["h"]
+        g = lambda role, dia, vals: {"role": role, "dia": dia, "values": [{"field": k, "value": v} for k, v in vals.items()],
+                                     "shape": "none", "end_left": "none", "end_right": "none", "params": [],
+                                     "alternate_cranked": False, "description": role, "assumed_basis": "",
+                                     "source_handles": [h], "confidence": 0.95}
+        members.append({"member_type": "beam", "member_code": m.group(1), "floor_level": "", "count": 1,
+                        "geometry": [{"key": "width", "value_mm": int(m.group(2)), "basis": ""},
+                                     {"key": "depth", "value_mm": int(m.group(3)), "basis": ""},
+                                     {"key": "clear_span", "value_mm": 4000, "basis": ""},
+                                     {"key": "support_left", "value_mm": 230, "basis": ""},
+                                     {"key": "support_right", "value_mm": 230, "basis": ""}],
+                        "groups": [g("top", 12, {"nos": 2}), g("bottom", 16, {"nos": 3}),
+                                   g("stirrup", 8, {"spacing_mm": 150})],
+                        "missing": [], "source_handles": [h], "confidence": 0.95})
+    answer = {"sheet_type": "beam_elevation", "sheet_title": "Beams", "floor_level": "",
+              "notes": {"concrete_grade": "", "concrete_grade_by_member": [], "steel_grade": "", "covers": [],
+                        "lap_table": [], "other": [], "source_handles": []},
+              "members": members, "assumptions": []}
+    return SimpleNamespace(content=[SimpleNamespace(type="text", text=json.dumps(answer))], stop_reason="end_turn",
+                           usage=SimpleNamespace(input_tokens=1000, output_tokens=200, cache_read_input_tokens=0),
+                           model="claude-opus-5-5")
+
+
 class _Base(unittest.TestCase):
     """Throwaway database, file stores and an engineer with the BBS module."""
 
@@ -56,7 +91,8 @@ class _Base(unittest.TestCase):
     def setUpClass(cls):
         cls.tmp = tempfile.mkdtemp()
         cls._env = {k: os.environ.get(k) for k in ("BBS_DIR", "DRAWINGS_DIR", "BBS_LLM_MONTHLY_BUDGET_USD")}
-        os.environ["BBS_LLM_MONTHLY_BUDGET_USD"] = "0"   # rule-based reading unless a test turns Claude on
+        os.environ["BBS_LLM_MONTHLY_BUDGET_USD"] = "100"
+        cls._send, llm._send = llm._send, fake_claude
         os.environ["BBS_DIR"] = str(Path(cls.tmp) / "files")
         os.environ["DRAWINGS_DIR"] = str(Path(cls.tmp) / "register")
         engine = create_engine(f"sqlite:///{cls.tmp}/test.db", connect_args={"check_same_thread": False})
@@ -89,6 +125,7 @@ class _Base(unittest.TestCase):
         app.dependency_overrides.clear()
         database.SessionLocal = cls._session_local
         tasks.EAGER = cls._eager
+        llm._send = cls._send
         for k, v in cls._env.items():
             os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
         shutil.rmtree(cls.tmp, ignore_errors=True)
@@ -97,50 +134,44 @@ class _Base(unittest.TestCase):
         return self.client.post("/api/bbs/projects/1/drawings", data={"floor_level": floor},
                                 files=[("files", f) for f in files])
 
-    def members(self):
-        return {m["member_code"]: m for m in self.client.get("/api/bbs/projects/1/members").json()}
+    def members(self, project_id=1):
+        with self.Session() as s:
+            return {m.member_code: service.member_dict(s, m)
+                    for m in s.query(BbsMember).filter_by(project_id=project_id)}
 
 
 
 class DrawingTests(_Base):
-    def test_1_beam_drawing_becomes_a_ready_member(self):
+    def test_1_drawing_in_bbs_out(self):
         data = beam_dxf()
         r = self.upload(("first-floor.dxf", data))
         self.assertEqual(r.status_code, 201, r.text)
         (d,) = r.json()
-        self.assertEqual((d["status"], d["reused"]), ("done", False))
-        self.assertEqual(d["task"]["status"], "done")
+        self.assertEqual((d["status"], d["reused"], d["task"]["status"]), ("done", False, "done"))
         self.assertEqual(d["members_found"], 1)
-        job = self.client.get(f"/api/bbs/jobs/{d['task']['id']}").json()
-        self.assertEqual((job["stage"], job["progress_pct"]), ("done", 100))
         b12 = self.members()["B12"]
         self.assertEqual((b12["status"], b12["floor_level"], b12["source"]), ("ready", "GF", "drawing"))
-        spec = self.client.get(f"/api/bbs/members/{b12['id']}").json()["spec"]
-        self.assertEqual(spec["geometry"], {"width": 230, "depth": 450, "clear_span": 4000,
-                                            "support_left": 230, "support_right": 230})
-        stirrups = next(g for g in spec["groups"] if g["role"] == "stirrup")
-        self.assertEqual(stirrups["zones"], [{"name": "#8@150c/c", "length_mm": 3900, "spacing_mm": 150}])
-        sheets = self.client.get(f"/api/bbs/drawings/{d['id']}/sheets").json()
-        model = next(s for s in sheets if s["layout_name"] == "Model")
-        self.assertEqual(model["sheet_type"], "beam_elevation")
-        r = self.client.patch(f"/api/bbs/sheets/{model['id']}",
-                              json={"sheet_type": "beam_schedule", "reason_code": "misread"})
-        self.assertEqual(r.json()["corrected"], True)
-
-        # same file again: reused, not processed twice
+        # the drawing's BBS was calculated straight away
+        self.assertEqual((d["bbs"]["status"], d["bbs"]["members"]), ("draft", 1))
+        res = self.client.get(f"/api/bbs/drawings/{d['id']}/result").json()
+        self.assertEqual([m["member_code"] for m in res["members"]], ["B12"])
+        self.assertGreater(res["totals"]["weight_kg"], 0)
+        # same file again: reused, not read (or paid for) twice
         again = self.upload(("copy.dxf", data)).json()[0]
         self.assertEqual((again["reused"], again["id"]), (True, d["id"]))
 
-        # generate straight from the drawing
-        run = self.client.post("/api/bbs/projects/1/runs", json={"member_ids": [b12["id"]]}).json()
-        stir = next(b for b in run["bars"] if b["role"] == "stirrup")
-        self.assertEqual(stir["nos_per_member"], 27)   # ⌈3900/150⌉ + 1
-        self.assertTrue(all(b["source_fact_id"] for b in run["bars"]))
-
-    def test_2_disagreeing_drawing_marks_conflict(self):
-        r = self.upload(("section.dxf", beam_dxf(depth=600)))
-        self.assertEqual(r.json()[0]["status"], "done")
-        self.assertEqual(self.members()["B12"]["status"], "conflict")
+    def test_2_without_claude_the_drawing_fails_clearly_and_can_be_read_again(self):
+        os.environ["BBS_LLM_MONTHLY_BUDGET_USD"] = "0"
+        try:
+            d = self.upload(("no-claude.dxf", beam_dxf(mark="B-77"))).json()[0]
+        finally:
+            os.environ["BBS_LLM_MONTHLY_BUDGET_USD"] = "100"
+        self.assertEqual(d["status"], "failed")
+        self.assertIn("Claude couldn't read this drawing", d["error"])
+        self.assertNotIn("B77", self.members())        # no half (beam-only) BBS
+        r = self.client.post(f"/api/bbs/drawings/{d['id']}/retry").json()
+        self.assertEqual(r["status"], "done")
+        self.assertEqual(self.members()["B77"]["status"], "ready")
 
     def test_rejects_other_files_and_oversize(self):
         r = self.upload(("plan.pdf", b"%PDF-1.4"))

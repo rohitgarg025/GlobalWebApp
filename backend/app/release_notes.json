@@ -1,6 +1,21 @@
 [
   {
     "date": null,
+    "title": "BBS: faster reading, and one BBS from several drawings",
+    "area": "Bar Bending Schedule",
+    "summary": "Drawings are read several parts at a time, so a large sheet takes minutes instead of a quarter of an hour, at the same cost. Each part is read knowing what the drawing's title block and general notes say. When a project has two or more drawings, they also give one combined BBS: a member detailed across drawings (span on the framing plan, bars on the detail sheet) is one member in it.",
+    "sections": [
+      {
+        "heading": "What changes for you",
+        "points": [
+          "An All drawings together card shows the combined BBS, with its own Excel download and Approve and issue.",
+          "If Claude can't read a drawing, the drawing says why and offers Try again. It no longer falls back to reading beams only, which gave an incomplete BBS."
+        ]
+      }
+    ]
+  },
+  {
+    "date": null,
     "title": "BBS: one drawing in, its BBS out",
     "area": "Bar Bending Schedule",
     "summary": "Drop in any structural drawing and it comes back with its bar bending schedule, the specs read from it, the assumptions made and the details missing. There are no BBS settings to fill in any more. Each drawing's grades, covers and lap lengths come from its own general notes, or from another drawing of the project that has the notes. Anything not stated anywhere is assumed to IS standards and listed as an assumption.",

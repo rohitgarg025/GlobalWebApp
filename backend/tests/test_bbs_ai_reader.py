@@ -190,6 +190,17 @@ class ReaderTests(unittest.TestCase):
             return FakeMessage(data, stop)
         llm._send = send
 
+    def members(self, project):
+        from app.db.models import BbsMember
+        from app.services.bbs import service
+        with self.Session() as s:
+            return [service.member_dict(s, m) for m in s.query(BbsMember).filter_by(project_id=project)]
+
+    def bbs_run(self, run_id):
+        from app.services.bbs import service
+        with self.Session() as s:
+            return service.run_dict(s, service.get_run(s, run_id))
+
     def upload(self, project, name, data):
         r = self.client.post(f"/api/bbs/projects/{project}/drawings", files=[("files", (name, data))])
         self.assertEqual(r.status_code, 201, r.text)
@@ -208,7 +219,7 @@ class ReaderTests(unittest.TestCase):
         self.assertIn(h["bars"], {i["h"] for i in sent["items"]})
         self.assertIn("16Φ@200 C/C BOTTOM BOTH WAYS", {i["t"] for i in sent["items"]})
         # member linked with code normalised; the wrong-role group was rejected and reported
-        members = self.client.get("/api/bbs/projects/1/members").json()
+        members = self.members(1)
         (m,) = members
         self.assertEqual((m["member_type"], m["member_code"], m["count"], m["source"]), ("pedestal", "P1", 4, "drawing"))
         self.assertEqual(m["status"], "partial")
@@ -250,15 +261,16 @@ class ReaderTests(unittest.TestCase):
         warns = " ".join(w["message"] for w in d["warnings"])
         self.assertIn("neither cited the drawing nor said how it was estimated", warns)
 
-    def test_falls_back_to_rules_when_claude_fails(self):
+    def test_drawing_fails_clearly_when_claude_fails(self):
         data, h = pedestal_sheet("fails")
 
         def send(*a):
             raise llm.LlmError("Claude isn't configured on the server (ANTHROPIC_API_KEY is not set).")
         llm._send = send
         d = self.upload(2, "c.dxf", data)
-        self.assertEqual(d["status"], "done")
-        self.assertIn("Not read by Claude", " ".join(w["message"] for w in d["warnings"]))
+        self.assertEqual(d["status"], "failed")
+        self.assertIn("ANTHROPIC_API_KEY", d["error"])
+        self.assertIn("Try again", d["error"])
 
     def test_budget_stops_calls(self):
         with self.Session() as s:
@@ -294,7 +306,7 @@ class ReaderTests(unittest.TestCase):
         self.assertEqual([x["sheet"] for x in paper], ["Layout1"])
         self.assertEqual({i["h"] for i in paper[0]["items"]}, {h["title"]})
         self.assertIn("model space in 1 part", " ".join(w["message"] for w in d["warnings"] if w["code"] == "read"))
-        m = next(m for m in self.client.get("/api/bbs/projects/1/members").json() if m["member_code"] == "B701A")
+        m = next(m for m in self.members(1) if m["member_code"] == "B701A")
         self.assertEqual((m["member_type"], m["floor_level"]), ("beam", "B1"))
 
     def test_read_again_replaces_the_earlier_read(self):
@@ -309,10 +321,40 @@ class ReaderTests(unittest.TestCase):
             ai_reader.PROMPT_VERSION = old
         self.assertEqual(r.status_code, 200, r.text)
         self.assertEqual(r.json()["status"], "done")
-        m = next(m for m in self.client.get("/api/bbs/projects/3/members").json() if m["member_code"] == "B701A")
+        m = next(m for m in self.members(3) if m["member_code"] == "B701A")
         self.assertNotEqual(m["status"], "conflict")
         full = self.client.get(f"/api/bbs/members/{m['id']}").json()
         self.assertEqual([g["spacing_mm"] for g in full["spec"]["groups"]], [100])
+
+    def test_notes_first_then_parts_in_parallel_with_the_drawing_context(self):
+        doc = ezdxf.new(setup=True)
+        doc.header["$INSUNITS"] = 4
+        msp = doc.modelspace()
+        for k in range(6):   # six beam details far apart: six parts
+            msp.add_text(f"B-{k + 1}{{300X600}} 3-20# Cont. ctx", dxfattribs={"insert": (k * 60000, 0), "height": 100})
+            msp.add_text("#8@150C/C", dxfattribs={"insert": (k * 60000, -400), "height": 100})
+        doc.layouts.get("Layout1").add_text("GENERAL NOTES: CONCRETE M35", dxfattribs={"insert": (10, 10), "height": 3})
+        buf = io.StringIO()
+        doc.write(buf)
+        notes = {"concrete_grade": "M35", "concrete_grade_by_member": [], "steel_grade": "Fe500D", "covers": [],
+                 "lap_table": [], "other": [], "source_handles": []}
+
+        def send(system, content, schema, max_tokens):
+            sent = json.loads(content[-1]["text"])
+            self.calls.append(sent)
+            return FakeMessage({**TITLE_ONLY, "notes": notes} if sent["space"] == "paper" else TITLE_ONLY)
+        llm._send = send
+        os.environ["BBS_LLM_PARALLEL"] = "3"
+        try:
+            d = self.upload(8, "parallel.dxf", buf.getvalue().encode())
+        finally:
+            os.environ.pop("BBS_LLM_PARALLEL", None)
+        self.assertEqual(d["status"], "done", d)
+        self.assertEqual(self.calls[0]["space"], "paper")                       # notes first
+        model = [c for c in self.calls if c["space"] == "model"]
+        self.assertEqual(len(model), 6)                                         # every part read
+        for c in model:
+            self.assertEqual(c["drawing_context"]["general_notes"]["concrete_grade"], "M35")
 
     def test_large_model_space_is_split_into_legible_parts(self):
         doc = ezdxf.new()
@@ -395,14 +437,14 @@ class ReaderTests(unittest.TestCase):
         self.fake_citing(make)
         d = self.upload(4, "estimate.dxf", data)
         self.assertEqual(d["status"], "done", d)
-        m = next(m for m in self.client.get("/api/bbs/projects/4/members").json() if m["member_code"] == "B701A")
+        m = next(m for m in self.members(4) if m["member_code"] == "B701A")
         self.assertEqual(m["status"], "ready", m)
         # the draft BBS exists without anyone pressing Generate
         bbs = d["bbs"]
         self.assertIsNotNone(bbs, d)
         self.assertEqual((bbs["status"], bbs["members"]), ("draft", 1))
         self.assertGreater(bbs["weight_kg"], 0)
-        run = self.client.get(f"/api/bbs/runs/{bbs['run_id']}").json()
+        run = self.bbs_run(bbs['run_id'])
         self.assertTrue(run["title"].startswith("BBS – estimate"))
         codes = {(b["role"], f["code"]) for b in run["bars"] for f in b["flags"]}
         self.assertIn(("bottom", "assumed"), codes)                 # estimated group
@@ -429,8 +471,10 @@ class ReaderTests(unittest.TestCase):
         finally:
             ai_reader.PROMPT_VERSION = old
         self.assertEqual(again["bbs"]["status"], "draft")
-        runs = self.client.get("/api/bbs/projects/4/runs").json()
-        self.assertEqual(sum(1 for r in runs if (r.get("title") or "").startswith("BBS – estimate")), 1)
+        from app.db.models import BbsRun
+        with self.Session() as s:
+            drafts = s.query(BbsRun).filter(BbsRun.project_id == 4, BbsRun.title.like("BBS – estimate%")).count()
+        self.assertEqual(drafts, 1)
 
     def test_a_member_seen_in_two_parts_is_merged_not_doubled(self):
         from app.services.bbs import drawings  # noqa: F401
@@ -497,7 +541,7 @@ class ReaderTests(unittest.TestCase):
 
         self.fake_citing(make)
         self.upload(6, "attention.dxf", data)
-        ov = self.client.get("/api/bbs/projects/6/overview").json()
+        ov = self.client.get("/api/bbs/projects/6/result").json()
         self.assertGreater(ov["totals"]["weight_kg"], 0)
         self.assertEqual(ov["totals"]["members_ready"], 1)
         kinds = [i["kind"] for i in ov["attention"]]
@@ -522,13 +566,13 @@ class ReaderTests(unittest.TestCase):
                     body["value"] = 5800
                 r = self.client.post(f"/api/bbs/members/{i['member_id']}/confirm", json=body)
                 self.assertEqual(r.status_code, 200, r.text)
-            ov = self.client.get("/api/bbs/projects/6/overview").json()
+            ov = self.client.get("/api/bbs/projects/6/result").json()
             self.assertEqual(ov["to_check"], 0, ov["attention"])
             r = self.client.post("/api/bbs/projects/6/issue")
             self.assertEqual(r.status_code, 200, r.text)
             issued = r.json()["issued"]
             self.assertEqual(issued["revision"], 1)
-            run = self.client.get(f"/api/bbs/runs/{issued['run_id']}").json()
+            run = self.bbs_run(issued['run_id'])
             self.assertEqual(run["status"], "approved")
             top = next(b for b in run["bars"] if b["role"] == "top")
             self.assertEqual(top["params"]["B"], 230 + 5800 + 230 - 2 * 30)   # corrected span, 30 cover each end
@@ -539,7 +583,7 @@ class ReaderTests(unittest.TestCase):
                 self.client.post(f"/api/bbs/drawings/{self.client.get('/api/bbs/projects/6/drawings').json()[0]['id']}/retry")
             finally:
                 ai_reader.PROMPT_VERSION = old
-            ov = self.client.get("/api/bbs/projects/6/overview").json()
+            ov = self.client.get("/api/bbs/projects/6/result").json()
             left = [i for i in ov["attention"] if i["kind"] != "missing"]
             self.assertEqual([i["action"] for i in left], [{"kind": "fact", "fact_id": left[0]["action"]["fact_id"]}]
                              if left else [], left)
@@ -586,7 +630,7 @@ class ReaderTests(unittest.TestCase):
         self.assertIn(["Concrete grade", "M35", "Other drawing of the project",
                        "general notes on GA-notes.dwg"], rows)
         self.assertTrue(any(r[2] == "ASSUMED (IS default)" for r in rows))
-        top = next(b for b in self.client.get(f"/api/bbs/runs/{d['bbs']['run_id']}").json()["bars"]
+        top = next(b for b in self.bbs_run(d['bbs']['run_id'])["bars"]
                    if b["role"] == "stirrup")
         self.assertEqual(top["params"]["A"], 300 - 2 * 40 - 8)          # 40 cover from the notes, not 30
         # issue the drawing's BBS once its assumption is answered
@@ -619,7 +663,7 @@ class ReaderTests(unittest.TestCase):
             service.refresh_status(s, m)
             s.commit()
             mid = m.id
-        ov = self.client.get("/api/bbs/projects/7/overview").json()
+        ov = self.client.get("/api/bbs/projects/7/result").json()
         item = next(i for i in ov["attention"] if i["kind"] == "conflict" and i["member_id"] == mid)
         self.assertIn("depth", item["text"])
         self.assertEqual(sorted(o["label"] for o in item["options"]), ["600 mm (GA.dwg)", "750 mm (Details.dwg)"])

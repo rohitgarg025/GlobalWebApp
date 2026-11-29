@@ -21,9 +21,9 @@ from datetime import datetime
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
-from app.db.models import AuthUser, BbsDrawing, BbsMember, BbsMemberFact, BbsRun
+from app.db.models import AuthUser, BbsBar, BbsDrawing, BbsMember, BbsMemberFact, BbsRun
 from app.services.bbs import service
-from app.services.bbs.calc import SpecError, generate
+from app.services.bbs.calc import BbsSettings, SpecError, generate
 from app.services.bbs.calc.members import ROLE_LABEL
 
 TYPE_PLURAL = {"beam": "beams", "column": "columns", "footing": "footings", "raft": "raft strips",
@@ -64,7 +64,8 @@ def _open(flags: list[dict]) -> list[dict]:
 
 
 def _collect(db: Session, members: list[BbsMember], settings) -> dict:
-    """Engine rows for the members' current specs: totals, per-member weight, and what needs a look."""
+    """Engine rows for the members' current specs: totals, per-member weight, and what needs a look.
+    `settings` is one BbsSettings, or a function giving each member's (its drawing's specs)."""
     by_dia: dict[int, float] = defaultdict(float)
     by_type: dict[str, float] = defaultdict(float)
     items: list[dict] = []
@@ -84,7 +85,7 @@ def _collect(db: Session, members: list[BbsMember], settings) -> dict:
             continue
         spec = service.member_spec(m, facts)
         try:
-            rows = generate([spec], settings)
+            rows = generate([spec], settings(m) if callable(settings) else settings)
         except SpecError as e:
             row["status"], row["problem"] = "partial", str(e)
             continue
@@ -149,16 +150,122 @@ def _issued(db: Session, run: BbsRun | None) -> dict | None:
             "approved_at": service._iso(run.approved_at)}
 
 
-def overview(db: Session, project_id: int) -> dict:
-    """All of a project's members together (the project download)."""
+PROJECT_TITLE = "All drawings"
+
+
+def _project_specs(db: Session, project_id: int, members: list[BbsMember]):
+    """Each member is calculated with the specs of the drawing that describes it (the latest one
+    if several do). Returns (settings for a member, the specs list for the combined BBS)."""
+    from app.services.bbs.specs import drawing_specs
+
+    drawings_by_id = {d.id: d for d in db.query(BbsDrawing).filter_by(project_id=project_id, status="done")}
+    source: dict[int, int] = {}
+    for mid, did in db.query(BbsMemberFact.member_id, BbsMemberFact.source_drawing_id).filter(
+            BbsMemberFact.member_id.in_([m.id for m in members]),
+            BbsMemberFact.status.in_(("active", "conflict")), BbsMemberFact.source_drawing_id.isnot(None)):
+        if did in drawings_by_id:
+            source[mid] = max(source.get(mid, 0), did)
+    per_drawing: dict[int, tuple] = {}
+    for did in set(source.values()):
+        types = {m.member_type for m in members if source.get(m.id) == did}
+        per_drawing[did] = drawing_specs(db, drawings_by_id[did], types)
+    default = BbsSettings()
+
+    def settings_for(m: BbsMember) -> BbsSettings:
+        did = source.get(m.id)
+        return per_drawing[did][0] if did in per_drawing else default
+
+    # one line per distinct spec, naming the drawings it applies to
+    merged: dict[tuple, dict] = {}
+    for did, (_, specs) in sorted(per_drawing.items()):
+        for sp in specs:
+            k = (sp["item"], sp["value"], sp["source"])
+            row = merged.setdefault(k, {**sp, "drawings": []})
+            row["drawings"].append(drawings_by_id[did].filename)
+    specs = []
+    for row in merged.values():
+        if row["source"] != "standard" and len(per_drawing) > 1:
+            row["basis"] = (row["basis"] + " — " if row["basis"] else "") + "for " + ", ".join(row["drawings"])
+        specs.append({k: v for k, v in row.items() if k != "drawings"})
+    return settings_for, specs
+
+
+def project_result(db: Session, project_id: int) -> dict:
+    """All the project's drawings together: one BBS."""
     service.project(db, project_id)
     members = db.query(BbsMember).filter_by(project_id=project_id).all()
-    out = _collect(db, members, service.get_settings(db, project_id))
-    issued = (db.query(BbsRun).filter_by(project_id=project_id, title=service.PROJECT_DRAFT_TITLE, status="approved")
-              .order_by(BbsRun.id.desc()).first())
+    settings_for, specs = _project_specs(db, project_id, members)
+    out = _collect(db, members, settings_for)
+    issued = (db.query(BbsRun).filter_by(project_id=project_id, title=PROJECT_TITLE, source_drawing_id=None,
+                                         status="approved").order_by(BbsRun.id.desc()).first())
+    n = db.query(BbsDrawing).filter_by(project_id=project_id, status="done").count()
     busy = db.query(BbsDrawing).filter(BbsDrawing.project_id == project_id,
                                        BbsDrawing.status.notin_(("done", "failed"))).count()
-    return {"project_id": project_id, **out, "issued": _issued(db, issued), "drawings_busy": busy}
+    return {"project_id": project_id, "filename": f"all {n} drawings", "drawings": n, "drawings_busy": busy,
+            "specs": specs, **out, "issued": _issued(db, issued)}
+
+
+def project_bbs(db: Session, project_id: int, user: AuthUser) -> tuple[BbsRun | None, list[dict], list[dict]]:
+    """A fresh draft of the combined BBS, the members it can't include, and the specs used."""
+    service.project(db, project_id, write=True)
+    for old in db.query(BbsRun).filter_by(project_id=project_id, title=PROJECT_TITLE, source_drawing_id=None,
+                                          status="draft"):
+        db.query(BbsBar).filter_by(run_id=old.id).delete()
+        db.delete(old)
+    db.flush()
+    members = db.query(BbsMember).filter_by(project_id=project_id).all()
+    for m in members:
+        service.refresh_status(db, m)
+    settings_for, specs = _project_specs(db, project_id, members)
+    ready = [m for m in members if m.status == "ready"]
+    skipped: list[str] = []
+    run = service._build_run(db, project_id, ready, PROJECT_TITLE, user.id, None, skipped,
+                             settings_for=settings_for) if ready else None
+    waiting = _waiting(members, skipped)
+    db.commit()
+    return run, waiting, specs
+
+
+def issue_project(db: Session, project_id: int, user: AuthUser) -> dict:
+    run, _, _ = project_bbs(db, project_id, user)
+    if run is None:
+        raise HTTPException(409, "No member is complete yet.")
+    _approve(db, run, db.query(BbsRun).filter_by(project_id=project_id, title=PROJECT_TITLE, source_drawing_id=None,
+                                                 status="approved").all(), user)
+    return project_result(db, project_id)
+
+
+def run_specs(db: Session, run: BbsRun) -> list[dict]:
+    """The specs a stored BBS was calculated with (for its Excel file)."""
+    from app.services.bbs.specs import drawing_specs
+
+    if run.source_drawing_id:
+        d = db.get(BbsDrawing, run.source_drawing_id)
+        return drawing_specs(db, d, {m.get("member_type") for m in run.member_specs_json or []})[1] if d else []
+    members = db.query(BbsMember).filter(BbsMember.id.in_(run.member_ids_json or [])).all()
+    return _project_specs(db, run.project_id, members)[1]
+
+
+def _waiting(members: list[BbsMember], skipped: list[str]) -> list[dict]:
+    failed = {x.split(":")[0] for x in skipped}
+    return [{"member_code": m.member_code, "member_type": m.member_type, "floor_level": m.floor_level,
+             "status": m.status if m.member_code not in failed else "partial",
+             "missing": m.missing_json or [{"needs": x.split(":", 1)[1].strip(), "typical_sheet_types": []}
+                                           for x in skipped if x.split(":")[0] == m.member_code]}
+            for m in service._order([m for m in members if m.status != "ready" or m.member_code in failed])]
+
+
+def _approve(db: Session, run: BbsRun, previous: list[BbsRun], user: AuthUser) -> None:
+    """Lock a fresh draft as the next issued revision; the earlier issued one is superseded."""
+    run.revision = max([r.revision for r in previous] + [0]) + 1
+    for r in previous:
+        r.status = "superseded"
+    db.flush()
+    try:
+        service.approve_run(db, run.id, user)
+    except HTTPException:
+        db.rollback()
+        raise HTTPException(409, "Some rows still need checking — answer the assumptions first.")
 
 
 def drawing_result(db: Session, drawing_id: int) -> dict:
@@ -181,8 +288,8 @@ def drawing_result(db: Session, drawing_id: int) -> dict:
 
 
 def drawing_bbs(db: Session, drawing_id: int, user: AuthUser) -> tuple[BbsRun | None, list[dict], list[dict]]:
-    """A fresh draft BBS of the drawing (its members, its specs) plus the members it can't include
-    and the specs list, for the Excel file."""
+    """A fresh draft of the drawing's BBS (its members, its specs), the members it can't include,
+    and the specs used."""
     from app.services.bbs.specs import drawing_specs
 
     d = db.get(BbsDrawing, drawing_id)
@@ -195,10 +302,7 @@ def drawing_bbs(db: Session, drawing_id: int, user: AuthUser) -> tuple[BbsRun | 
         service.refresh_status(db, m)
     res = service.auto_run(db, d.id, d.project_id, d.filename, ids, user.id)
     _, specs = drawing_specs(db, d, {m.member_type for m in members})
-    failed = {x.split(":")[0] for x in res["skipped"]}
-    waiting = [{"member_code": m.member_code, "member_type": m.member_type, "floor_level": m.floor_level,
-                "status": m.status if m.member_code not in failed else "partial", "missing": m.missing_json or []}
-               for m in service._order([m for m in members if m.status != "ready" or m.member_code in failed])]
+    waiting = _waiting(members, res["skipped"])
     db.commit()
     run = db.get(BbsRun, res["run_id"]) if res["run_id"] else None
     return run, waiting, specs
@@ -209,16 +313,7 @@ def issue_drawing(db: Session, drawing_id: int, user: AuthUser) -> dict:
     run, _, _ = drawing_bbs(db, drawing_id, user)
     if run is None:
         raise HTTPException(409, "No member on this drawing is complete yet.")
-    previous = db.query(BbsRun).filter_by(source_drawing_id=drawing_id, status="approved").all()
-    run.revision = max([r.revision for r in previous] + [0]) + 1
-    for r in previous:
-        r.status = "superseded"
-    db.flush()
-    try:
-        service.approve_run(db, run.id, user)
-    except HTTPException:
-        db.rollback()
-        raise HTTPException(409, "Some rows still need checking — clear the assumptions list first.")
+    _approve(db, run, db.query(BbsRun).filter_by(source_drawing_id=drawing_id, status="approved").all(), user)
     return drawing_result(db, drawing_id)
 
 
@@ -365,22 +460,3 @@ def choose(db: Session, member_id: int, body: dict, user: AuthUser) -> dict:
     service.refresh_status(db, m)
     db.commit()
     return {"ok": True}
-
-
-def issue(db: Session, project_id: int, user: AuthUser) -> dict:
-    """Approve the project's BBS as it stands: a fresh run of every complete member, locked."""
-    run, waiting = service.project_draft(db, project_id, user)
-    if run is None:
-        raise HTTPException(409, "No member is complete yet.")
-    previous = (db.query(BbsRun).filter_by(project_id=project_id, title=service.PROJECT_DRAFT_TITLE,
-                                           status="approved").all())
-    run.revision = max([r.revision for r in previous] + [0]) + 1
-    for r in previous:
-        r.status = "superseded"
-    db.flush()
-    try:
-        service.approve_run(db, run.id, user)
-    except HTTPException:
-        db.rollback()
-        raise HTTPException(409, "Some rows still need checking — clear the Needs attention list first.")
-    return overview(db, project_id)

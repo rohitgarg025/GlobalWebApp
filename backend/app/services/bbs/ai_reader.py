@@ -25,11 +25,11 @@ from sqlalchemy.orm import Session
 from app.db.models import BbsDrawing, BbsMember, BbsMemberFact, BbsSheet
 from app.services.bbs import llm, service
 from app.services.bbs.calc.members import GEOMETRY, ROLE_LABEL, ROLES, RebarGroup
-from app.services.bbs.calc.settings import STANDARD_DIAS, BbsSettings
+from app.services.bbs.calc.settings import STANDARD_DIAS
 
 log = logging.getLogger(__name__)
 
-PROMPT_VERSION = "read-sheet-4"
+PROMPT_VERSION = "read-sheet-5"
 MAX_ITEMS = 2500        # texts + dimensions per call; bigger parts are split further
 LONG_EDGE_PX = 1568
 # a part's long side is at most this many text heights (text ≈ 5 px in the image; the text itself is sent as data)
@@ -108,9 +108,11 @@ concrete grade (as × dia) and anything else that changes detailing.
 7. Chairs and other site practice are added by the engine — do not report them.
 8. Bar-group numbers go in "values" as {{field, value}} pairs — include only the fields the sheet gives or \
 you estimated under rule 3 (plus_one: 1 or 0). Choices not shown are "none"; grades not stated are "".
-9. confidence: 0.95 when read directly and unambiguously, 0.75 when you had to associate text with geometry \
+9. drawing_context (when given) is what the drawing's title block and general notes say: use it (grades,
+covers, laps, floor) but cite only handles from this part's items.
+10. confidence: 0.95 when read directly and unambiguously, 0.75 when you had to associate text with geometry \
 by position or estimated it from clear evidence, 0.5 or less when unsure.
-10. You see one part of a larger drawing. Report every member whose bars or size appear in this part, even \
+11. You see one part of a larger drawing. Report every member whose bars or size appear in this part, even \
 if its other details are elsewhere (another part fills them in under the same mark).
 
 Member types and geometry keys (mm):
@@ -483,11 +485,29 @@ def drawing_budget() -> float:
         return 5.0
 
 
+def parallel_calls() -> int:
+    try:
+        return max(1, int(os.getenv("BBS_LLM_PARALLEL", "4")))
+    except ValueError:
+        return 4
+
+
+def _context(notes: dict, titles: list[str], floor: str) -> dict:
+    """What the rest of the drawing says, given to every part so Claude reads it as one sheet."""
+    keep = {k: notes[k] for k in ("concrete_grade", "steel_grade", "concrete_grade_by_member", "covers",
+                                  "lap_table") if notes.get(k)}
+    return {"sheet_titles": titles[:5], "floor": floor, "general_notes": keep}
+
+
 def read_drawing(db: Session, d: BbsDrawing, doc, sheets_by_layout: dict[str, BbsSheet], floor: str,
                  progress=None) -> dict:
-    """Claude reads the useful parts of the drawing, most useful first, until the per-drawing budget is
-    reached. Returns {"members": n, "member_ids": [...], "notes": {...}, "warnings": [...], "info": [...]}.
-    Raises llm.LlmError when Claude reading isn't available (the caller falls back to rules)."""
+    """Claude reads the drawing: first its title block and general notes (paper layouts), then the
+    model-space parts — several at once, busiest first, each told what the notes and title say —
+    until the per-drawing budget is reached.
+    Returns {"members": n, "member_ids": [...], "notes": {...}, "warnings": [...], "info": [...]}.
+    Raises llm.LlmError when Claude can't be used at all."""
+    from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+
     from sqlalchemy import func
 
     from app.db.models import BbsLlmCall
@@ -505,28 +525,84 @@ def read_drawing(db: Session, d: BbsDrawing, doc, sheets_by_layout: dict[str, Bb
     useful.sort(key=lambda p: (p.window is not None, -relevance(p)))   # paper notes first, then busiest
     budget = drawing_budget()
     first_call = db.query(func.coalesce(func.max(BbsLlmCall.id), 0)).scalar() or 0
-    warnings: list[str] = []
-    notes: dict = {}
-    found: list[tuple] = []
-    titled: set[str] = set()
-    for n, part in enumerate(useful):
-        spent = float(db.query(func.coalesce(func.sum(BbsLlmCall.cost_usd), 0))
-                      .filter(BbsLlmCall.drawing_id == d.id, BbsLlmCall.id > first_call).scalar() or 0)
-        if budget > 0 and spent >= budget:
-            left = useful[n:]
-            info.append(f"Stopped at USD {spent:.2f} (limit USD {budget:g} per drawing): {len(left)} less busy "
-                        f"part{'s' * (len(left) != 1)} not read. Raise BBS_LLM_DRAWING_BUDGET_USD to read them.")
-            break
-        if progress:
-            progress(n + 1, len(useful))
+    total = len(useful)
+
+    def spent() -> float:
+        return float(db.query(func.coalesce(func.sum(BbsLlmCall.cost_usd), 0))
+                     .filter(BbsLlmCall.drawing_id == d.id, BbsLlmCall.id > first_call).scalar() or 0)
+
+    def request(part: Part, context: dict | None) -> tuple[str, bytes | None, set]:
         items = [{k: v for k, v in i.items() if k != "ht"} for i in part.items]
         image = _render(doc, [e for e in msp if _inside(e, part.window)], part.window) if part.window else None
-        text = json.dumps({"sheet": part.sheet, "space": "model" if part.window else "paper",
-                           "part": f"{part.index} of {part.of}", "units_to_mm": scale_mm,
-                           "floor_given_at_upload": floor, "items": items}, ensure_ascii=False)
-        answer = llm.read_json(db, purpose="read_sheet", prompt_version=PROMPT_VERSION, system=SYSTEM, text=text,
-                               image_png=image, schema=OUTPUT_SCHEMA, project_id=d.project_id, drawing_id=d.id)
-        known = {i["h"] for i in items}
+        payload = {"sheet": part.sheet, "space": "model" if part.window else "paper",
+                   "part": f"{part.index} of {part.of}", "units_to_mm": scale_mm,
+                   "floor_given_at_upload": floor, "items": items}
+        if context:
+            payload["drawing_context"] = context
+        return json.dumps(payload, ensure_ascii=False), image, {i["h"] for i in items}
+
+    def prepare(text: str, image: bytes | None) -> llm.Request:
+        return llm.prepare(db, purpose="read_sheet", prompt_version=PROMPT_VERSION, system=SYSTEM, text=text,
+                           image_png=image, schema=OUTPUT_SCHEMA, project_id=d.project_id, drawing_id=d.id)
+
+    answers: dict[int, tuple[dict, set]] = {}
+    errors: list[str] = []
+    # 1. title block and general notes first, so every model part knows the grades, covers and title
+    paper = [k for k, p in enumerate(useful) if not p.window]
+    for k in paper:
+        text, image, known = request(useful[k], None)
+        req = prepare(text, image)
+        answers[k] = (llm.record(db, req, req.send()), known)
+        if progress:
+            progress(len(answers), total)
+    notes: dict = {}
+    for a, _ in answers.values():
+        _merge_notes(notes, a.get("notes") or {})
+    titles = [a.get("sheet_title") for a, _ in answers.values() if a.get("sheet_title")]
+    context = _context(notes, titles, floor)
+
+    # 2. the model-space parts, several Claude calls at once. Only the API call runs in the worker
+    # threads; images are rendered (the renderer isn't thread-safe), and the cache, budget and cost
+    # log handled, here.
+    model = [k for k, p in enumerate(useful) if p.window]
+    stopped_at = None
+    with ThreadPoolExecutor(max_workers=parallel_calls()) as pool:
+        pending: dict = {}
+        queue = list(model)
+        while queue or pending:
+            while queue and len(pending) < parallel_calls():
+                if budget > 0 and spent() >= budget:
+                    stopped_at = len(queue)
+                    queue = []
+                    break
+                k = queue.pop(0)
+                text, image, known = request(useful[k], context)
+                req = prepare(text, image)
+                pending[pool.submit(req.send)] = (k, req, known)
+            if not pending:
+                break
+            done, _ = wait(list(pending), return_when=FIRST_COMPLETED)
+            for f in done:
+                k, req, known = pending.pop(f)
+                try:
+                    answers[k] = (llm.record(db, req, f.result()), known)
+                except llm.LlmError as e:
+                    errors.append(str(e))
+                if progress:
+                    progress(len(answers) + len(errors), total)
+    if errors and not any(useful[k].window for k in answers):
+        raise llm.LlmError(errors[0])
+    if errors:
+        info.append(f"{len(errors)} part(s) couldn't be read ({errors[0]}); press Read again to retry them.")
+    if stopped_at:
+        info.append(f"Stopped at USD {spent():.2f} (limit USD {budget:g} per drawing): {stopped_at} less busy "
+                    f"part{'s' * (stopped_at != 1)} not read. Raise BBS_LLM_DRAWING_BUDGET_USD to read them.")
+
+    warnings: list[str] = []
+    found: list[tuple] = []
+    titled: set[str] = set()
+    for k in sorted(answers):
+        part, (answer, known) = useful[k], answers[k]
         row = sheets_by_layout.get(part.row)
         if row is not None and part.row not in titled and (answer.get("members") or not part.window):
             titled.add(part.row)
@@ -536,7 +612,7 @@ def read_drawing(db: Session, d: BbsDrawing, doc, sheets_by_layout: dict[str, Bb
             row.confidence = max(row.confidence or 0, 0.85)
         _merge_notes(notes, answer.get("notes") or {})
         for m in answer.get("members") or []:
-            found.append((m, row, known, n))
+            found.append((m, row, known, k))
         label = part.sheet if part.of == 1 else f"{part.sheet} part {part.index}"
         warnings += [f"{label}: {a}" for a in (answer.get("assumptions") or [])][:20]
     ids = link(db, d, found, floor, warnings)
@@ -552,35 +628,6 @@ def _merge_notes(acc: dict, n: dict) -> None:
         for v in n.get(k) or []:
             if v not in acc[k]:
                 acc[k].append(v)
-
-
-def suggested_settings(notes: dict, current: BbsSettings) -> dict:
-    """Project settings changes the drawing's general notes call for (validated; unknown values dropped)."""
-    out: dict = {}
-    def grade(g):
-        g = (g or "").upper().replace("-", "").replace(" ", "")
-        return g if g.startswith("M") else None
-    if (g := grade(notes.get("concrete_grade"))) and g != current.concrete_grade:
-        out["concrete_grade"] = g
-    st = (notes.get("steel_grade") or "").replace(" ", "")
-    if st:
-        st = st[:2].capitalize() + st[2:].upper() if st.lower().startswith("fe") else st
-        if st != current.steel_grade:
-            out["steel_grade"] = st
-    by = {x["member_type"]: grade(x["grade"]) for x in notes.get("concrete_grade_by_member") or [] if grade(x["grade"])}
-    if by:
-        out["concrete_grade_by_type"] = {**current.concrete_grade_by_type, **by}
-    covers = {x["member_type"]: x["cover_mm"] for x in notes.get("covers") or [] if x.get("cover_mm")}
-    if covers:
-        out["cover_mm"] = {**current.cover_mm, **covers}
-    laps = {grade(x["grade"]): x["factor_d"] for x in notes.get("lap_table") or [] if grade(x["grade"])}
-    if laps:
-        out["lap_rule"] = {**current.lap_rule.model_dump(), "mode": "table", "table": laps}
-    try:
-        BbsSettings(**{**current.model_dump(), **out})
-    except ValidationError:
-        return {k: v for k, v in out.items() if k in ("cover_mm", "lap_rule")}
-    return out
 
 
 def _group(raw: dict, member_type: str, known: set[str], code: str, warnings: list[str]) -> tuple[dict, list] | None:
