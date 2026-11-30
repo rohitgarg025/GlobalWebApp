@@ -120,7 +120,64 @@ class PmActivity(Base):
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
     created_by = Column(String)
+    # Progress, cached from the latest PmProgressEntry so the grid and Gantt read one row.
+    actual_start = Column(Date)
+    actual_finish = Column(Date)
+    percent_complete = Column(Float)
+    qty_done = Column(Float)
     __table_args__ = (UniqueConstraint("project_id", "code"),)
+
+
+class PmProgressEntry(Base):
+    """Cumulative progress of one activity as of a date (one entry per activity per date)."""
+    __tablename__ = "pm_progress_entries"
+    id = Column(Integer, primary_key=True)
+    project_id = Column(Integer, ForeignKey("projects.id"), nullable=False)
+    activity_id = Column(Integer, ForeignKey("pm_activities.id"), nullable=False)
+    as_of_date = Column(Date, nullable=False)
+    percent_complete = Column(Float, nullable=False, default=0)
+    qty_done = Column(Float)
+    remarks = Column(Text)
+    created_by = Column(String)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    __table_args__ = (UniqueConstraint("activity_id", "as_of_date"),)
+
+
+class PmScheduleRevision(Base):
+    """Rev 0 is the frozen baseline; later revisions are published with a reason.
+
+    A draft revision is open while the plan is being revised; publishing snapshots the plan."""
+    __tablename__ = "pm_schedule_revisions"
+    id = Column(Integer, primary_key=True)
+    project_id = Column(Integer, ForeignKey("projects.id"), nullable=False)
+    rev_no = Column(Integer, nullable=False)
+    status = Column(String, nullable=False, default="published")  # draft | published
+    reason = Column(Text)
+    created_by = Column(String)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    published_at = Column(DateTime)
+    __table_args__ = (UniqueConstraint("project_id", "rev_no"),)
+
+
+class PmRevisionActivity(Base):
+    """Snapshot of one schedule row as it was in a published revision."""
+    __tablename__ = "pm_revision_activities"
+    id = Column(Integer, primary_key=True)
+    revision_id = Column(Integer, ForeignKey("pm_schedule_revisions.id"), nullable=False)
+    activity_id = Column(Integer, nullable=False)  # no FK: the row may be deleted later
+    code = Column(String, nullable=False)
+    name = Column(String, nullable=False)
+    row_type = Column(String, nullable=False)
+    parent_id = Column(Integer)
+    floor_id = Column(Integer)
+    duration_days = Column(Integer, nullable=False)
+    start_date = Column(Date, nullable=False)
+    finish_date = Column(Date, nullable=False)
+    start_mode = Column(String, nullable=False)
+    quantity = Column(Float)
+    unit = Column(String)
+    sort_order = Column(Integer, nullable=False, default=0)
+    predecessors = Column(JSON().with_variant(JSONB(), "postgresql"))  # [{id, type, lag}]
 
 
 class PmCodeCounter(Base):
