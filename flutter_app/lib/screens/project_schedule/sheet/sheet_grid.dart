@@ -136,8 +136,10 @@ class SheetGridState extends State<SheetGrid> {
     }
   }
 
-  /// Columns up to and including Name stay put when the rest scroll sideways.
-  int get _frozenCount => c.nameColIndex + 1;
+  /// Columns up to and including Name stay put when the rest scroll sideways, unless the
+  /// grid is too narrow for that (a phone), when only the row numbers stay.
+  int get _frozenCount => _freezeNames ? c.nameColIndex + 1 : 0;
+  bool _freezeNames = true;
 
   // ─── Clipboard ──────────────────────────────────────────────────────────
 
@@ -568,8 +570,12 @@ class SheetGridState extends State<SheetGrid> {
   // ─── Build ──────────────────────────────────────────────────────────────
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => LayoutBuilder(builder: (context, box) => _build(box.maxWidth));
+
+  Widget _build(double maxWidth) {
     final cols = c.columns;
+    final namesW = kGutterW + cols.take(c.nameColIndex + 1).fold<double>(0, (w, s) => w + s.width);
+    _freezeNames = maxWidth >= namesW + 160;
     final frozen = _frozenCount;
     final frozenW = kGutterW + cols.take(frozen).fold<double>(0, (w, s) => w + s.width);
     final restW = cols.skip(frozen).fold<double>(0, (w, s) => w + s.width);

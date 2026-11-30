@@ -503,68 +503,98 @@ class _ProjectScheduleScreenState extends State<ProjectScheduleScreen> {
   }
 
   Widget _header() {
-    final compact = MediaQuery.sizeOf(context).width < 1180;
+    final width = MediaQuery.sizeOf(context).width;
+    final compact = width < 1180;
+    final narrow = width < 720;
+    final title = Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Container(
+          padding: const EdgeInsets.all(8),
+          decoration: BoxDecoration(
+            color: _kBrand.withValues(alpha: 0.1),
+            borderRadius: BorderRadius.circular(8),
+          ),
+          child: const Icon(Icons.timeline, color: _kBrand, size: 22),
+        ),
+        const SizedBox(width: 12),
+        const Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Project Schedule',
+              style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700, color: Color(0xFF1A1A2E)),
+            ),
+            Text(
+              'Type it like Excel, track it like MS Project',
+              style: TextStyle(fontSize: 12, color: Colors.grey),
+            ),
+          ],
+        ),
+      ],
+    );
+    final picker = _ProjectDropdown(
+      projects: _projects,
+      selected: _project,
+      onChanged: (p) {
+        if (p != null && p.id != _project?.id) _selectProject(p);
+      },
+    );
+    final actions = <Widget>[
+      if (_project != null) ...[
+        _headerButton(
+          compact: compact,
+          icon: Icons.upload_file,
+          label: 'Import Excel',
+          tooltip: 'Import a schedule from Excel or an MS Project Excel export',
+          onPressed: _busy || _sheet.readOnly ? null : _import,
+        ),
+        const SizedBox(width: 8),
+        _headerButton(
+          compact: compact,
+          icon: Icons.download_outlined,
+          label: 'Export Excel',
+          tooltip: 'Export the schedule and Gantt to Excel',
+          onPressed: _busy || _sheet.rows.isEmpty ? null : _export,
+        ),
+        const SizedBox(width: 4),
+        IconButton(
+          tooltip: 'Keyboard shortcuts',
+          onPressed: _showShortcuts,
+          icon: Icon(Icons.keyboard_outlined, color: Colors.grey.shade700),
+        ),
+      ],
+    ];
+    if (narrow) {
+      // Phones: the title on its own line, the project picker and buttons below it.
+      return Container(
+        color: Colors.white,
+        padding: const EdgeInsets.fromLTRB(16, 12, 16, 6),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            title,
+            const SizedBox(height: 6),
+            Row(
+              children: [
+                Expanded(child: picker),
+                ...actions,
+              ],
+            ),
+          ],
+        ),
+      );
+    }
     return Container(
       color: Colors.white,
       padding: const EdgeInsets.fromLTRB(24, 16, 24, 10),
       child: Row(
         children: [
-          Container(
-            padding: const EdgeInsets.all(8),
-            decoration: BoxDecoration(
-              color: _kBrand.withValues(alpha: 0.1),
-              borderRadius: BorderRadius.circular(8),
-            ),
-            child: const Icon(Icons.timeline, color: _kBrand, size: 22),
-          ),
-          const SizedBox(width: 12),
-          const Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                'Project Schedule',
-                style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700, color: Color(0xFF1A1A2E)),
-              ),
-              Text(
-                'Type it like Excel, track it like MS Project',
-                style: TextStyle(fontSize: 12, color: Colors.grey),
-              ),
-            ],
-          ),
+          title,
           const SizedBox(width: 24),
-          Flexible(
-            child: _ProjectDropdown(
-              projects: _projects,
-              selected: _project,
-              onChanged: (p) {
-                if (p != null && p.id != _project?.id) _selectProject(p);
-              },
-            ),
-          ),
+          Flexible(child: picker),
           const Spacer(),
-          if (_project != null) ...[
-            _headerButton(
-              compact: compact,
-              icon: Icons.upload_file,
-              label: 'Import Excel',
-              tooltip: 'Import a schedule from Excel or an MS Project Excel export',
-              onPressed: _busy || _sheet.readOnly ? null : _import,
-            ),
-            const SizedBox(width: 8),
-            _headerButton(
-              compact: compact,
-              icon: Icons.download_outlined,
-              label: 'Export Excel',
-              tooltip: 'Export the schedule and Gantt to Excel',
-              onPressed: _busy || _sheet.rows.isEmpty ? null : _export,
-            ),
-            const SizedBox(width: 4),
-            IconButton(
-              tooltip: 'Keyboard shortcuts',
-              onPressed: _showShortcuts,
-              icon: Icon(Icons.keyboard_outlined, color: Colors.grey.shade700),
-            ),
-          ],
+          ...actions,
         ],
       ),
     );
