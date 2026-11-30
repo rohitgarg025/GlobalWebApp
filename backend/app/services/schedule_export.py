@@ -22,18 +22,37 @@ GRID = "E2E5EA"
 DAILY_LIMIT_DAYS = 120
 
 TABLE_COLS = [
-    ("WBS", 8),
+    ("ID", 7),
+    ("WBS", 7),
     ("Type", 9),
-    ("Floor", 8),
+    ("Floor", 12),
     ("Name", 40),
     ("Days", 7),
     ("Start", 12),
     ("Finish", 12),
-    ("Predecessor", 26),
-    ("Lag", 6),
+    ("Predecessors", 16),
     ("Qty", 9),
     ("Unit", 7),
+    ("% Complete", 9),
+    ("Qty Done", 9),
+    ("Actual Start", 12),
+    ("Actual Finish", 12),
+    ("Baseline Start", 12),
+    ("Baseline Finish", 12),
+    ("Variance (d)", 9),
 ]
+DONE = "003D7A"
+
+
+def predecessor_text(p: dict) -> str:
+    """MS Project style: A003, A003SS, A003FS+2, A003FF-1."""
+    text = p.get("code") or str(p.get("id"))
+    kind, lag = p.get("type") or "FS", p.get("lag") or 0
+    if kind != "FS" or lag:
+        text += kind
+    if lag:
+        text += f"{lag:+d}"
+    return text
 
 
 def _tree(activities: list[dict]) -> list[tuple[dict, int, str, bool]]:
@@ -79,12 +98,6 @@ def export_schedule(db: Session, project_id: int) -> tuple[bytes, str]:
     project = data["project"]
     activities = data["activities"]
     rows = _tree(activities)
-    # COD is internal-only; users identify activities by name (+ floor).
-    label_by_id = {
-        a["id"]: f'{a["name"]} · {a["floor_name"]}' if a.get("floor_name") else a["name"]
-        for a in activities
-    }
-
     dated_rows = [r for r in rows if r[3]]
     if dated_rows:
         min_d = min(_d(r[0]["start_date"]) for r in dated_rows)
@@ -113,6 +126,7 @@ def export_schedule(db: Session, project_id: int) -> tuple[bytes, str]:
     header_fill = PatternFill("solid", fgColor=HEADER_BG)
     bar_fill = PatternFill("solid", fgColor=BRAND)
     group_bar_fill = PatternFill("solid", fgColor=GROUP)
+    done_fill = PatternFill("solid", fgColor=DONE)
     group_row_fill = PatternFill("solid", fgColor=GROUP_ROW_BG)
 
     # Title
@@ -162,7 +176,9 @@ def export_schedule(db: Session, project_id: int) -> tuple[bytes, str]:
         r = first_data + r_i
         g = a["row_type"] == "group"
         start, finish = _d(a["start_date"]), _d(a["finish_date"])
+        pct = a.get("percent_complete")
         values = [
+            a["code"],
             wbs,
             "Group" if g else "Activity",
             a.get("floor_name") or "",
@@ -170,11 +186,20 @@ def export_schedule(db: Session, project_id: int) -> tuple[bytes, str]:
             a["duration_days"] if has_dates else None,
             start if has_dates else None,
             finish if has_dates else None,
-            label_by_id.get(a["predecessor_id"], "") if a["predecessor_id"] else "",
-            a["lag_days"] if a["predecessor_id"] else None,
+            ", ".join(predecessor_text(p) for p in a.get("predecessors") or []),
             a["quantity"],
             a["unit"] or "",
+            pct,
+            None if g else a.get("qty_done"),
+            _d(a.get("actual_start")),
+            _d(a.get("actual_finish")),
+            _d(a.get("baseline_start")),
+            _d(a.get("baseline_finish")),
+            a.get("variance_days"),
         ]
+        done_until = None
+        if has_dates and pct:
+            done_until = start + timedelta(days=round(((finish - start).days + 1) * pct / 100) - 1)
         for c, v in enumerate(values, start=1):
             cell = ws.cell(row=r, column=c, value=v)
             cell.border = border
@@ -190,7 +215,12 @@ def export_schedule(db: Session, project_id: int) -> tuple[bytes, str]:
             cell = ws.cell(row=r, column=first_tl_col + i)
             cell.border = border
             if has_dates and start <= b_end and finish >= b_start:
-                cell.fill = group_bar_fill if g else bar_fill
+                if g:
+                    cell.fill = group_bar_fill
+                elif done_until is not None and b_start <= done_until:
+                    cell.fill = done_fill
+                else:
+                    cell.fill = bar_fill
             elif g:
                 cell.fill = group_row_fill
 
