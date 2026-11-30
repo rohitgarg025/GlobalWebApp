@@ -1,20 +1,26 @@
+import 'dart:async';
 import 'dart:math' as math;
+
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
+
 import '../../services/download_service.dart' show downloadFileOnWeb;
 import '../../services/project_api.dart';
 import '../../services/schedule_api.dart';
-
-part 'schedule_grid.dart';
-part 'gantt_painters.dart';
+import 'schedule_gantt.dart';
+import 'schedule_import_dialog.dart';
+import 'sheet/parsers.dart';
+import 'sheet/sheet_controller.dart';
+import 'sheet/sheet_grid.dart';
 
 const Color _kBrand = Color(0xFF0066CC);
-const Color _kGroup = Color(0xFF1A1A2E);
 const Color _kError = Color(0xFFD32F2F);
-const double _kRowH = 44.0;
-const double _kGanttHeaderH = 40.0;
-const double _kPxPerDay = 22.0;
+const Color _kAmber = Color(0xFFB45309);
+const double _kRowH = 30.0;
+const double _kHeaderH = 36.0;
 const double _kSplitterW = 6.0;
+
+enum _SaveState { idle, saving, saved, failed }
 
 class ProjectScheduleScreen extends StatefulWidget {
   const ProjectScheduleScreen({super.key});
@@ -24,78 +30,60 @@ class ProjectScheduleScreen extends StatefulWidget {
 }
 
 class _ProjectScheduleScreenState extends State<ProjectScheduleScreen> {
+  final _sheet = SheetController();
+  final _gridKey = GlobalKey<SheetGridState>();
+
   List<Project> _projects = [];
-  Project? _selectedProject;
-  List<PmActivity> _activities = [];
-  List<ProjectFloor> _floors = [];
+  Project? _project;
+  ScheduleState _state = const ScheduleState();
+  int? _compareRevId;
+  int? _compareRevNo;
+  ScheduleRevision? _viewing; // a read-only published revision
   bool _loading = false;
-  String? _error;
-  String? _gridError;
+  String? _loadError;
+
+  _SaveState _save = _SaveState.idle;
+  String? _saveError;
+  Timer? _debounce;
+  bool _saveRunning = false;
+  bool _saveAgain = false;
+  int _seenChange = 0;
+
+  bool _busy = false; // import / export / revision actions
   bool _showMobileChart = false;
+  double _gridWidth = 760;
 
-  double _tableWidth = 620;
-  final Set<int> _collapsed = {};
-  int? _editingId;
-  int? _addToGroupId; // group whose inline "add activity" row is open
-  bool _exporting = false;
-  final _newRowKey = GlobalKey<_EditableRowState>();
-
-  // Sync scroll controllers
-  final _tableVertCtrl = ScrollController();
-  // Explicit controller: a Scrollbar without one falls back to the
-  // PrimaryScrollController, which isn't attached here and asserts mid-drag.
-  final _tableHorzCtrl = ScrollController();
-  final _tableListKey = GlobalKey();
-
-  // Row drag state
-  int? _dragId;
-  _DropHint? _dropHint;
-  final _ganttVertCtrl = ScrollController();
-  bool _isSyncing = false;
+  final _gridVert = ScrollController();
+  final _ganttVert = ScrollController();
+  bool _syncing = false;
 
   @override
   void initState() {
     super.initState();
-    _tableVertCtrl.addListener(_onTableScroll);
-    _ganttVertCtrl.addListener(_onGanttScroll);
+    _gridVert.addListener(() => _sync(_gridVert, _ganttVert));
+    _ganttVert.addListener(() => _sync(_ganttVert, _gridVert));
+    _sheet.addListener(_onSheetChanged);
     _loadProjects();
   }
 
   @override
   void dispose() {
-    _tableVertCtrl.removeListener(_onTableScroll);
-    _ganttVertCtrl.removeListener(_onGanttScroll);
-    _tableVertCtrl.dispose();
-    _tableHorzCtrl.dispose();
-    _ganttVertCtrl.dispose();
+    _debounce?.cancel();
+    _sheet.removeListener(_onSheetChanged);
+    _sheet.dispose();
+    _gridVert.dispose();
+    _ganttVert.dispose();
     super.dispose();
   }
 
-  void _onTableScroll() {
-    if (_isSyncing) return;
-    _isSyncing = true;
-    if (_ganttVertCtrl.hasClients) {
-      final offset = _tableVertCtrl.offset.clamp(
-        0.0,
-        _ganttVertCtrl.position.maxScrollExtent,
-      );
-      _ganttVertCtrl.jumpTo(offset);
-    }
-    _isSyncing = false;
+  void _sync(ScrollController from, ScrollController to) {
+    if (_syncing || !to.hasClients || !from.hasClients) return;
+    _syncing = true;
+    to.jumpTo(from.offset.clamp(0.0, to.position.maxScrollExtent));
+    _syncing = false;
   }
 
-  void _onGanttScroll() {
-    if (_isSyncing) return;
-    _isSyncing = true;
-    if (_tableVertCtrl.hasClients) {
-      final offset = _ganttVertCtrl.offset.clamp(
-        0.0,
-        _tableVertCtrl.position.maxScrollExtent,
-      );
-      _tableVertCtrl.jumpTo(offset);
-    }
-    _isSyncing = false;
-  }
+  // ─── Loading ──────────────────────────────────────────────────────────────
 
   Future<void> _loadProjects() async {
     try {
@@ -104,119 +92,421 @@ class _ProjectScheduleScreenState extends State<ProjectScheduleScreen> {
     } catch (_) {}
   }
 
-  Future<void> _loadSchedule() async {
-    if (_selectedProject == null) return;
-    final projectId = _selectedProject!.id;
+  Future<void> _selectProject(Project p) async {
+    if (!await _flushBeforeLeaving()) return;
     setState(() {
-      _loading = _activities.isEmpty;
-      _error = null;
+      _project = p;
+      _viewing = null;
+      _compareRevId = null;
+      _save = _SaveState.idle;
+      _saveError = null;
+    });
+    await _reload();
+  }
+
+  Future<void> _reload() async {
+    final p = _project;
+    if (p == null) return;
+    setState(() {
+      _loading = true;
+      _loadError = null;
     });
     try {
       final results = await Future.wait([
-        ScheduleApi.getSchedule(projectId),
-        ProjectApi.listFloors(projectId),
+        ScheduleApi.getSchedule(p.id, compareRevId: _compareRevId),
+        ProjectApi.listFloors(p.id),
       ]);
-      if (mounted) {
-        setState(() {
-          _activities = results[0] as List<PmActivity>;
-          _floors = results[1] as List<ProjectFloor>;
-        });
-      }
+      if (!mounted) return;
+      final data = results[0] as ScheduleData;
+      final floors = results[1] as List<ProjectFloor>;
+      _sheet.setFloors([for (final f in floors) (id: f.id, name: f.name)]);
+      _applyLoaded(data);
     } catch (e) {
-      if (mounted) setState(() => _error = e.toString());
+      if (mounted) setState(() => _loadError = e.toString());
     } finally {
       if (mounted) setState(() => _loading = false);
     }
   }
 
-  // ─── Tree ──────────────────────────────────────────────────────────────────
-
-  Map<int, PmActivity> get _byId => {for (final a in _activities) a.id: a};
-
-  Map<int?, List<PmActivity>> _childrenByParent() {
-    final ids = _byId;
-    final out = <int?, List<PmActivity>>{};
-    for (final a in _activities) {
-      // Orphans (parent missing) show at top level rather than vanishing.
-      final key = ids.containsKey(a.parentId) ? a.parentId : null;
-      out.putIfAbsent(key, () => []).add(a);
-    }
-    return out;
+  void _applyLoaded(ScheduleData data, {bool readOnly = false}) {
+    _sheet.load(data, readOnly: readOnly || _archived);
+    _seenChange = _sheet.changeCount;
+    setState(() {
+      _state = data.state;
+      _compareRevId = data.compareRevId;
+      _compareRevNo = data.compareRevNo;
+      _viewing = data.viewingRevision;
+      _save = _SaveState.idle;
+      _saveError = null;
+    });
+    if (_gridVert.hasClients) _gridVert.jumpTo(0);
+    // Ready to type straight away, as in a spreadsheet.
+    WidgetsBinding.instance.addPostFrameCallback((_) => _gridKey.currentState?.focusGrid());
   }
 
-  /// Depth-first tree order; children of collapsed groups are skipped.
-  List<_Row> _visibleRows() {
-    final children = _childrenByParent();
-    final rows = <_Row>[];
-    final seen = <int>{};
-    final datedMemo = <int, bool>{};
-    bool dated(PmActivity a, [int guard = 0]) {
-      if (!a.isGroup) return true;
-      if (guard > _activities.length) return false;
-      return datedMemo[a.id] ??= (children[a.id] ?? const <PmActivity>[]).any(
-        (k) => dated(k, guard + 1),
-      );
-    }
+  bool get _archived => _project?.status == 'archived';
 
-    void walk(int? parent, int depth) {
-      for (final a in children[parent] ?? const <PmActivity>[]) {
-        if (!seen.add(a.id)) continue;
-        final kids = children[a.id] ?? const [];
-        rows.add(_Row(a, depth, kids.isNotEmpty, dated(a)));
-        if (!_collapsed.contains(a.id)) walk(a.id, depth + 1);
+  // ─── Saving ───────────────────────────────────────────────────────────────
+
+  void _onSheetChanged() {
+    if (_sheet.changeCount == _seenChange) {
+      return;
+    }
+    _seenChange = _sheet.changeCount;
+    if (_sheet.readOnly) return;
+    _debounce?.cancel();
+    _debounce = Timer(const Duration(milliseconds: 800), _saveNow);
+    if (_save != _SaveState.saving) setState(() => _save = _SaveState.idle);
+  }
+
+  Future<void> _saveNow() async {
+    _debounce?.cancel();
+    final p = _project;
+    if (p == null || _sheet.readOnly) return;
+    if (_saveRunning) {
+      _saveAgain = true;
+      return;
+    }
+    final plan = _sheet.buildPlanPayload();
+    final progress = _sheet.buildProgressPayload();
+    final planChanged = _sheet.hasPlanChanges;
+    if (!planChanged && progress.entries.isEmpty) {
+      setState(() => _save = _sheet.problemCount > 0 ? _SaveState.failed : _SaveState.saved);
+      return;
+    }
+    _saveRunning = true;
+    setState(() {
+      _save = _SaveState.saving;
+      _saveError = null;
+    });
+    try {
+      if (planChanged) {
+        final data = await ScheduleApi.bulkSave(
+          p.id,
+          upserts: plan.upserts,
+          deletes: plan.deletes,
+          order: plan.order,
+        );
+        _sheet.merge(data, sentSigs: plan.sentSigs, sentOrder: plan.order);
+        _state = data.state;
+        if (data.warnings.isNotEmpty) _toast(data.warnings.join(' '));
+      }
+      if (progress.entries.isNotEmpty) {
+        final data = await ScheduleApi.saveProgress(
+          p.id,
+          asOfDate: isoOf(_sheet.asOf),
+          entries: progress.entries,
+        );
+        _sheet.merge(data, sentProgressSigs: progress.sentSigs);
+        _state = data.state;
+      }
+      if (_compareRevId != null && _compareRevNo != 0) {
+        // Saves return the baseline comparison; refresh the chosen revision's.
+        final data = await ScheduleApi.getSchedule(p.id, compareRevId: _compareRevId);
+        _sheet.merge(data);
+      }
+      if (!mounted) return;
+      setState(() => _save = _sheet.problemCount > 0 ? _SaveState.failed : _SaveState.saved);
+    } on ScheduleApiException catch (e) {
+      _sheet.applyServerErrors(e.rowErrors);
+      if (mounted) {
+        setState(() {
+          _save = _SaveState.failed;
+          _saveError = e.message;
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _save = _SaveState.failed;
+          _saveError = 'Not saved: $e';
+        });
+      }
+    } finally {
+      _saveRunning = false;
+      if (_saveAgain) {
+        _saveAgain = false;
+        _saveNow();
       }
     }
-
-    walk(null, 0);
-    return rows;
   }
 
-  int _depthOf(int? groupId) {
-    var depth = 0;
-    final ids = _byId;
-    var node = groupId == null ? null : ids[groupId];
-    while (node != null && depth <= ids.length) {
-      depth++;
-      node = node.parentId == null ? null : ids[node.parentId];
+  /// Save what is pending before switching away. False if the user chose to stay.
+  Future<bool> _flushBeforeLeaving() async {
+    if (_project == null || _sheet.readOnly) return true;
+    if (_sheet.hasPlanChanges || _sheet.hasProgressChanges) await _saveNow();
+    if (!_sheet.hasPlanChanges && !_sheet.hasProgressChanges) return true;
+    if (!mounted) return false;
+    final leave = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Some changes are not saved'),
+        content: Text(
+          _saveError ?? 'Some rows have problems (marked red), so they were not saved. Leave anyway?',
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Stay')),
+          TextButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Leave without saving')),
+        ],
+      ),
+    );
+    return leave == true;
+  }
+
+  void _toast(String message, {bool error = false}) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(message),
+          backgroundColor: error ? _kError : const Color(0xFF323232),
+          behavior: SnackBarBehavior.floating,
+          width: 560,
+          duration: Duration(seconds: error ? 5 : 3),
+        ),
+      );
+  }
+
+  // ─── Actions ──────────────────────────────────────────────────────────────
+
+  Future<void> _export() async {
+    final p = _project;
+    if (p == null) return;
+    await _saveNow();
+    setState(() => _busy = true);
+    try {
+      final bytes = await ScheduleApi.exportExcel(p.id);
+      final safe = p.name.replaceAll(RegExp(r'[^A-Za-z0-9]+'), '_');
+      downloadFileOnWeb(bytes, 'schedule_$safe.xlsx');
+    } catch (e) {
+      _toast('Export failed: $e', error: true);
+    } finally {
+      if (mounted) setState(() => _busy = false);
     }
-    return depth;
   }
 
-  /// The group a new row lands in: the last row itself if it's a group,
-  /// otherwise the group the last row belongs to.
-  PmActivity? _contextGroup(List<_Row> rows) {
-    if (rows.isEmpty) return null;
-    final last = rows.last.activity;
-    if (last.isGroup) return last;
-    return last.parentId == null ? null : _byId[last.parentId];
+  Future<void> _import() async {
+    final p = _project;
+    if (p == null) return;
+    await _saveNow();
+    final res = await FilePicker.platform.pickFiles(
+      type: FileType.custom,
+      allowedExtensions: const ['xlsx', 'xlsm'],
+      withData: true,
+    );
+    final file = res?.files.single;
+    if (file?.bytes == null || !mounted) return;
+    final data = await showScheduleImportDialog(
+      context,
+      projectId: p.id,
+      bytes: file!.bytes!,
+      filename: file.name,
+      hasRows: _sheet.rows.isNotEmpty,
+      locked: _state.locked,
+    );
+    if (data == null || !mounted) return;
+    _applyLoaded(data);
+    _toast('Imported. Ctrl+Z does not undo an import; use Replace or delete rows to change it.');
   }
 
-  // ─── Build ─────────────────────────────────────────────────────────────────
+  Future<void> _revision(String action) async {
+    final p = _project;
+    if (p == null) return;
+    String? reason;
+    if (action == 'freeze_baseline') {
+      final ok = await _confirm(
+        'Freeze the baseline?',
+        'This saves the current plan as Rev 0. After that the plan is locked: progress can be '
+            'entered any time, and plan changes are made by revising the schedule, with a reason. '
+            'Bars are compared against the baseline.',
+        'Freeze baseline',
+      );
+      if (ok != true) return;
+    } else if (action == 'publish') {
+      reason = await _askReason();
+      if (reason == null) return;
+    } else if (action == 'discard') {
+      final ok = await _confirm(
+        'Discard this revision?',
+        'The plan goes back to Rev ${_state.currentRevNo}. Progress recorded meanwhile is kept.',
+        'Discard changes',
+        danger: true,
+      );
+      if (ok != true) return;
+    }
+    await _saveNow();
+    setState(() => _busy = true);
+    try {
+      final data = await ScheduleApi.revisionAction(p.id, action, reason: reason);
+      _applyLoaded(data);
+      _toast(switch (action) {
+        'freeze_baseline' => 'Baseline frozen as Rev 0.',
+        'start_revision' => 'Revising: the plan can be edited. Publish when done.',
+        'publish' => 'Published Rev ${data.state.currentRevNo}.',
+        _ => 'Changes discarded.',
+      });
+    } catch (e) {
+      _toast(e.toString(), error: true);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<bool?> _confirm(String title, String body, String action, {bool danger = false}) => showDialog<bool>(
+    context: context,
+    builder: (ctx) => AlertDialog(
+      title: Text(title),
+      content: SizedBox(width: 440, child: Text(body, style: const TextStyle(fontSize: 14))),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+        ElevatedButton(
+          style: ElevatedButton.styleFrom(
+            backgroundColor: danger ? _kError : _kBrand,
+            foregroundColor: Colors.white,
+          ),
+          onPressed: () => Navigator.pop(ctx, true),
+          child: Text(action),
+        ),
+      ],
+    ),
+  );
+
+  Future<String?> _askReason() {
+    final text = TextEditingController();
+    return showDialog<String>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setLocal) => AlertDialog(
+          title: Text('Publish Rev ${_state.draftRevNo}'),
+          content: SizedBox(
+            width: 460,
+            child: TextField(
+              controller: text,
+              autofocus: true,
+              maxLines: 3,
+              onChanged: (_) => setLocal(() {}),
+              decoration: const InputDecoration(
+                labelText: 'Reason for this revision *',
+                hintText: 'e.g. Client added a basement level; slab cycle changed to 10 days',
+                border: OutlineInputBorder(),
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(backgroundColor: _kBrand, foregroundColor: Colors.white),
+              onPressed: text.text.trim().isEmpty ? null : () => Navigator.pop(ctx, text.text.trim()),
+              child: const Text('Publish'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _viewRevision(ScheduleRevision rev) async {
+    final p = _project;
+    if (p == null) return;
+    if (!await _flushBeforeLeaving()) return;
+    setState(() => _busy = true);
+    try {
+      final data = await ScheduleApi.getRevision(p.id, rev.id);
+      _applyLoaded(data, readOnly: true);
+    } catch (e) {
+      _toast(e.toString(), error: true);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _compareTo(int revId) async {
+    if (!await _flushBeforeLeaving()) return;
+    _compareRevId = revId;
+    await _reload();
+  }
+
+  Future<void> _pickAsOf() async {
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: _sheet.asOf,
+      firstDate: DateTime(2000),
+      lastDate: DateTime.now().add(const Duration(days: 1)),
+      helpText: 'Progress as of',
+    );
+    if (picked == null) return;
+    await _saveNow();
+    setState(() => _sheet.asOf = picked);
+  }
+
+  void _showShortcuts() {
+    const rows = [
+      ('Move', 'Arrow keys, Tab, Enter, Page Up/Down, Home/End'),
+      ('Select', 'Shift + arrows, drag, Shift+click, row numbers, Ctrl+A'),
+      ('Edit', 'Just type; F2 or double-click edits the value; Esc cancels'),
+      ('Copy / paste', 'Ctrl+C, Ctrl+X, Ctrl+V (to and from Excel)'),
+      ('Fill down', 'Ctrl+D'),
+      ('Clear cells', 'Delete'),
+      ('Undo / redo', 'Ctrl+Z, Ctrl+Y'),
+      ('Insert / delete rows', 'Ctrl+Shift+= (or Insert), Ctrl+-'),
+      ('Indent / outdent', 'Alt+Shift+→ / Alt+Shift+←'),
+      ('Move rows', 'Alt+Shift+↑ / Alt+Shift+↓'),
+      ('Pick a date', 'Alt+↓ while editing a date'),
+      ('Save now', 'Ctrl+S (changes also save by themselves)'),
+      ('Type', 'a = Activity, g = Group'),
+      ('Predecessors', 'Row number or ID, with type and lag: 5, A003, A003SS+2, A007FF-1'),
+      ('Days', '10, 10d, 2w; 0 makes a milestone'),
+    ];
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Working in the schedule'),
+        content: SizedBox(
+          width: 560,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              for (final (k, v) in rows)
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 4),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      SizedBox(
+                        width: 150,
+                        child: Text(k, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
+                      ),
+                      Expanded(child: Text(v, style: const TextStyle(fontSize: 13))),
+                    ],
+                  ),
+                ),
+            ],
+          ),
+        ),
+        actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Close'))],
+      ),
+    );
+  }
+
+  // ─── Build ────────────────────────────────────────────────────────────────
 
   @override
   Widget build(BuildContext context) {
     return Column(
       children: [
-        _buildHeader(),
-        Expanded(child: _buildBody()),
+        _header(),
+        if (_project != null && !_loading && _loadError == null) ...[_toolbar(), ?_banner()],
+        Expanded(child: _body()),
       ],
     );
   }
 
-  Widget _buildHeader() {
-    // Narrow panes: icon-only buttons so the header never overflows.
+  Widget _header() {
     final compact = MediaQuery.sizeOf(context).width < 1180;
-    final exportIcon = _exporting
-        ? const SizedBox(
-            width: 14,
-            height: 14,
-            child: CircularProgressIndicator(strokeWidth: 2),
-          )
-        : const Icon(Icons.download_outlined, size: 18);
-    final canExport = !_exporting && _activities.isNotEmpty;
     return Container(
       color: Colors.white,
-      padding: const EdgeInsets.fromLTRB(24, 20, 24, 16),
+      padding: const EdgeInsets.fromLTRB(24, 16, 24, 10),
       child: Row(
         children: [
           Container(
@@ -233,14 +523,10 @@ class _ProjectScheduleScreenState extends State<ProjectScheduleScreen> {
             children: [
               Text(
                 'Project Schedule',
-                style: TextStyle(
-                  fontSize: 18,
-                  fontWeight: FontWeight.w700,
-                  color: Color(0xFF1A1A2E),
-                ),
+                style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700, color: Color(0xFF1A1A2E)),
               ),
               Text(
-                'Plan and track activities with Gantt view',
+                'Type it like Excel, track it like MS Project',
                 style: TextStyle(fontSize: 12, color: Colors.grey),
               ),
             ],
@@ -249,69 +535,34 @@ class _ProjectScheduleScreenState extends State<ProjectScheduleScreen> {
           Flexible(
             child: _ProjectDropdown(
               projects: _projects,
-              selected: _selectedProject,
+              selected: _project,
               onChanged: (p) {
-                setState(() {
-                  _selectedProject = p;
-                  _activities = [];
-                  _floors = [];
-                  _collapsed.clear();
-                  _editingId = null;
-                  _addToGroupId = null;
-                  _error = null;
-                  _gridError = null;
-                });
-                _loadSchedule();
+                if (p != null && p.id != _project?.id) _selectProject(p);
               },
             ),
           ),
           const Spacer(),
-          if (_selectedProject != null && compact) ...[
-            IconButton.outlined(
-              tooltip: 'Export schedule + Gantt to Excel',
-              color: _kBrand,
-              onPressed: canExport ? _export : null,
-              icon: exportIcon,
+          if (_project != null) ...[
+            _headerButton(
+              compact: compact,
+              icon: Icons.upload_file,
+              label: 'Import Excel',
+              tooltip: 'Import a schedule from Excel or an MS Project Excel export',
+              onPressed: _busy || _sheet.readOnly ? null : _import,
             ),
-            const SizedBox(width: 6),
-            IconButton.filled(
-              tooltip: 'Add activity',
-              style: IconButton.styleFrom(backgroundColor: _kBrand),
-              onPressed: _focusNewRow,
-              icon: const Icon(Icons.add, size: 18),
+            const SizedBox(width: 8),
+            _headerButton(
+              compact: compact,
+              icon: Icons.download_outlined,
+              label: 'Export Excel',
+              tooltip: 'Export the schedule and Gantt to Excel',
+              onPressed: _busy || _sheet.rows.isEmpty ? null : _export,
             ),
-          ] else if (_selectedProject != null) ...[
-            OutlinedButton.icon(
-              style: OutlinedButton.styleFrom(
-                foregroundColor: _kBrand,
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 14,
-                  vertical: 10,
-                ),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(8),
-                ),
-              ),
-              onPressed: canExport ? _export : null,
-              icon: exportIcon,
-              label: const Text('Export Excel', style: TextStyle(fontSize: 13)),
-            ),
-            const SizedBox(width: 10),
-            ElevatedButton.icon(
-              style: ElevatedButton.styleFrom(
-                backgroundColor: _kBrand,
-                foregroundColor: Colors.white,
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 16,
-                  vertical: 10,
-                ),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(8),
-                ),
-              ),
-              onPressed: _focusNewRow,
-              icon: const Icon(Icons.add, size: 18),
-              label: const Text('Add Activity', style: TextStyle(fontSize: 13)),
+            const SizedBox(width: 4),
+            IconButton(
+              tooltip: 'Keyboard shortcuts',
+              onPressed: _showShortcuts,
+              icon: Icon(Icons.keyboard_outlined, color: Colors.grey.shade700),
             ),
           ],
         ],
@@ -319,810 +570,526 @@ class _ProjectScheduleScreenState extends State<ProjectScheduleScreen> {
     );
   }
 
-  void _focusNewRow() {
-    setState(() {
-      _editingId = null;
-      _addToGroupId = null;
-      _showMobileChart = false;
-    });
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (_tableVertCtrl.hasClients) {
-        _tableVertCtrl.jumpTo(_tableVertCtrl.position.maxScrollExtent);
-      }
-      _newRowKey.currentState?.focusName();
-    });
+  Widget _headerButton({
+    required bool compact,
+    required IconData icon,
+    required String label,
+    required String tooltip,
+    required VoidCallback? onPressed,
+  }) {
+    if (compact) {
+      return IconButton.outlined(
+        tooltip: tooltip,
+        color: _kBrand,
+        onPressed: onPressed,
+        icon: Icon(icon, size: 18),
+      );
+    }
+    return Tooltip(
+      message: tooltip,
+      child: OutlinedButton.icon(
+        style: OutlinedButton.styleFrom(
+          foregroundColor: _kBrand,
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+        ),
+        onPressed: onPressed,
+        icon: Icon(icon, size: 18),
+        label: Text(label, style: const TextStyle(fontSize: 13)),
+      ),
+    );
   }
 
-  Widget _buildBody() {
-    if (_selectedProject == null) {
+  Widget _toolbar() {
+    final grid = _gridKey.currentState;
+    final readOnly = _sheet.readOnly;
+    final planEditable = !readOnly && !_sheet.planLocked && _sheet.mode == SheetMode.plan;
+    Widget tool(IconData icon, String tip, VoidCallback? onTap) => IconButton(
+      tooltip: tip,
+      visualDensity: VisualDensity.compact,
+      iconSize: 18,
+      onPressed: onTap,
+      icon: Icon(icon),
+    );
+    final divider = Container(
+      width: 1,
+      height: 22,
+      color: Colors.grey.shade300,
+      margin: const EdgeInsets.symmetric(horizontal: 6),
+    );
+
+    return Container(
+      color: Colors.white,
+      width: double.infinity,
+      padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: Row(
+          children: [
+            SegmentedButton<SheetMode>(
+              segments: const [
+                ButtonSegment(
+                  value: SheetMode.plan,
+                  label: Text('Plan'),
+                  icon: Icon(Icons.edit_calendar, size: 16),
+                ),
+                ButtonSegment(
+                  value: SheetMode.progress,
+                  label: Text('Progress'),
+                  icon: Icon(Icons.trending_up, size: 16),
+                ),
+              ],
+              selected: {_sheet.mode},
+              showSelectedIcon: false,
+              style: const ButtonStyle(visualDensity: VisualDensity.compact),
+              onSelectionChanged: readOnly
+                  ? null
+                  : (s) async {
+                      await _saveNow();
+                      setState(() => _sheet.setMode(s.first));
+                      grid?.focusGrid();
+                    },
+            ),
+            if (_sheet.mode == SheetMode.progress) ...[
+              const SizedBox(width: 8),
+              Tooltip(
+                message: 'Progress you type is recorded as of this date',
+                child: OutlinedButton.icon(
+                  style: OutlinedButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    foregroundColor: const Color(0xFF2E7D32),
+                  ),
+                  onPressed: _pickAsOf,
+                  icon: const Icon(Icons.event, size: 16),
+                  label: Text('As of ${fmtDmy(_sheet.asOf)}', style: const TextStyle(fontSize: 12.5)),
+                ),
+              ),
+            ],
+            divider,
+            tool(
+              Icons.undo,
+              'Undo (Ctrl+Z)',
+              _sheet.canUndo
+                  ? () => grid?.run(() {
+                      _sheet.undo();
+                      return null;
+                    })
+                  : null,
+            ),
+            tool(
+              Icons.redo,
+              'Redo (Ctrl+Y)',
+              _sheet.canRedo
+                  ? () => grid?.run(() {
+                      _sheet.redo();
+                      return null;
+                    })
+                  : null,
+            ),
+            divider,
+            tool(
+              Icons.playlist_add,
+              'Insert row above (Ctrl+Shift+=)',
+              planEditable ? () => grid?.run(_sheet.insertRows) : null,
+            ),
+            tool(
+              Icons.playlist_remove,
+              'Delete rows (Ctrl+-)',
+              planEditable ? () => grid?.deleteRows() : null,
+            ),
+            tool(
+              Icons.format_indent_decrease,
+              'Outdent (Alt+Shift+←)',
+              planEditable ? () => grid?.run(_sheet.outdent) : null,
+            ),
+            tool(
+              Icons.format_indent_increase,
+              'Indent: put inside the row above (Alt+Shift+→)',
+              planEditable ? () => grid?.run(_sheet.indent) : null,
+            ),
+            tool(
+              Icons.arrow_upward,
+              'Move up (Alt+Shift+↑)',
+              planEditable ? () => grid?.run(() => _sheet.moveRows(-1)) : null,
+            ),
+            tool(
+              Icons.arrow_downward,
+              'Move down (Alt+Shift+↓)',
+              planEditable ? () => grid?.run(() => _sheet.moveRows(1)) : null,
+            ),
+            divider,
+            tool(Icons.unfold_less, 'Collapse all groups', () => _sheet.setAllCollapsed(true)),
+            tool(Icons.unfold_more, 'Expand all groups', () => _sheet.setAllCollapsed(false)),
+            divider,
+            _saveStatus(),
+            const SizedBox(width: 16),
+            ..._revisionControls(),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _saveStatus() {
+    if (_sheet.readOnly) {
+      return Text('Read-only', style: TextStyle(fontSize: 12, color: Colors.grey.shade600));
+    }
+    final problems = _sheet.problemCount;
+    final (icon, color, text) = switch (_save) {
+      _SaveState.saving => (Icons.sync, Colors.grey.shade600, 'Saving…'),
+      _SaveState.failed => (
+        Icons.error_outline,
+        _kError,
+        _saveError != null
+            ? 'Not saved'
+            : '$problems row${problems == 1 ? '' : 's'} need${problems == 1 ? 's' : ''} fixing',
+      ),
+      _SaveState.saved => (Icons.cloud_done_outlined, const Color(0xFF2E7D32), 'All changes saved'),
+      _SaveState.idle => (Icons.edit_note, Colors.grey.shade600, 'Changes save automatically'),
+    };
+    return Tooltip(
+      message:
+          _saveError ??
+          (problems > 0 ? 'Rows with a red cell are not saved yet. Hover the cell to see why.' : ''),
+      child: InkWell(
+        onTap: _save == _SaveState.failed ? _saveNow : null,
+        child: Row(
+          children: [
+            Icon(icon, size: 16, color: color),
+            const SizedBox(width: 4),
+            Text(text, style: TextStyle(fontSize: 12, color: color)),
+            if (_save == _SaveState.failed && _saveError != null) ...[
+              const SizedBox(width: 6),
+              Text(
+                'Retry',
+                style: TextStyle(fontSize: 12, color: _kBrand, decoration: TextDecoration.underline),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  List<Widget> _revisionControls() {
+    final published = _state.revisions.where((r) => r.isPublished).toList();
+    final out = <Widget>[];
+    if (_sheet.readOnly && _viewing != null) return out;
+    if (!_state.baselined) {
+      out.add(
+        Tooltip(
+          message: 'Save the current plan as Rev 0 and measure progress against it',
+          child: OutlinedButton.icon(
+            style: OutlinedButton.styleFrom(visualDensity: VisualDensity.compact, foregroundColor: _kBrand),
+            onPressed: _busy || _sheet.rows.isEmpty ? null : () => _revision('freeze_baseline'),
+            icon: const Icon(Icons.flag_outlined, size: 16),
+            label: const Text('Freeze baseline', style: TextStyle(fontSize: 12.5)),
+          ),
+        ),
+      );
+      return out;
+    }
+    out.add(
+      Container(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+        decoration: BoxDecoration(
+          color: _kBrand.withValues(alpha: 0.08),
+          borderRadius: BorderRadius.circular(12),
+        ),
+        child: Text(
+          'Rev ${_state.currentRevNo}',
+          style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: _kBrand),
+        ),
+      ),
+    );
+    out.add(const SizedBox(width: 8));
+    if (_state.draftRevNo == null) {
+      out.add(
+        OutlinedButton.icon(
+          style: OutlinedButton.styleFrom(visualDensity: VisualDensity.compact, foregroundColor: _kAmber),
+          onPressed: _busy ? null : () => _revision('start_revision'),
+          icon: const Icon(Icons.edit_note, size: 16),
+          label: const Text('Revise schedule', style: TextStyle(fontSize: 12.5)),
+        ),
+      );
+    }
+    out.add(const SizedBox(width: 8));
+    out.add(
+      PopupMenuButton<String>(
+        tooltip: 'Compare with / view revisions',
+        onSelected: (v) {
+          final id = int.parse(v.substring(2));
+          final rev = published.firstWhere((r) => r.id == id);
+          if (v.startsWith('c:')) {
+            _compareTo(id);
+          } else {
+            _viewRevision(rev);
+          }
+        },
+        itemBuilder: (_) => [
+          const PopupMenuItem(
+            enabled: false,
+            height: 28,
+            child: Text('Compare bars with', style: TextStyle(fontSize: 11)),
+          ),
+          for (final r in published)
+            CheckedPopupMenuItem(
+              value: 'c:${r.id}',
+              checked: r.id == _compareRevId,
+              child: Text(
+                'Rev ${r.revNo}${r.revNo == 0 ? ' (baseline)' : ''}',
+                style: const TextStyle(fontSize: 13),
+              ),
+            ),
+          const PopupMenuDivider(),
+          const PopupMenuItem(
+            enabled: false,
+            height: 28,
+            child: Text('Open (read-only)', style: TextStyle(fontSize: 11)),
+          ),
+          for (final r in published.reversed)
+            PopupMenuItem(
+              value: 'v:${r.id}',
+              child: SizedBox(
+                width: 300,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      'Rev ${r.revNo} · ${_fmtStamp(r.publishedAt)} · ${r.createdBy ?? ''}',
+                      style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                    ),
+                    if ((r.reason ?? '').isNotEmpty)
+                      Text(
+                        r.reason!,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontSize: 11.5, color: Colors.grey.shade600),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+        ],
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+          child: Row(
+            children: [
+              Icon(Icons.history, size: 18, color: Colors.grey.shade700),
+              const SizedBox(width: 4),
+              Text(
+                _compareRevNo == null ? 'Revisions' : 'vs Rev $_compareRevNo',
+                style: TextStyle(fontSize: 12.5, color: Colors.grey.shade800),
+              ),
+              Icon(Icons.arrow_drop_down, size: 18, color: Colors.grey.shade700),
+            ],
+          ),
+        ),
+      ),
+    );
+    return out;
+  }
+
+  String _fmtStamp(String? iso) {
+    final d = iso == null ? null : DateTime.tryParse(iso);
+    return d == null ? '' : fmtDmy(d.toLocal());
+  }
+
+  Widget? _banner() {
+    if (_viewing != null) {
+      final v = _viewing!;
+      return _bannerBox(
+        color: const Color(0xFFE8F1FB),
+        icon: Icons.visibility_outlined,
+        iconColor: _kBrand,
+        text:
+            'Viewing Rev ${v.revNo} as published ${_fmtStamp(v.publishedAt)}'
+            '${v.createdBy != null ? ' by ${v.createdBy}' : ''}'
+            '${(v.reason ?? '').isNotEmpty ? ': ${v.reason}' : ''}. Read-only.',
+        actions: [
+          TextButton(
+            onPressed: () {
+              _compareRevId = null;
+              _reload();
+            },
+            child: const Text('Back to current schedule'),
+          ),
+        ],
+      );
+    }
+    if (_state.draftRevNo != null) {
+      return _bannerBox(
+        color: const Color(0xFFFFF7E6),
+        icon: Icons.edit_note,
+        iconColor: _kAmber,
+        text:
+            'Revising: Rev ${_state.draftRevNo} (draft). Plan changes save as you go but are not '
+            'final until you publish them with a reason.',
+        actions: [
+          TextButton(
+            onPressed: _busy ? null : () => _revision('discard'),
+            child: const Text('Discard changes', style: TextStyle(color: _kError)),
+          ),
+          const SizedBox(width: 6),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(backgroundColor: _kAmber, foregroundColor: Colors.white),
+            onPressed: _busy ? null : () => _revision('publish'),
+            child: Text('Publish Rev ${_state.draftRevNo}'),
+          ),
+        ],
+      );
+    }
+    if (_state.locked && _sheet.mode == SheetMode.plan) {
+      return _bannerBox(
+        color: const Color(0xFFF5F6F8),
+        icon: Icons.lock_outline,
+        iconColor: Colors.grey.shade600,
+        text:
+            'Baselined at Rev ${_state.currentRevNo}: the plan is locked. Switch to Progress to '
+            'update % or quantity done, or revise the schedule to change the plan.',
+        actions: [
+          TextButton(
+            onPressed: () => setState(() => _sheet.setMode(SheetMode.progress)),
+            child: const Text('Enter progress'),
+          ),
+        ],
+      );
+    }
+    if (_sheet.mode == SheetMode.progress) {
+      return _bannerBox(
+        color: const Color(0xFFEFF7F0),
+        icon: Icons.trending_up,
+        iconColor: const Color(0xFF2E7D32),
+        text:
+            'Type % done or quantity done for each activity (the other is worked out from the '
+            'planned Qty). You can paste a column straight from a site report.',
+        actions: const [],
+      );
+    }
+    return null;
+  }
+
+  Widget _bannerBox({
+    required Color color,
+    required IconData icon,
+    required Color iconColor,
+    required String text,
+    required List<Widget> actions,
+  }) {
+    return Container(
+      color: color,
+      padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 6),
+      child: Row(
+        children: [
+          Icon(icon, size: 18, color: iconColor),
+          const SizedBox(width: 10),
+          Expanded(child: Text(text, style: const TextStyle(fontSize: 12.5))),
+          ...actions,
+        ],
+      ),
+    );
+  }
+
+  Widget _body() {
+    if (_project == null) {
       return _EmptyState(
         icon: Icons.timeline_outlined,
         title: 'No project selected',
         subtitle: _projects.isEmpty
             ? 'No projects yet. Ask an administrator to create a project.'
-            : 'Select a project above to view its schedule.',
+            : 'Select a project above to open its schedule.',
       );
     }
-    if (_loading) {
-      return const Center(child: CircularProgressIndicator(color: _kBrand));
-    }
-    if (_error != null) {
+    if (_loading) return const Center(child: CircularProgressIndicator(color: _kBrand));
+    if (_loadError != null) {
       return Center(
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Text(_error!, style: const TextStyle(color: _kError)),
+            Text(_loadError!, style: const TextStyle(color: _kError)),
             const SizedBox(height: 12),
-            ElevatedButton(
-              onPressed: _loadSchedule,
-              child: const Text('Retry'),
-            ),
+            ElevatedButton(onPressed: _reload, child: const Text('Retry')),
           ],
         ),
       );
     }
-
-    final rows = _visibleRows();
-    return LayoutBuilder(
-      builder: (ctx, constraints) {
-        final isMobile = constraints.maxWidth < 720;
-        if (isMobile) return _buildMobileView(rows);
-        return _buildDesktopView(rows, constraints.maxWidth);
-      },
-    );
+    return LayoutBuilder(builder: (ctx, box) => box.maxWidth < 720 ? _mobile() : _desktop(box.maxWidth));
   }
 
-  Widget _buildMobileView(List<_Row> rows) {
-    return Column(
-      children: [
-        Container(
-          color: Colors.white,
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-          child: SegmentedButton<bool>(
-            segments: const [
-              ButtonSegment(
-                value: false,
-                label: Text('Table'),
-                icon: Icon(Icons.table_rows_outlined),
-              ),
-              ButtonSegment(
-                value: true,
-                label: Text('Gantt'),
-                icon: Icon(Icons.bar_chart_outlined),
-              ),
-            ],
-            selected: {_showMobileChart},
-            onSelectionChanged: (s) =>
-                setState(() => _showMobileChart = s.first),
-            style: ButtonStyle(
-              backgroundColor: WidgetStateProperty.resolveWith((states) {
-                if (states.contains(WidgetState.selected)) {
-                  return _kBrand.withValues(alpha: 0.1);
-                }
-                return null;
-              }),
-            ),
-          ),
-        ),
-        Expanded(
-          child: _showMobileChart
-              ? _buildGanttPanel(rows)
-              : _buildTablePanel(rows),
-        ),
-      ],
-    );
-  }
+  Widget _grid() => Container(
+    color: Colors.white,
+    child: SheetGrid(
+      key: _gridKey,
+      controller: _sheet,
+      vertical: _gridVert,
+      rowHeight: _kRowH,
+      headerHeight: _kHeaderH,
+      onMessage: (m, {error = false}) => _toast(m, error: error),
+      onSaveNow: _saveNow,
+    ),
+  );
 
-  Widget _buildDesktopView(List<_Row> rows, double maxWidth) {
-    final maxTable = math.max(320.0, maxWidth - 240);
-    final tableW = _tableWidth.clamp(320.0, maxTable);
+  Widget _gantt() => Container(
+    color: Colors.white,
+    child: ScheduleGantt(
+      controller: _sheet,
+      vertical: _ganttVert,
+      rowHeight: _kRowH,
+      headerHeight: _kHeaderH,
+      statusDate: _sheet.mode == SheetMode.progress ? _sheet.asOf : DateTime.now(),
+    ),
+  );
+
+  Widget _desktop(double maxWidth) {
+    final full = kGutterW + _sheet.columns.fold<double>(0, (w, c) => w + c.width) + 12;
+    final maxGrid = math.max(480.0, maxWidth - 220);
+    final gridW = _gridWidth.clamp(480.0, math.max(480.0, math.min(maxGrid, full))).toDouble();
     return Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        SizedBox(width: tableW, child: _buildTablePanel(rows)),
+        SizedBox(width: gridW, child: _grid()),
         MouseRegion(
           cursor: SystemMouseCursors.resizeColumn,
           child: GestureDetector(
             behavior: HitTestBehavior.opaque,
-            onHorizontalDragUpdate: (d) => setState(
-              () => _tableWidth = (tableW + d.delta.dx).clamp(320.0, maxTable),
-            ),
-            onDoubleTap: () => setState(() => _tableWidth = _kGridWidth),
+            onHorizontalDragUpdate: (d) =>
+                setState(() => _gridWidth = (gridW + d.delta.dx).clamp(480.0, maxGrid)),
+            onDoubleTap: () => setState(() => _gridWidth = full),
             child: Tooltip(
-              message: 'Drag to resize · double-click to fit all columns',
+              message: 'Drag to resize · double-click to show all columns',
               waitDuration: const Duration(milliseconds: 800),
               child: Container(
                 width: _kSplitterW,
                 color: Colors.grey.shade200,
-                child: Center(
-                  child: Container(
-                    width: 2,
-                    height: 32,
-                    color: Colors.grey.shade400,
-                  ),
-                ),
+                child: Center(child: Container(width: 2, height: 32, color: Colors.grey.shade400)),
               ),
             ),
           ),
         ),
-        Expanded(child: _buildGanttPanel(rows)),
+        Expanded(child: _gantt()),
       ],
     );
   }
 
-  /// Table lines in display order; null marks the inline "add in group" row,
-  /// placed right after the group's last visible descendant.
-  List<_Row?> _slots(List<_Row> rows) {
-    final slots = <_Row?>[...rows];
-    final g = rows.indexWhere((r) => r.activity.id == _addToGroupId);
-    if (g < 0) return slots;
-    var end = g + 1;
-    while (end < rows.length && rows[end].depth > rows[g].depth) {
-      end++;
-    }
-    slots.insert(end, null);
-    return slots;
-  }
-
-  Widget _buildTablePanel(List<_Row> rows) {
-    final predLabel = {for (final a in _activities) a.id: _activityLabel(a)};
-    final context_ = _contextGroup(rows);
-    final newDepth = _depthOf(context_?.id);
-    final slots = _slots(rows);
-    final addGroup = _addToGroupId == null ? null : _byId[_addToGroupId];
-
+  Widget _mobile() {
     return Column(
       children: [
-        Expanded(
-          child: Scrollbar(
-            controller: _tableHorzCtrl,
-            thumbVisibility: true,
-            notificationPredicate: (n) => n.depth == 0,
-            child: SingleChildScrollView(
-              controller: _tableHorzCtrl,
-              scrollDirection: Axis.horizontal,
-              child: SizedBox(
-                width: _kGridWidth,
-                child: Column(
-                  children: [
-                    const _TableHeader(),
-                    Expanded(
-                      child: ListView.builder(
-                        key: _tableListKey,
-                        controller: _tableVertCtrl,
-                        itemCount: slots.length + 1,
-                        itemExtent: _kRowH,
-                        itemBuilder: (ctx, i) {
-                          if (i == slots.length) {
-                            return _EditableRow(
-                              key: _newRowKey,
-                              depth: newDepth,
-                              activities: _activities,
-                              floors: _floors,
-                              onSubmit: (d) => _create(d, context_),
-                            );
-                          }
-                          final r = slots[i];
-                          if (r == null) {
-                            return _EditableRow(
-                              key: ValueKey('add-in-${addGroup!.id}'),
-                              depth: _depthOf(addGroup.id),
-                              groupName: addGroup.name,
-                              activities: _activities,
-                              floors: _floors,
-                              onSubmit: (d) => _createIn(d, addGroup),
-                              onCancel: () =>
-                                  setState(() => _addToGroupId = null),
-                            );
-                          }
-                          final a = r.activity;
-                          if (_editingId == a.id) {
-                            return _EditableRow(
-                              key: ValueKey('edit-${a.id}'),
-                              existing: a,
-                              depth: r.depth,
-                              activities: _activities,
-                              floors: _floors,
-                              onSubmit: (d) => _update(a, d),
-                              onCancel: () => setState(() => _editingId = null),
-                            );
-                          }
-                          return _ActivityRow(
-                            key: ValueKey('row-${a.id}'),
-                            row: r,
-                            dragHandle: _dragHandle(a),
-                            isDragSource: _dragId == a.id,
-                            indicator: _dropHint?.targetId == a.id
-                                ? _dropHint!.indicator
-                                : _DropIndicator.none,
-                            indicatorDepth: _dropHint?.targetId == a.id
-                                ? _dropHint!.depth
-                                : 0,
-                            predecessorLabel: predLabel[a.predecessorId],
-                            collapsed: _collapsed.contains(a.id),
-                            onToggleCollapse: () => setState(() {
-                              if (!_collapsed.remove(a.id)) {
-                                _collapsed.add(a.id);
-                              }
-                            }),
-                            onEdit: () => setState(() {
-                              _editingId = a.id;
-                              _addToGroupId = null;
-                            }),
-                            onDelete: () => _deleteActivity(a),
-                            onIndent: _indentTarget(a) == null
-                                ? null
-                                : () => _indent(a),
-                            onOutdent: a.parentId == null
-                                ? null
-                                : () => _outdent(a),
-                            onAddChild: a.isGroup
-                                ? () => setState(() {
-                                    _collapsed.remove(a.id);
-                                    _editingId = null;
-                                    _addToGroupId = a.id;
-                                  })
-                                : null,
-                          );
-                        },
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
+        Container(
+          color: Colors.white,
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+          child: SegmentedButton<bool>(
+            segments: const [
+              ButtonSegment(value: false, label: Text('Table'), icon: Icon(Icons.table_rows_outlined)),
+              ButtonSegment(value: true, label: Text('Gantt'), icon: Icon(Icons.bar_chart_outlined)),
+            ],
+            selected: {_showMobileChart},
+            onSelectionChanged: (s) => setState(() => _showMobileChart = s.first),
           ),
         ),
-        if (_gridError != null)
-          _ErrorBar(
-            message: _gridError!,
-            onClose: () => setState(() => _gridError = null),
-          ),
+        Expanded(child: _showMobileChart ? _gantt() : _grid()),
       ],
     );
-  }
-
-  Widget _buildGanttPanel(List<_Row> rows) {
-    final dates = _ganttDateRange(rows);
-    if (dates == null) {
-      return const Center(
-        child: Text(
-          'Add activities to see the Gantt chart',
-          style: TextStyle(color: Colors.grey, fontSize: 13),
-        ),
-      );
-    }
-    final (minDate, maxDate) = dates;
-    final totalDays = maxDate.difference(minDate).inDays + 14;
-    final ganttW = totalDays * _kPxPerDay;
-    final slots = _slots(rows);
-    // +1 slot matches the table's inline new-entry row so scrolling stays aligned.
-    final ganttH = (slots.length + 1) * _kRowH;
-
-    // One horizontal scroller for header + body keeps month labels over their bars.
-    return SingleChildScrollView(
-      scrollDirection: Axis.horizontal,
-      child: SizedBox(
-        width: ganttW,
-        child: Column(
-          children: [
-            SizedBox(
-              height: _kGanttHeaderH,
-              width: ganttW,
-              child: CustomPaint(
-                painter: _GanttHeaderPainter(
-                  minDate: minDate,
-                  totalDays: totalDays,
-                ),
-              ),
-            ),
-            Expanded(
-              child: SingleChildScrollView(
-                controller: _ganttVertCtrl,
-                child: _GanttBody(
-                  rows: slots,
-                  minDate: minDate,
-                  totalDays: totalDays,
-                  width: ganttW,
-                  height: ganttH,
-                  details: _barDetails,
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  List<(String, String)> _barDetails(_Row row) {
-    final a = row.activity;
-    final lines = <(String, String)>[];
-    if (a.isGroup) {
-      final all = <PmActivity>[];
-      final children = _childrenByParent();
-      void collect(int id) {
-        for (final k in children[id] ?? const <PmActivity>[]) {
-          all.add(k);
-          if (k.isGroup && all.length <= _activities.length) collect(k.id);
-        }
-      }
-
-      collect(a.id);
-      final acts = all.where((k) => !k.isGroup).length;
-      final subs = all.length - acts;
-      lines.add((
-        'Contains',
-        '$acts ${acts == 1 ? 'activity' : 'activities'}'
-            '${subs > 0 ? ' · $subs sub-group${subs == 1 ? '' : 's'}' : ''}',
-      ));
-    } else {
-      lines.add(('Floor', a.floorName ?? '—'));
-    }
-    lines
-      ..add(('Start', _fmtDate(a.startDate)))
-      ..add(('Finish', _fmtDate(a.finishDate)))
-      ..add((
-        'Duration',
-        '${a.durationDays} ${a.durationDays == 1 ? 'day' : 'days'}',
-      ));
-    if (a.predecessorId != null) {
-      final p = _byId[a.predecessorId];
-      lines.add((
-        'Predecessor',
-        '${p == null ? '?' : _activityLabel(p)}'
-            '${a.lagDays != 0 ? ' (+${a.lagDays}d lag)' : ''}',
-      ));
-    }
-    if (a.quantity != null) {
-      lines.add((
-        'Quantity',
-        '${a.quantity}${a.unit != null ? ' ${a.unit}' : ''}',
-      ));
-    }
-    final parent = a.parentId == null ? null : _byId[a.parentId];
-    if (parent != null) lines.add(('Group', parent.name));
-    return lines;
-  }
-
-  (DateTime, DateTime)? _ganttDateRange(List<_Row> rows) {
-    DateTime? min, max;
-    for (final r in rows) {
-      if (!r.hasDates) continue;
-      final s = DateTime.tryParse(r.activity.startDate);
-      final f = DateTime.tryParse(r.activity.finishDate);
-      if (s != null && (min == null || s.isBefore(min))) min = s;
-      if (f != null && (max == null || f.isAfter(max))) max = f;
-    }
-    if (min == null || max == null) return null;
-    return (min.subtract(const Duration(days: 3)), max);
-  }
-
-  // ─── Mutations ─────────────────────────────────────────────────────────────
-
-  String _msg(Object e) => e.toString().replaceFirst('Exception: ', '');
-
-  Future<bool> _create(_Draft d, PmActivity? contextGroup) async {
-    int? parentId = contextGroup?.id;
-    if (d.isGroup && contextGroup != null) {
-      final choice = await _askGroupPlacement(d.name, contextGroup);
-      if (choice == null) return false;
-      parentId = choice ? contextGroup.id : contextGroup.parentId;
-    }
-    try {
-      await ScheduleApi.createActivity(
-        projectId: _selectedProject!.id,
-        rowType: d.rowType,
-        name: d.name,
-        parentId: parentId,
-        floorId: d.floorId,
-        durationDays: d.days,
-        startDate: d.start == null ? null : _isoOf(d.start!),
-        predecessorId: d.predId,
-        lagDays: d.lag,
-        quantity: d.qty,
-        unit: d.unit,
-      );
-      setState(() => _gridError = null);
-      await _loadSchedule();
-      return true;
-    } catch (e) {
-      if (mounted) setState(() => _gridError = _msg(e));
-      return false;
-    }
-  }
-
-  /// Entry row opened from a group: the row always lands inside that group.
-  Future<bool> _createIn(_Draft d, PmActivity group) async {
-    try {
-      await ScheduleApi.createActivity(
-        projectId: _selectedProject!.id,
-        rowType: d.rowType,
-        name: d.name,
-        parentId: group.id,
-        floorId: d.floorId,
-        durationDays: d.days,
-        startDate: d.start == null ? null : _isoOf(d.start!),
-        predecessorId: d.predId,
-        lagDays: d.lag,
-        quantity: d.qty,
-        unit: d.unit,
-      );
-      setState(() => _gridError = null);
-      await _loadSchedule();
-      return true;
-    } catch (e) {
-      if (mounted) setState(() => _gridError = _msg(e));
-      return false;
-    }
-  }
-
-  // ─── Drag to reorder (within a group only) ───────────────────────────────────
-
-  Widget _dragHandle(PmActivity a) {
-    return Draggable<PmActivity>(
-      data: a,
-      dragAnchorStrategy: pointerDragAnchorStrategy,
-      feedback: _DragFeedback(activity: a),
-      onDragStarted: () => setState(() {
-        _dragId = a.id;
-        _dropHint = null;
-      }),
-      onDragUpdate: (d) => _onDragUpdate(a, d.globalPosition),
-      onDragEnd: (_) => _onDragEnd(a),
-      child: MouseRegion(
-        cursor: SystemMouseCursors.grab,
-        child: Tooltip(
-          message: 'Drag to reorder within its group',
-          waitDuration: const Duration(milliseconds: 600),
-          child: SizedBox(
-            width: 20,
-            height: _kRowH,
-            child: Icon(Icons.drag_indicator, size: 15, color: Colors.grey.shade500),
-          ),
-        ),
-      ),
-    );
-  }
-
-  void _onDragUpdate(PmActivity dragged, Offset global) {
-    final box = _tableListKey.currentContext?.findRenderObject() as RenderBox?;
-    if (box == null || !box.hasSize) return;
-    final local = box.globalToLocal(global);
-
-    // Auto-scroll when the pointer nears the top/bottom edge of the list.
-    if (_tableVertCtrl.hasClients) {
-      final pos = _tableVertCtrl.position;
-      const edge = 36.0, step = 14.0;
-      if (local.dy < edge && pos.pixels > 0) {
-        _tableVertCtrl.jumpTo(math.max(0, pos.pixels - step));
-      } else if (local.dy > box.size.height - edge && pos.pixels < pos.maxScrollExtent) {
-        _tableVertCtrl.jumpTo(math.min(pos.maxScrollExtent, pos.pixels + step));
-      }
-    }
-
-    _DropHint? hint;
-    if (local.dy >= 0 && local.dy <= box.size.height) {
-      final y = local.dy + (_tableVertCtrl.hasClients ? _tableVertCtrl.offset : 0);
-      final slots = _slots(_visibleRows());
-      final i = y ~/ _kRowH;
-      if (i >= 0 && i < slots.length && slots[i] != null) {
-        hint = _hintFor(dragged, slots[i]!, (y % _kRowH) < _kRowH / 2);
-      }
-    }
-    if (hint?.targetId != _dropHint?.targetId ||
-        hint?.indicator != _dropHint?.indicator) {
-      setState(() => _dropHint = hint);
-    }
-  }
-
-  bool _isDescendantOf(PmActivity a, int ancestorId) {
-    final ids = _byId;
-    var node = a.parentId == null ? null : ids[a.parentId];
-    var guard = 0;
-    while (node != null && guard++ <= ids.length) {
-      if (node.id == ancestorId) return true;
-      node = node.parentId == null ? null : ids[node.parentId];
-    }
-    return false;
-  }
-
-  /// Decides what dropping [dragged] onto [target] would do. Only positions
-  /// among the dragged row's siblings are allowed; anything else is invalid.
-  _DropHint? _hintFor(PmActivity dragged, _Row target, bool upperHalf) {
-    final t = target.activity;
-    if (t.id == dragged.id || _isDescendantOf(t, dragged.id)) return null; // itself: no-op
-
-    final ids = _byId;
-    int? norm(int? id) => ids.containsKey(id) ? id : null;
-    final parentId = norm(dragged.parentId);
-    final siblings = (_childrenByParent()[parentId] ?? const <PmActivity>[])
-        .where((x) => x.id != dragged.id)
-        .toList();
-    final parentDepth = parentId == null ? -1 : _depthOf(parentId) - 1;
-    final sibDepth = parentDepth + 1;
-
-    // Sibling row: before/after it. An expanded sibling group only takes
-    // "before", since "after" its header would read as "inside" the group.
-    if (norm(t.parentId) == parentId) {
-      final idx = siblings.indexWhere((x) => x.id == t.id);
-      final expandedGroup = t.isGroup && target.hasChildren && !_collapsed.contains(t.id);
-      final before = upperHalf || expandedGroup;
-      return _DropHint(
-        targetId: t.id,
-        indicator: before ? _DropIndicator.before : _DropIndicator.after,
-        depth: sibDepth,
-        siblingIndex: before ? idx : idx + 1,
-      );
-    }
-
-    // The group's own header: move to the top of the group.
-    if (t.id == parentId) {
-      return _DropHint(
-        targetId: t.id,
-        indicator: _DropIndicator.after,
-        depth: sibDepth,
-        siblingIndex: 0,
-      );
-    }
-
-    // Lower half of the last visible row inside a sibling group:
-    // "after that group" (the only way to drop below a trailing group).
-    if (!upperHalf) {
-      final rows = _visibleRows();
-      final ti = rows.indexWhere((r) => r.activity.id == t.id);
-      for (var j = ti - 1; j >= 0; j--) {
-        final r = rows[j];
-        if (r.depth < target.depth && norm(r.activity.parentId) == parentId) {
-          final nextIsOutside = ti + 1 >= rows.length || rows[ti + 1].depth <= r.depth;
-          if (r.activity.isGroup && nextIsOutside) {
-            final idx = siblings.indexWhere((x) => x.id == r.activity.id);
-            return _DropHint(
-              targetId: t.id,
-              indicator: _DropIndicator.after,
-              depth: sibDepth,
-              siblingIndex: idx + 1,
-            );
-          }
-          break;
-        }
-      }
-    }
-
-    // Anything else is a different group.
-    final targetGroup = t.isGroup ? t : ids[t.parentId];
-    return _DropHint(
-      targetId: t.id,
-      indicator: _DropIndicator.invalid,
-      depth: 0,
-      invalidGroupName: targetGroup?.name ?? 'the top level',
-    );
-  }
-
-  Future<void> _onDragEnd(PmActivity dragged) async {
-    final hint = _dropHint;
-    setState(() {
-      _dragId = null;
-      _dropHint = null;
-    });
-    if (hint == null) return;
-
-    if (hint.indicator == _DropIndicator.invalid) {
-      final ids = _byId;
-      final own = dragged.parentId == null ? null : ids[dragged.parentId];
-      await showDialog<void>(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          icon: const Icon(Icons.block, color: _kError),
-          title: const Text("Can't move there"),
-          content: Text(
-            '"${dragged.name}" belongs to ${own == null ? 'the top level' : '"${own.name}"'}. '
-            'Rows can only be rearranged within their own group, so it can\'t be dropped '
-            'into ${hint.invalidGroupName == 'the top level' ? 'the top level' : '"${hint.invalidGroupName}"'}.\n\n'
-            'To move it to another group, use the indent / outdent buttons.',
-            style: const TextStyle(fontSize: 14),
-          ),
-          actions: [
-            ElevatedButton(
-              style: ElevatedButton.styleFrom(backgroundColor: _kBrand, foregroundColor: Colors.white),
-              onPressed: () => Navigator.pop(ctx),
-              child: const Text('OK'),
-            ),
-          ],
-        ),
-      );
-      return;
-    }
-
-    final ids = _byId;
-    final parentId = ids.containsKey(dragged.parentId) ? dragged.parentId : null;
-    final current = (_childrenByParent()[parentId] ?? const <PmActivity>[]).map((x) => x.id).toList();
-    final order = current.where((id) => id != dragged.id).toList()
-      ..insert(hint.siblingIndex!.clamp(0, current.length - 1), dragged.id);
-    if (order.join(',') == current.join(',')) return;
-    await _applySiblingOrder(order);
-  }
-
-  /// Optimistically reorders siblings (reusing their slots in the flat list so
-  /// the tree updates immediately), then saves.
-  Future<void> _applySiblingOrder(List<int> ids) async {
-    final slotsIdx = <int>[
-      for (var k = 0; k < _activities.length; k++)
-        if (ids.contains(_activities[k].id)) k,
-    ];
-    final byId = _byId;
-    final next = [..._activities];
-    for (var k = 0; k < slotsIdx.length; k++) {
-      next[slotsIdx[k]] = byId[ids[k]]!;
-    }
-    setState(() {
-      _activities = next;
-      _gridError = null;
-    });
-    try {
-      await ScheduleApi.reorderSiblings(_selectedProject!.id, ids);
-    } catch (e) {
-      if (mounted) setState(() => _gridError = _msg(e));
-      await _loadSchedule();
-    }
-  }
-
-  Future<void> _export() async {
-    final project = _selectedProject;
-    if (project == null) return;
-    setState(() => _exporting = true);
-    try {
-      final bytes = await ScheduleApi.exportExcel(project.id);
-      final safe = project.name.replaceAll(RegExp(r'[^A-Za-z0-9]+'), '_');
-      downloadFileOnWeb(bytes, 'schedule_$safe.xlsx');
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Export failed: ${_msg(e)}'),
-            backgroundColor: _kError,
-          ),
-        );
-      }
-    } finally {
-      if (mounted) setState(() => _exporting = false);
-    }
-  }
-
-  /// true → inside [group], false → new group at the same level, null → cancel.
-  Future<bool?> _askGroupPlacement(String name, PmActivity group) {
-    return showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        icon: const Icon(Icons.warning_amber_rounded, color: Color(0xFFF59E0B)),
-        title: const Text('Where does this group go?'),
-        content: Text(
-          'Does "$name" fall under "${group.name}", or is it a new group?',
-          style: const TextStyle(fontSize: 14),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Cancel'),
-          ),
-          OutlinedButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('New group'),
-          ),
-          ElevatedButton(
-            style: ElevatedButton.styleFrom(
-              backgroundColor: _kBrand,
-              foregroundColor: Colors.white,
-            ),
-            onPressed: () => Navigator.pop(ctx, true),
-            child: Text('Inside "${group.name}"'),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Future<bool> _update(PmActivity a, _Draft d) async {
-    try {
-      if (a.isGroup) {
-        await ScheduleApi.updateActivity(a.id, name: d.name);
-      } else {
-        await ScheduleApi.updateActivity(
-          a.id,
-          name: d.name,
-            floorId: d.floorId,
-          durationDays: d.days,
-          startDate: _isoOf(d.start!),
-          predecessorId: d.predId,
-          clearPredecessor: d.predId == null && a.predecessorId != null,
-          lagDays: d.lag,
-          quantity: d.qty,
-          clearQuantity: d.qty == null && a.quantity != null,
-          unit: d.unit ?? '',
-        );
-      }
-      setState(() {
-        _editingId = null;
-        _gridError = null;
-      });
-      await _loadSchedule();
-      return true;
-    } catch (e) {
-      if (mounted) setState(() => _gridError = _msg(e));
-      return false;
-    }
-  }
-
-  /// Nearest earlier sibling that is a group — indenting moves the row into it.
-  PmActivity? _indentTarget(PmActivity a) {
-    final siblings =
-        _childrenByParent()[_byId.containsKey(a.parentId)
-            ? a.parentId
-            : null] ??
-        [];
-    final idx = siblings.indexWhere((s) => s.id == a.id);
-    for (var i = idx - 1; i >= 0; i--) {
-      if (siblings[i].isGroup) return siblings[i];
-    }
-    return null;
-  }
-
-  Future<void> _indent(PmActivity a) async {
-    final target = _indentTarget(a);
-    if (target == null) return;
-    await _move(a, target.id);
-  }
-
-  Future<void> _outdent(PmActivity a) async {
-    final parent = _byId[a.parentId];
-    await _move(a, parent?.parentId);
-  }
-
-  Future<void> _move(PmActivity a, int? parentId) async {
-    try {
-      await ScheduleApi.updateActivity(
-        a.id,
-        parentId: parentId,
-        clearParent: parentId == null,
-      );
-      if (parentId != null) _collapsed.remove(parentId);
-      setState(() => _gridError = null);
-      await _loadSchedule();
-    } catch (e) {
-      if (mounted) setState(() => _gridError = _msg(e));
-    }
-  }
-
-  Future<void> _deleteActivity(PmActivity a) async {
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text(a.isGroup ? 'Delete group?' : 'Delete activity?'),
-        content: Text(
-          a.isGroup
-              ? 'Delete group "${a.name}"? It must be empty first.'
-              : 'Delete "${a.name}"? Other activities depending on it must be unlinked first.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('Cancel'),
-          ),
-          ElevatedButton(
-            style: ElevatedButton.styleFrom(backgroundColor: _kError),
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Delete', style: TextStyle(color: Colors.white)),
-          ),
-        ],
-      ),
-    );
-    if (ok != true) return;
-    try {
-      await ScheduleApi.deleteActivity(a.id);
-      _loadSchedule();
-    } catch (e) {
-      if (mounted) setState(() => _gridError = _msg(e));
-    }
   }
 }
 
@@ -1133,11 +1100,7 @@ class _ProjectDropdown extends StatelessWidget {
   final Project? selected;
   final ValueChanged<Project?> onChanged;
 
-  const _ProjectDropdown({
-    required this.projects,
-    required this.selected,
-    required this.onChanged,
-  });
+  const _ProjectDropdown({required this.projects, required this.selected, required this.onChanged});
 
   @override
   Widget build(BuildContext context) {
@@ -1155,18 +1118,13 @@ class _ProjectDropdown extends StatelessWidget {
             .map(
               (p) => DropdownMenuItem<int?>(
                 value: p.id,
-                child: Text(
-                  p.name,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(fontSize: 13),
-                ),
+                child: Text(p.name, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 13)),
               ),
             )
             .toList(),
         onChanged: (id) {
           if (id == null) return;
-          final p = projects.firstWhere((p) => p.id == id);
-          onChanged(p);
+          onChanged(projects.firstWhere((p) => p.id == id));
         },
       ),
     );
@@ -1178,11 +1136,7 @@ class _EmptyState extends StatelessWidget {
   final String title;
   final String subtitle;
 
-  const _EmptyState({
-    required this.icon,
-    required this.title,
-    required this.subtitle,
-  });
+  const _EmptyState({required this.icon, required this.title, required this.subtitle});
 
   @override
   Widget build(BuildContext context) {
@@ -1192,10 +1146,7 @@ class _EmptyState extends StatelessWidget {
         children: [
           Icon(icon, size: 48, color: Colors.grey.shade300),
           const SizedBox(height: 12),
-          Text(
-            title,
-            style: TextStyle(fontSize: 15, color: Colors.grey.shade600),
-          ),
+          Text(title, style: TextStyle(fontSize: 15, color: Colors.grey.shade600)),
           const SizedBox(height: 4),
           Text(
             subtitle,

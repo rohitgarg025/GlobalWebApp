@@ -184,10 +184,14 @@ def get_schedule(db: Session, project_id: int, compare_rev_id: int | None = None
     links = _links_by_successor(db, project_id)
     floors = _floor_names(db, project_id)
     codes = {a.id: a.code for a in activities}
-    with_progress = {
-        aid for (aid,) in db.query(PmProgressEntry.activity_id)
-        .filter_by(project_id=project_id).distinct()
-    }
+    latest_remarks: dict[int, str | None] = {}
+    for e in (
+        db.query(PmProgressEntry)
+        .filter_by(project_id=project_id)
+        .order_by(PmProgressEntry.as_of_date)
+    ):
+        latest_remarks[e.activity_id] = e.remarks  # later dates overwrite earlier ones
+    with_progress = set(latest_remarks)
     rows = []
     for a in activities:
         row = _activity_dict(
@@ -195,6 +199,7 @@ def get_schedule(db: Session, project_id: int, compare_rev_id: int | None = None
             floors.get(a.floor_id) if a.floor_id else None,
         )
         row["has_progress"] = a.id in with_progress
+        row["progress_remarks"] = latest_remarks.get(a.id)
         rows.append(row)
     _roll_up_progress(rows)
 
