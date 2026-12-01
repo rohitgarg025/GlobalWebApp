@@ -53,7 +53,7 @@ def drawing_dict(db: Session, d: BbsDrawing) -> dict:
             "sha256": d.sha256, "dwg_version": d.dwg_version, "converter": d.converter,
             "converter_version": d.converter_version, "status": d.status, "error": d.error,
             "warnings": d.warnings_json or [], "sheets": sheets, "members_found": members,
-            "drawing_revision_id": d.drawing_revision_id,
+            "drawing_revision_id": d.drawing_revision_id, "read_method": d.read_method,
             "claude": llm.usage_summary(db, drawing_id=d.id),
             "bbs": service.drawing_run_summary(db, d.id),
             "uploaded_by": service._user_names(db, [d.uploaded_by_id]).get(d.uploaded_by_id),
@@ -67,8 +67,13 @@ def list_drawings(db: Session, project_id: int) -> list[dict]:
     return [drawing_dict(db, d) for d in rows]
 
 
+def _method(method: str | None) -> str:
+    """How the drawing is read: "cluster" (by drawing detail) or "standard"; default from the server."""
+    return method if method in ai_reader.METHODS else ai_reader.default_method()
+
+
 async def upload(db: Session, project_id: int, files: list[UploadFile], floor_level: str | None,
-                 user: AuthUser) -> list[dict]:
+                 user: AuthUser, method: str | None = None) -> list[dict]:
     """Store each file; a file already uploaded to this project (same SHA-256) is reused."""
     service.project(db, project_id, write=True)
     if not files:
@@ -93,12 +98,14 @@ async def upload(db: Session, project_id: int, files: list[UploadFile], floor_le
                     raise HTTPException(413, f"'{name}' is larger than {MAX_UPLOAD_MB} MB.")
                 h.update(chunk)
                 fh.write(chunk)
-        out.append(_add_file(db, project_id, tmp, name, size, h.hexdigest(), floor_level, user))
+        out.append(_add_file(db, project_id, tmp, name, size, h.hexdigest(), floor_level, user,
+                             method=_method(method)))
     return out
 
 
 def _add_file(db: Session, project_id: int, tmp: Path, name: str, size: int, digest: str,
-              floor_level: str | None, user: AuthUser, revision_id: int | None = None) -> dict:
+              floor_level: str | None, user: AuthUser, revision_id: int | None = None,
+              method: str = "cluster") -> dict:
     """Keep a received file (or reuse the same file already in the project) and start reading it."""
     same = (db.query(BbsDrawing).filter_by(project_id=project_id, sha256=digest)
             .filter(BbsDrawing.status != "failed").first())
@@ -109,7 +116,7 @@ def _add_file(db: Session, project_id: int, tmp: Path, name: str, size: int, dig
             db.commit()
         return {**drawing_dict(db, same), "reused": True}
     d = BbsDrawing(project_id=project_id, filename=name, sha256=digest, size_bytes=size, status="queued",
-                   uploaded_by_id=user.id, drawing_revision_id=revision_id,
+                   uploaded_by_id=user.id, drawing_revision_id=revision_id, read_method=method,
                    warnings_json=[{"code": "floor", "floor_level": floor_level}] if floor_level else [])
     db.add(d)
     db.flush()
@@ -150,7 +157,7 @@ def register_drawings(db: Session, project_id: int) -> list[dict]:
 
 
 def from_register(db: Session, project_id: int, revision_ids: list[int], floor_level: str | None,
-                  user: AuthUser) -> list[dict]:
+                  user: AuthUser, method: str | None = None) -> list[dict]:
     """Read DWGs already in the Drawing Register: each is copied, so later register changes don't
     alter a BBS that was built from it."""
     from app.db.models import Drawing, DrawingRevision
@@ -179,7 +186,7 @@ def from_register(db: Session, project_id: int, revision_ids: list[int], floor_l
                 h.update(chunk)
                 fo.write(chunk)
         out.append(_add_file(db, project_id, tmp, rev.filename, tmp.stat().st_size, h.hexdigest(), floor_level,
-                             user, revision_id=rev.id))
+                             user, revision_id=rev.id, method=_method(method)))
     return out
 
 
@@ -292,7 +299,8 @@ def _pipeline(db: Session, d: BbsDrawing, task_id: int) -> None:
     try:
         result = ai_reader.read_drawing(
             db, d, doc, sheets, floor,
-            progress=lambda k, n: _set(db, d, task_id, f"reading part {k} of {n}", 55 + 30 * k // max(n, 1)))
+            progress=lambda k, n: _set(db, d, task_id, f"reading part {k} of {n}", 55 + 30 * k // max(n, 1)),
+            method=d.read_method or "standard")
     except llm.LlmError as e:
         raise StageError(f"Claude couldn't read this drawing: {e} Press Try again.")
     member_ids = result.get("member_ids") or []

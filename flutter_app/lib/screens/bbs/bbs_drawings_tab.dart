@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 
+import '../../services/auth_service.dart';
 import '../../services/bbs_api.dart';
 import 'bbs_common.dart';
 import 'bbs_file_drop.dart';
@@ -38,6 +39,7 @@ class _BbsDrawingsTabState extends State<BbsDrawingsTab> {
   final Map<int, int> _versions = {}; // bumped when a drawing is read again, so its BBS reloads
   bool _first = true;
   bool _projectOpen = true;
+  String? _method; // admins can choose how new drawings are read (A/B testing); null = server default
 
   @override
   void initState() {
@@ -113,7 +115,7 @@ class _BbsDrawingsTabState extends State<BbsDrawingsTab> {
     final names = ok.map((f) => f.name).toList();
     setState(() => _sending.addAll(names));
     try {
-      final up = await BbsApi.upload(widget.projectId, ok, _floor.text);
+      final up = await BbsApi.upload(widget.projectId, ok, _floor.text, method: _method);
       _reportReused(up);
       await _load();
     } catch (e) {
@@ -149,7 +151,7 @@ class _BbsDrawingsTabState extends State<BbsDrawingsTab> {
     const label = 'Drawing Register';
     setState(() => _sending.add(label));
     try {
-      final up = await BbsApi.fromRegister(widget.projectId, ids, _floor.text);
+      final up = await BbsApi.fromRegister(widget.projectId, ids, _floor.text, method: _method);
       _reportReused(up);
       await _load();
     } catch (e) {
@@ -232,6 +234,25 @@ class _BbsDrawingsTabState extends State<BbsDrawingsTab> {
                     icon: const Icon(Icons.folder_open),
                     label: const Text('From Drawing Register'),
                   ),
+                  if (AuthService.instance.isAdmin)
+                    SizedBox(
+                      width: 230,
+                      child: DropdownButtonFormField<String?>(
+                        initialValue: _method,
+                        isDense: true,
+                        decoration: const InputDecoration(
+                          labelText: 'Reading method (admin)',
+                          isDense: true,
+                          border: OutlineInputBorder(),
+                        ),
+                        items: const [
+                          DropdownMenuItem(value: null, child: Text('Default')),
+                          DropdownMenuItem(value: 'cluster', child: Text('New — by drawing detail')),
+                          DropdownMenuItem(value: 'standard', child: Text('Standard')),
+                        ],
+                        onChanged: (v) => setState(() => _method = v),
+                      ),
+                    ),
                   SizedBox(
                     width: 190,
                     child: TextField(
@@ -499,7 +520,8 @@ class _BbsDrawingsTabState extends State<BbsDrawingsTab> {
             ),
           if (d.claudeCalls > 0 && _details.contains(d.id))
             Text(
-              'Read by Claude · ${d.claudeCalls} call(s) · USD ${d.claudeCost.toStringAsFixed(2)}',
+              '${d.readMethod == 'cluster' ? 'Read by drawing detail' : 'Read (standard method)'} · '
+              '${d.claudeCalls} Claude call(s) · USD ${d.claudeCost.toStringAsFixed(2)}',
               style: const TextStyle(color: kBbsMuted, fontSize: 13),
             ),
           for (final w in visible)

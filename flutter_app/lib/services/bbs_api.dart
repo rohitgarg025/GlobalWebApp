@@ -50,9 +50,16 @@ class BbsApi {
     await _send('GET', '/projects/$projectId/drawings', fail: 'Could not load drawings'),
   ).map(BbsDrawing.new).toList();
 
-  static Future<List<BbsDrawing>> upload(int projectId, List<PlatformFile> files, String? floor) async {
+  /// `method`: "cluster" (by drawing detail) or "standard"; null = the server's default.
+  static Future<List<BbsDrawing>> upload(
+    int projectId,
+    List<PlatformFile> files,
+    String? floor, {
+    String? method,
+  }) async {
     final req = http.MultipartRequest('POST', Uri.parse('$_base/projects/$projectId/drawings'))..headers.addAll(_auth);
     if (floor != null && floor.trim().isNotEmpty) req.fields['floor_level'] = floor.trim();
+    if (method != null) req.fields['method'] = method;
     for (final f in files) {
       final bytes = f.bytes;
       if (bytes == null) throw Exception('Could not read ${f.name}');
@@ -67,11 +74,16 @@ class BbsApi {
   static Future<List<Json>> registerDrawings(int projectId) async =>
       _list(await _send('GET', '/projects/$projectId/register-drawings', fail: 'Could not load the register'));
 
-  static Future<List<BbsDrawing>> fromRegister(int projectId, List<int> revisionIds, String? floor) async => _list(
+  static Future<List<BbsDrawing>> fromRegister(
+    int projectId,
+    List<int> revisionIds,
+    String? floor, {
+    String? method,
+  }) async => _list(
     await _send(
       'POST',
       '/projects/$projectId/drawings/from-register',
-      body: {'revision_ids': revisionIds, 'floor_level': floor},
+      body: {'revision_ids': revisionIds, 'floor_level': floor, 'method': ?method},
       fail: 'Could not read the register drawings',
     ),
   ).map(BbsDrawing.new).toList();
@@ -179,6 +191,7 @@ class BbsDrawing {
   int get progress => (task['progress_pct'] as int?) ?? 0;
   bool get working => !(status == 'done' || status == 'failed');
   bool get fromRegister => j['drawing_revision_id'] != null;
+  String get readMethod => (j['read_method'] as String?) ?? 'standard';
   int get claudeCalls => (_map(j['claude'])['calls'] as int?) ?? 0;
   double get claudeCost => _d(_map(j['claude'])['cost_usd']);
   // the draft BBS made automatically when the drawing was read

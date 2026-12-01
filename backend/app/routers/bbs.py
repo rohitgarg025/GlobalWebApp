@@ -45,6 +45,7 @@ class ConflictBody(Reason):
 class RegisterBody(BaseModel):
     revision_ids: list[int]
     floor_level: str | None = None
+    method: str | None = None
 
 
 @router.get("/catalog")
@@ -67,10 +68,11 @@ def catalog():
 
 @router.post("/projects/{project_id}/drawings", status_code=201)
 async def upload_drawings(project_id: int, files: list[UploadFile] = File(...),
-                          floor_level: str | None = Form(None), db: Session = Depends(get_db),
-                          user: AuthUser = Depends(_user)):
-    """Upload DWG / DXF files; each is read in the background. A file already uploaded is reused."""
-    return await drawings.upload(db, project_id, files, (floor_level or "").strip().upper() or None, user)
+                          floor_level: str | None = Form(None), method: str | None = Form(None),
+                          db: Session = Depends(get_db), user: AuthUser = Depends(_user)):
+    """Upload DWG / DXF files; each is read in the background. A file already uploaded is reused.
+    `method`: "cluster" (by drawing detail) or "standard"; the server default otherwise."""
+    return await drawings.upload(db, project_id, files, (floor_level or "").strip().upper() or None, user, method)
 
 
 @router.get("/projects/{project_id}/register-drawings")
@@ -83,7 +85,7 @@ def register_drawings(project_id: int, db: Session = Depends(get_db)):
 def drawings_from_register(project_id: int, body: RegisterBody, db: Session = Depends(get_db),
                            user: AuthUser = Depends(_user)):
     return drawings.from_register(db, project_id, body.revision_ids,
-                                  (body.floor_level or "").strip().upper() or None, user)
+                                  (body.floor_level or "").strip().upper() or None, user, body.method)
 
 
 @router.get("/projects/{project_id}/drawings")

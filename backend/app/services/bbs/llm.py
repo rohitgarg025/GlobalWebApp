@@ -70,14 +70,14 @@ def _key(parts: list) -> str:
     return h.hexdigest()
 
 
-def _send(system: str, content: list, schema: dict, max_tokens: int):
+def _send(system: str, content: list, schema: dict, max_tokens: int, model_id: str | None = None):
     """The API call itself (replaced in tests)."""
     import anthropic
 
     try:
         client = anthropic.Anthropic()
         with client.beta.messages.stream(
-            model=model(),
+            model=model_id or model(),
             max_tokens=max_tokens,
             system=system,
             thinking={"type": "adaptive"},
@@ -123,14 +123,20 @@ class Request:
         if self.cached is not None:
             return None
         try:
-            return _send(self.system, self.content, self.schema, self.max_tokens)
+            return _send(self.system, self.content, self.schema, self.max_tokens, self.model)
         except LlmError as e:
             return e
 
 
+def fast_model() -> str:
+    """The model that reads parts first in the "cluster" method; doubtful parts go to model()."""
+    return os.getenv("BBS_LLM_MODEL_FAST", "claude-sonnet-5-5")
+
+
 def prepare(db: Session, *, purpose: str, prompt_version: str, system: str, text: str, image_png: bytes | None,
-            schema: dict, project_id: int | None, drawing_id: int | None, max_tokens: int = 64000) -> Request:
-    m = model()
+            schema: dict, project_id: int | None, drawing_id: int | None, max_tokens: int = 64000,
+            model_id: str | None = None) -> Request:
+    m = model_id or model()
     key = _key([m, prompt_version, system, schema, text, image_png or b""])
     req = Request(key, m, purpose, prompt_version, system, [], schema, max_tokens, project_id, drawing_id)
     hit = (db.query(BbsLlmCall).filter_by(cache_key=key, status="ok")
