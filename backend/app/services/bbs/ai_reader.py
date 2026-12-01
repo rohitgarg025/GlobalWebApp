@@ -29,7 +29,7 @@ from app.services.bbs.calc.settings import STANDARD_DIAS
 
 log = logging.getLogger(__name__)
 
-PROMPT_VERSION = "read-sheet-5"
+PROMPT_VERSION = "read-sheet-6"
 MAX_ITEMS = 2500        # texts + dimensions per call; bigger parts are split further
 LONG_EDGE_PX = 1568
 # a part's long side is at most this many text heights (text ≈ 5 px in the image; the text itself is sent as data)
@@ -112,7 +112,11 @@ you estimated under rule 3 (plus_one: 1 or 0). Choices not shown are "none"; gra
 covers, laps, floor) but cite only handles from this part's items.
 10. confidence: 0.95 when read directly and unambiguously, 0.75 when you had to associate text with geometry \
 by position or estimated it from clear evidence, 0.5 or less when unsure.
-11. You see one part of a larger drawing. Report every member whose bars or size appear in this part, even \
+11. Items with "bar" are reinforcement drawn on the drawing (layer, leg lengths in mm, bends). Use them to see
+which callout belongs to which bar and where a bar starts and stops: the drawn extent of an extra, curtailed or
+bent bar may be given as length_mm (cite the bar's handle). A continuous bar's drawn length is not its cut \
+length — the engine adds anchorage and laps.
+12. You see one part of a larger drawing. Report every member whose bars or size appear in this part, even \
 if its other details are elsewhere (another part fills them in under the same mark).
 
 Member types and geometry keys (mm):
@@ -346,13 +350,188 @@ def drawing_scale_mm(doc) -> tuple[float, str | None]:
                    f"{d:,.0f}) and text sizes show it is drawn in {unit}; read as {unit}.")
 
 
-def plan_parts(doc, scale_mm: float) -> tuple[list[Part], list[str]]:
-    """What Claude is sent: model space in legible parts (the regions paper-space viewports show,
-    plus anything outside them), and each paper layout's own text (title block, notes, tables)."""
-    model_items = _items(list(doc.modelspace()), scale_mm, "model")
+# ─── reading method: "cluster" (parts = drawing details) or "standard" (viewport regions on a grid) ───
+
+METHODS = ("cluster", "standard")
+PACK_ITEMS = int(os.getenv("BBS_PART_ITEMS", "900"))   # items per call when small details share a call
+MAX_BARS_PER_PART = 200
+REBAR_LAYER = re.compile(r"STEEL|REBAR|REINF|(?<![A-Z])BARS?(?![A-Z])|MAIN|STIRR|RING|LINK|(?<![A-Z])TIES?(?![A-Z])"
+                         r"|EXTRA|DIST|(?<![A-Z])ROD", re.I)
+
+
+def default_method() -> str:
+    m = os.getenv("BBS_READER_DEFAULT", "cluster")
+    return m if m in METHODS else "cluster"
+
+
+def _poly_legs(pts, scale: float) -> tuple[list[float], list[int]]:
+    """Legs (mm) and bend angles of a drawn bar, merging collinear segments and dropping
+    chamfer noise under 40 mm at the ends."""
+    segs: list[list[float]] = []
+    for a, b in zip(pts, pts[1:]):
+        length = math.dist(a, b) * scale
+        if length < 1:
+            continue
+        ang = math.degrees(math.atan2(b[1] - a[1], b[0] - a[0]))
+        if segs and abs(((ang - segs[-1][1] + 180) % 360) - 180) < 8:
+            segs[-1][0] += length
+        else:
+            segs.append([length, ang])
+    legs = [round(x[0]) for x in segs]
+    bends = []
+    for s1, s2 in zip(segs, segs[1:]):
+        turn = abs(((s2[1] - s1[1] + 180) % 360) - 180)
+        bends.append(45 if turn < 67 else 90 if turn < 112 else 135 if turn < 157 else 180)
+    while len(legs) > 1 and legs[0] < 40:
+        legs.pop(0)
+        bends.pop(0)
+    while len(legs) > 1 and legs[-1] < 40:
+        legs.pop()
+        bends.pop()
+    return legs, bends
+
+
+def _bar_items(entities, scale_mm: float) -> list[dict]:
+    """Drawn reinforcement (polylines / lines on rebar-like layers) as evidence for Claude: which bar
+    a callout belongs to, and the drawn extent of extra, curtailed and bent bars."""
+    out = []
+    for e in entities:
+        t = e.dxftype()
+        if t not in ("LWPOLYLINE", "POLYLINE", "LINE") or not REBAR_LAYER.search(e.dxf.layer or ""):
+            continue
+        try:
+            if t == "LINE":
+                pts = [(e.dxf.start.x, e.dxf.start.y), (e.dxf.end.x, e.dxf.end.y)]
+            elif t == "LWPOLYLINE":
+                pts = [(p[0], p[1]) for p in e.get_points("xy")]
+            else:
+                pts = [(v.dxf.location.x, v.dxf.location.y) for v in e.vertices]
+        except Exception:
+            continue
+        if len(pts) < 2 or len(pts) > 12:
+            continue
+        legs, bends = _poly_legs(pts, scale_mm)
+        if not legs or sum(legs) < 100:
+            continue
+        xs, ys = [p[0] for p in pts], [p[1] for p in pts]
+        out.append({"h": e.dxf.handle, "bar": {"layer": e.dxf.layer, "len_mm": sum(legs), "segs_mm": legs,
+                                               "bends": bends},
+                    "x": round((min(xs) + max(xs)) / 2, 1), "y": round((min(ys) + max(ys)) / 2, 1),
+                    "pts": [(round(xs[0], 1), round(ys[0], 1)), (round(xs[-1], 1), round(ys[-1], 1))],
+                    "sp": "model"})
+    return out
+
+
+def _clusters(items: list[dict], eps: float) -> list[list[dict]]:
+    """Single-linkage groups: items closer than `eps` (a bar links through both of its ends and its
+    middle) belong to the same drawing detail. Grid hash + union-find; no item is lost or repeated."""
+    pts: list[tuple[float, float, int]] = []
+    for k, i in enumerate(items):
+        pts.append((i["x"], i["y"], k))
+        for x, y in i.get("pts") or []:
+            pts.append((x, y, k))
+    parent = list(range(len(items)))
+
+    def find(a):
+        while parent[a] != a:
+            parent[a] = parent[parent[a]]
+            a = parent[a]
+        return a
+
+    grid: dict[tuple[int, int], list[tuple[float, float, int]]] = {}
+    for p in pts:
+        grid.setdefault((int(p[0] // eps), int(p[1] // eps)), []).append(p)
+    for (gx, gy), cell in grid.items():
+        near = [q for dx in (-1, 0, 1) for dy in (-1, 0, 1) for q in grid.get((gx + dx, gy + dy), [])]
+        for x, y, k in cell:
+            rk = find(k)
+            for qx, qy, j in near:
+                if j != k and abs(qx - x) <= eps and abs(qy - y) <= eps and math.hypot(qx - x, qy - y) <= eps:
+                    rj = find(j)
+                    if rj != rk:
+                        parent[rj] = rk
+    groups: dict[int, list[dict]] = {}
+    for k, i in enumerate(items):
+        groups.setdefault(find(k), []).append(i)
+    return list(groups.values())
+
+
+def _box(items: list[dict], pad: float) -> tuple:
+    xs = [x for i in items for x in [i["x"], *[p[0] for p in i.get("pts") or []]]]
+    ys = [y for i in items for y in [i["y"], *[p[1] for p in i.get("pts") or []]]]
+    return (min(xs) - pad, min(ys) - pad, max(xs) + pad, max(ys) + pad)
+
+
+def _union(a, b) -> tuple:
+    return (min(a[0], b[0]), min(a[1], b[1]), max(a[2], b[2]), max(a[3], b[3]))
+
+
+def _cluster_parts(items: list[dict], ht: float | None) -> list[tuple[tuple, list[dict]]]:
+    """Model space as drawing details: each detail (a beam elevation, a section, a schedule, a slab
+    zone) stays whole in one call; small neighbouring details share a call; a detail too big for one
+    call is split like the standard method."""
+    h = ht or 100.0
+    limit = TEXT_HEIGHTS_PER_PART * h
+    groups = [(_box(g, 2 * h), g) for g in _clusters(items, 25 * h)]
+    # details whose boxes overlap are one detail
+    merged = True
+    while merged:
+        merged = False
+        for a in range(len(groups)):
+            for b in range(a + 1, len(groups)):
+                wa, wb = groups[a][0], groups[b][0]
+                if wa[0] <= wb[2] and wb[0] <= wa[2] and wa[1] <= wb[3] and wb[1] <= wa[3]:
+                    groups[a] = (_union(wa, wb), groups[a][1] + groups[b][1])
+                    del groups[b]
+                    merged = True
+                    break
+            if merged:
+                break
+    big, small = [], []
+    for w, g in groups:
+        long_side = max(w[2] - w[0], w[3] - w[1])
+        (big if len(g) > PACK_ITEMS or long_side > limit else small).append((w, g))
+    parts: list[tuple[tuple, list[dict]]] = []
+    for w, g in big:
+        parts += _split(w, g, limit)
+    # pack small details, nearest first, while the call stays focused and legible
+    small.sort(key=lambda x: (-x[0][3], x[0][0]))
+    while small:
+        w, g = small.pop(0)
+        while small:
+            k = min(range(len(small)), key=lambda j: _area(_union(w, small[j][0])) - _area(w))
+            u = _union(w, small[k][0])
+            if len(g) + len(small[k][1]) > PACK_ITEMS or max(u[2] - u[0], u[3] - u[1]) > limit:
+                break
+            w, g = u, g + small.pop(k)[1]
+        parts.append((w, g))
+    return parts
+
+
+def plan_parts(doc, scale_mm: float, method: str = "standard") -> tuple[list[Part], list[str]]:
+    """What Claude is sent: model space in legible parts, and each paper layout's own text (title
+    block, notes, tables). "cluster": parts are drawing details (with the drawn bars as evidence);
+    "standard": the regions paper-space viewports show, plus anything outside them, on a grid."""
+    msp = list(doc.modelspace())
+    model_items = _items(msp, scale_mm, "model")
     notes: list[str] = []
     parts: list[Part] = []
-    if model_items:
+    if model_items and method == "cluster":
+        heights = [i["ht"] for i in model_items if i.get("ht")]
+        ht = statistics.median(heights) if heights else None
+        model_items += _bar_items(msp, scale_mm)
+        model_parts = [("Model", w, g) for w, g in _cluster_parts(model_items, ht)]
+        model_parts = [p for p in model_parts if any(i.get("t") or "dim_mm" in i for i in p[2])]
+        if len(model_parts) > MAX_PARTS:
+            model_parts.sort(key=lambda p: -len(p[2]))
+            dropped = model_parts[MAX_PARTS:]
+            model_parts = model_parts[:MAX_PARTS]
+            notes.append(f"Only the {MAX_PARTS} fullest details of the model space were read; "
+                         f"{len(dropped)} with {sum(len(p[2]) for p in dropped)} items were left out.")
+        model_parts.sort(key=lambda p: (-p[1][3], p[1][0]))
+        for k, (name, w, items) in enumerate(model_parts):
+            parts.append(Part(name, "Model", w, items, k + 1, len(model_parts)))
+    elif model_items:
         heights = [i["ht"] for i in model_items if i.get("ht")]
         ht = statistics.median(heights) if heights else None
         limit = ht * TEXT_HEIGHTS_PER_PART if ht else None
@@ -389,8 +568,10 @@ def plan_parts(doc, scale_mm: float) -> tuple[list[Part], list[str]]:
         model_n = sum(1 for p in parts if p.window)
         desc = []
         if model_n:
-            desc.append(f"model space in {model_n} part{'s' * (model_n != 1)} "
-                        f"({sum(len(p.items) for p in parts if p.window)} texts/dimensions)")
+            bars = sum(1 for p in parts if p.window for i in p.items if "bar" in i)
+            desc.append(f"model space in {model_n} {'detail' if method == 'cluster' else 'part'}"
+                        f"{'s' * (model_n != 1)} ({sum(len(p.items) for p in parts if p.window) - bars} "
+                        f"texts/dimensions{f', {bars} drawn bars' if bars else ''})")
         desc += [f"{p.sheet} (paper, {len(p.items)} texts)" for p in parts if not p.window]
         notes.insert(0, "Drawing split for reading: " + "; ".join(desc) + ".")
     return parts, notes
@@ -499,8 +680,18 @@ def _context(notes: dict, titles: list[str], floor: str) -> dict:
     return {"sheet_titles": titles[:5], "floor": floor, "general_notes": keep}
 
 
+def _doubtful(answer: dict) -> bool:
+    """A part worth a second read by the stronger model: low confidence, or members mostly missing."""
+    members = answer.get("members") or []
+    if not members:
+        return False
+    conf = sum(float(m.get("confidence") or 0) for m in members) / len(members)
+    gaps = sum(1 for m in members if len(m.get("missing") or []) >= 2 or not m.get("groups"))
+    return conf < 0.75 or gaps > len(members) / 2
+
+
 def read_drawing(db: Session, d: BbsDrawing, doc, sheets_by_layout: dict[str, BbsSheet], floor: str,
-                 progress=None) -> dict:
+                 progress=None, method: str = "standard") -> dict:
     """Claude reads the drawing: first its title block and general notes (paper layouts), then the
     model-space parts — several at once, busiest first, each told what the notes and title say —
     until the per-drawing budget is reached.
@@ -514,10 +705,13 @@ def read_drawing(db: Session, d: BbsDrawing, doc, sheets_by_layout: dict[str, Bb
 
     scale_mm, units_note = drawing_scale_mm(doc)
     msp = list(doc.modelspace())
-    parts, info = plan_parts(doc, scale_mm)
+    parts, info = plan_parts(doc, scale_mm, method)
     if units_note:
         info.append(units_note)
     useful = [p for p in parts if not p.window or relevance(p) > 0]
+    # "cluster": the faster model reads first and doubtful parts go to the stronger one
+    first_model = llm.fast_model() if method == "cluster" else None
+    escalated = 0
     skipped = len(parts) - len(useful)
     if skipped:
         info.append(f"{skipped} part{'s' * (skipped != 1)} with no bar callouts, sizes or notes "
@@ -534,6 +728,9 @@ def read_drawing(db: Session, d: BbsDrawing, doc, sheets_by_layout: dict[str, Bb
     def request(part: Part, context: dict | None) -> tuple[str, bytes | None, set]:
         items = [{k: v for k, v in i.items() if k != "ht"} for i in part.items]
         image = _render(doc, [e for e in msp if _inside(e, part.window)], part.window) if part.window else None
+        bars = sorted((i for i in items if "bar" in i), key=lambda i: -i["bar"]["len_mm"])[:MAX_BARS_PER_PART]
+        items = [{k: v for k, v in i.items() if k != "pts"} for i in items if "bar" not in i] + [
+            {"h": b["h"], "bar": b["bar"], "x": b["x"], "y": b["y"]} for b in bars]
         payload = {"sheet": part.sheet, "space": "model" if part.window else "paper",
                    "part": f"{part.index} of {part.of}", "units_to_mm": scale_mm,
                    "floor_given_at_upload": floor, "items": items}
@@ -541,9 +738,10 @@ def read_drawing(db: Session, d: BbsDrawing, doc, sheets_by_layout: dict[str, Bb
             payload["drawing_context"] = context
         return json.dumps(payload, ensure_ascii=False), image, {i["h"] for i in items}
 
-    def prepare(text: str, image: bytes | None) -> llm.Request:
+    def prepare(text: str, image: bytes | None, model_id: str | None = first_model) -> llm.Request:
         return llm.prepare(db, purpose="read_sheet", prompt_version=PROMPT_VERSION, system=SYSTEM, text=text,
-                           image_png=image, schema=OUTPUT_SCHEMA, project_id=d.project_id, drawing_id=d.id)
+                           image_png=image, schema=OUTPUT_SCHEMA, project_id=d.project_id, drawing_id=d.id,
+                           model_id=model_id)
 
     answers: dict[int, tuple[dict, set]] = {}
     errors: list[str] = []
@@ -578,18 +776,32 @@ def read_drawing(db: Session, d: BbsDrawing, doc, sheets_by_layout: dict[str, Bb
                 k = queue.pop(0)
                 text, image, known = request(useful[k], context)
                 req = prepare(text, image)
-                pending[pool.submit(req.send)] = (k, req, known)
+                pending[pool.submit(req.send)] = (k, req, known, text, image)
             if not pending:
                 break
             done, _ = wait(list(pending), return_when=FIRST_COMPLETED)
             for f in done:
-                k, req, known = pending.pop(f)
+                k, req, known, text, image = pending.pop(f)
                 try:
-                    answers[k] = (llm.record(db, req, f.result()), known)
+                    answer = llm.record(db, req, f.result())
                 except llm.LlmError as e:
-                    errors.append(str(e))
+                    if first_model and req.model == first_model:   # the stronger model gets a go
+                        answer = {"members": [{"confidence": 0}]}
+                    else:
+                        errors.append(str(e))
+                        continue
+                if first_model and req.model == first_model and _doubtful(answer):
+                    strong = prepare(text, image, llm.model())
+                    pending[pool.submit(strong.send)] = (k, strong, known, text, image)
+                    escalated += 1
+                    continue
+                answers[k] = (answer, known)
                 if progress:
                     progress(len(answers) + len(errors), total)
+    if method == "cluster":
+        info.append(f"Read by drawing detail with {first_model}"
+                    + (f"; {escalated} detail(s) read again with {llm.model()} for a surer answer."
+                       if escalated else "."))
     if errors and not any(useful[k].window for k in answers):
         raise llm.LlmError(errors[0])
     if errors:

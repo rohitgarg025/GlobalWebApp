@@ -53,7 +53,7 @@ def beam_dxf(depth=450, mark="B-12", top="2-12# Cont.", bottom="3-16# Cont.") ->
     return buf.getvalue().encode()
 
 
-def fake_claude(system, content, schema, max_tokens):
+def fake_claude(system, content, schema, max_tokens, model_id=None):
     """Reads a beam the way Claude would: the mark "B-12(230X450)" and the callouts around it."""
     sent = json.loads(content[-1]["text"])
     members = []

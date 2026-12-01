@@ -1,6 +1,21 @@
 [
   {
     "date": null,
+    "title": "BBS: drawings read detail by detail",
+    "area": "Bar Bending Schedule",
+    "summary": "New drawings are read one drawing detail at a time (a beam elevation, a section, a schedule, a slab zone) instead of in grid squares, so a detail is no longer cut in two. Claude also sees the reinforcement as drawn, which shows which callout belongs to which bar and where extra bars stop. A faster model reads each detail first and a doubtful one is read again by the stronger model, which lowers the cost.",
+    "sections": [
+      {
+        "heading": "For admins",
+        "points": [
+          "Add drawings has a Reading method choice (New — by drawing detail, or Standard) for comparing the two. Read again keeps a drawing's method.",
+          "How it was read, under each drawing, names the method used."
+        ]
+      }
+    ]
+  },
+  {
+    "date": null,
     "title": "Project Schedule: type it like Excel, track it like MS Project",
     "area": "Project Schedule",
     "summary": "The schedule is now a spreadsheet next to the Gantt chart. Type straight into cells, move with the arrow keys, Tab and Enter, and paste rows from Excel. Changes save by themselves. Schedules can be imported from Excel or MS Project, progress is entered as % or quantity done, and the plan can be baselined and revised with a reason.",

@@ -44,7 +44,17 @@ All new tables are prefixed `bbs_`, created by migration `0002` (reversible, see
 
 1. DWG → DXF (ODA File Converter), audit, XREF/proxy warnings. Units come from the drawing's own
    dimensions when its header disagrees (an mm drawing saved as inches).
-2. Parts: the model space is read region by region — the windows the paper-space viewports show
+2. Parts — two methods, chosen per drawing (`bbs_drawings.read_method`, default
+   `BBS_READER_DEFAULT`; admins can pick one at upload):
+   - **cluster** (default): model-space items — texts, dimensions and the drawn reinforcement
+     (polylines / lines on rebar-like layers, with leg lengths and bends) — are grouped into drawing
+     details by proximity (25 × text height, grid hash + union-find). Each detail stays whole in one
+     call; small neighbouring details share a call (≤ `BBS_PART_ITEMS`); an oversized one is split
+     as below. `BBS_LLM_MODEL_FAST` (Sonnet) reads each detail; a doubtful answer (low confidence,
+     members mostly missing) is read again with `BBS_LLM_MODEL` (Opus). On two real drawings this
+     needed 10–30 % fewer calls and split half as many beam marks from their own callouts.
+   - **standard**: as follows.
+   Standard parts: the model space is read region by region — the windows the paper-space viewports show
    (view centre + view target), plus any model content outside them — and each region is split
    into parts no longer than 300 text heights a side (≤ 2,500 items, ≤ `BBS_LLM_MAX_PARTS` = 40
    calls per drawing) so text stays legible in the image. Each paper layout is read on its own for

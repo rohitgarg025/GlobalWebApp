@@ -185,7 +185,7 @@ class ReaderTests(unittest.TestCase):
         self.calls = []
 
     def fake(self, data, stop="end_turn"):
-        def send(system, content, schema, max_tokens):
+        def send(system, content, schema, max_tokens, model_id=None):
             self.calls.append({"system": system, "content": content, "schema": schema})
             return FakeMessage(data, stop)
         llm._send = send
@@ -286,7 +286,7 @@ class ReaderTests(unittest.TestCase):
                 s.commit()
 
     def fake_by_space(self, model_answer):
-        def send(system, content, schema, max_tokens):
+        def send(system, content, schema, max_tokens, model_id=None):
             self.calls.append({"system": system, "content": content, "schema": schema})
             sent = json.loads(content[-1]["text"])
             return FakeMessage(model_answer if sent["space"] == "model" else TITLE_ONLY)
@@ -305,7 +305,7 @@ class ReaderTests(unittest.TestCase):
         self.assertTrue({"3-20# Cont.", "+2-16# Extra", "#8@150C/C"} <= texts, texts)  # MTEXT codes stripped
         self.assertEqual([x["sheet"] for x in paper], ["Layout1"])
         self.assertEqual({i["h"] for i in paper[0]["items"]}, {h["title"]})
-        self.assertIn("model space in 1 part", " ".join(w["message"] for w in d["warnings"] if w["code"] == "read"))
+        self.assertIn("model space in 1 detail", " ".join(w["message"] for w in d["warnings"] if w["code"] == "read"))
         m = next(m for m in self.members(1) if m["member_code"] == "B701A")
         self.assertEqual((m["member_type"], m["floor_level"]), ("beam", "B1"))
 
@@ -339,7 +339,7 @@ class ReaderTests(unittest.TestCase):
         notes = {"concrete_grade": "M35", "concrete_grade_by_member": [], "steel_grade": "Fe500D", "covers": [],
                  "lap_table": [], "other": [], "source_handles": []}
 
-        def send(system, content, schema, max_tokens):
+        def send(system, content, schema, max_tokens, model_id=None):
             sent = json.loads(content[-1]["text"])
             self.calls.append(sent)
             return FakeMessage({**TITLE_ONLY, "notes": notes} if sent["space"] == "paper" else TITLE_ONLY)
@@ -406,7 +406,7 @@ class ReaderTests(unittest.TestCase):
 
     def fake_citing(self, make):
         """Claude stand-in that answers each part from what that part contains."""
-        def send(system, content, schema, max_tokens):
+        def send(system, content, schema, max_tokens, model_id=None):
             self.calls.append({"system": system, "content": content, "schema": schema})
             sent = json.loads(content[-1]["text"])
             return FakeMessage(make(sent) if sent["space"] == "model" else TITLE_ONLY)
@@ -673,6 +673,76 @@ class ReaderTests(unittest.TestCase):
         m = self.client.get(f"/api/bbs/members/{mid}").json()
         self.assertNotEqual(m["status"], "conflict")
         self.assertEqual(m["spec"]["geometry"]["depth"], 750)
+
+    def test_details_stay_whole_and_nothing_is_lost(self):
+        doc = ezdxf.new()
+        msp = doc.modelspace()
+        # two beam details far apart, each a mark with its callouts around it
+        for bx in (0, 200000):
+            for k, t in enumerate(["B-9{300X600}", "3-20# Cont.", "2-16# Cont.", "+2-16# Extra", "#8@150C/C"]):
+                msp.add_text(t, dxfattribs={"insert": (bx + k * 700, (k % 2) * 900), "height": 100})
+            msp.add_lwpolyline([(bx, 450), (bx + 6000, 450)], dxfattribs={"layer": "STEEL"})
+        msp.add_lwpolyline([(0, 0), (900000, 0)], dxfattribs={"layer": "GRID"})   # not reinforcement
+        parts, info = ai_reader.plan_parts(doc, 1.0, "cluster")
+        model = [p for p in parts if p.window]
+        self.assertEqual(len(model), 2)                                      # one call per detail
+        for p in model:
+            texts = {i["t"] for i in p.items if i.get("t")}
+            self.assertTrue({"B-9{300X600}", "3-20# Cont.", "#8@150C/C"} <= texts, texts)
+            (bar,) = [i for i in p.items if "bar" in i]
+            self.assertEqual((bar["bar"]["layer"], bar["bar"]["segs_mm"]), ("STEEL", [6000]))
+        handles = [i["h"] for p in model for i in p.items]
+        self.assertEqual(len(handles), len(set(handles)))                    # nothing repeated
+        self.assertEqual(len(handles), 12)                                   # 10 texts + 2 bars, none lost
+        self.assertIn("2 drawn bars", info[0])
+
+    def test_drawn_bar_legs_and_bends(self):
+        legs, bends = ai_reader._poly_legs([(0, 600), (0, 0), (4000, 0), (4000, 600), (4030, 620)], 1.0)
+        self.assertEqual((legs, bends), ([600, 4000, 600], [90, 90]))       # end chamfer noise dropped
+
+    def test_fast_model_first_and_the_stronger_one_on_doubt(self):
+        data, h = framing_drawing("tiered")
+        used = []
+
+        def send(system, content, schema, max_tokens, model_id=None):
+            sent = json.loads(content[-1]["text"])
+            used.append((sent["space"], model_id))
+            if sent["space"] == "paper":
+                msg = FakeMessage(TITLE_ONLY)
+            else:
+                a = beam_answer(h)
+                a["members"][0]["confidence"] = 0.5 if model_id == "claude-sonnet-5-5" else 0.95
+                msg = FakeMessage(a)
+            msg.model = model_id      # the API reports the model that answered
+            return msg
+        llm._send = send
+        d = self.upload(5, "tiered.dxf", data)
+        self.assertEqual(d["status"], "done", d)
+        self.assertEqual(used, [("paper", "claude-sonnet-5-5"), ("model", "claude-sonnet-5-5"),
+                                ("model", "claude-opus-5-5")])
+        self.assertIn("read again with claude-opus-5-5", " ".join(w["message"] for w in d["warnings"]))
+        with self.Session() as s:
+            models = [c.model for c in s.query(BbsLlmCall).filter_by(drawing_id=d["id"]).order_by(BbsLlmCall.id)]
+        # each call is logged (and priced) with the model that made it
+        self.assertEqual(models, ["claude-sonnet-5-5", "claude-sonnet-5-5", "claude-opus-5-5"])
+        self.assertEqual(d["read_method"], "cluster")
+
+    def test_method_is_chosen_at_upload_and_kept_by_read_again(self):
+        data, h = framing_drawing("standard-method")
+        self.fake_by_space(beam_answer(h))
+        r = self.client.post("/api/bbs/projects/5/drawings", data={"method": "standard"},
+                             files=[("files", ("std.dxf", data))])
+        d = r.json()[0]
+        self.assertEqual(d["read_method"], "standard")
+        self.assertIn("model space in 1 part", " ".join(w["message"] for w in d["warnings"] if w["code"] == "read"))
+        self.calls.clear()
+        ai_reader.PROMPT_VERSION, old = "read-sheet-test-std", ai_reader.PROMPT_VERSION
+        try:
+            again = self.client.post(f"/api/bbs/drawings/{d['id']}/retry").json()
+        finally:
+            ai_reader.PROMPT_VERSION = old
+        self.assertEqual(again["read_method"], "standard")
+        self.assertTrue(self.calls)
 
     def test_schema_is_strict_and_covers_engine_vocabulary(self):
         def walk(node):
