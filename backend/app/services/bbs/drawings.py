@@ -139,8 +139,10 @@ def register_drawings(db: Session, project_id: int) -> list[dict]:
     taken = {r for (r,) in db.query(BbsDrawing.drawing_revision_id)
              .filter(BbsDrawing.project_id == project_id, BbsDrawing.drawing_revision_id.isnot(None))}
     out = []
-    for dwg in db.query(Drawing).filter_by(project_id=project_id).order_by(Drawing.number):
-        revs = (db.query(DrawingRevision).filter_by(drawing_id=dwg.id)
+    for dwg in (db.query(Drawing).filter(Drawing.project_id == project_id, Drawing.deleted_at.is_(None))
+                .order_by(Drawing.number)):
+        revs = (db.query(DrawingRevision).filter(DrawingRevision.drawing_id == dwg.id,
+                                                 DrawingRevision.deleted_at.is_(None))
                 .order_by(DrawingRevision.rev_no.desc()).all())
         if not revs:
             continue
@@ -172,7 +174,8 @@ def from_register(db: Session, project_id: int, revision_ids: list[int], floor_l
     for rid in dict.fromkeys(revision_ids):
         rev = db.get(DrawingRevision, rid)
         dwg = db.get(Drawing, rev.drawing_id) if rev else None
-        if rev is None or dwg is None or dwg.project_id != project_id:
+        if (rev is None or dwg is None or dwg.project_id != project_id
+                or rev.deleted_at is not None or dwg.deleted_at is not None):
             raise HTTPException(404, "That register drawing isn't in this project.")
         if rev.fmt != "DWG":
             raise HTTPException(422, f"{dwg.number} {rev.filename} is a {rev.fmt}; only DWG files can be read.")

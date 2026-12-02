@@ -6,7 +6,7 @@ from app.db.database import get_db
 from app.db.models import AuthUser
 from app.services import drawing_service as svc
 from app.services.auth_deps import require_module
-from app.services.modules import MODULE_DRAWING_REGISTER
+from app.services.modules import MODULE_DRAWING_REGISTER, MODULE_DRAWING_REGISTER_DELETE
 
 router = APIRouter(
     prefix="/api/drawing-register",
@@ -31,11 +31,12 @@ async def create_drawing(
     title: str = Form(...),
     discipline: str = Form(...),
     remarks: str | None = Form(None),
+    issue_type: str | None = Form(None),  # GFC | ADVANCE; required, checked by the service
     db: Session = Depends(get_db),
     user: AuthUser = Depends(require_module(MODULE_DRAWING_REGISTER)),
 ):
     drawing, rev = await svc.create_drawing(
-        db, project_id, file, number, title, discipline, remarks, user.display_name or user.email,
+        db, project_id, file, number, title, discipline, remarks, user.display_name or user.email, issue_type,
     )
     if rev.preview_status == "pending":
         background.add_task(svc.render_preview, rev.id)
@@ -48,10 +49,13 @@ async def add_revision(
     background: BackgroundTasks,
     file: UploadFile = File(...),
     remarks: str | None = Form(None),
+    issue_type: str | None = Form(None),  # GFC | ADVANCE; required, checked by the service
     db: Session = Depends(get_db),
     user: AuthUser = Depends(require_module(MODULE_DRAWING_REGISTER)),
 ):
-    drawing, rev = await svc.add_revision(db, drawing_id, file, remarks, user.display_name or user.email)
+    drawing, rev = await svc.add_revision(
+        db, drawing_id, file, remarks, user.display_name or user.email, issue_type,
+    )
     if rev.preview_status == "pending":
         background.add_task(svc.render_preview, rev.id)
     return drawing
@@ -60,6 +64,25 @@ async def add_revision(
 @router.get("/drawings/{drawing_id}")
 def get_drawing(drawing_id: int, db: Session = Depends(get_db)):
     return svc.get_drawing(db, drawing_id)
+
+
+@router.delete("/drawings/{drawing_id}", status_code=204)
+def delete_drawing(
+    drawing_id: int,
+    db: Session = Depends(get_db),
+    user: AuthUser = Depends(require_module(MODULE_DRAWING_REGISTER_DELETE)),
+):
+    svc.delete_drawing(db, drawing_id, user.display_name or user.email)
+
+
+@router.delete("/revisions/{revision_id}")
+def delete_revision(
+    revision_id: int,
+    db: Session = Depends(get_db),
+    user: AuthUser = Depends(require_module(MODULE_DRAWING_REGISTER_DELETE)),
+):
+    """Returns the drawing without the deleted revision."""
+    return svc.delete_revision(db, revision_id, user.display_name or user.email)
 
 
 @router.get("/revisions/{revision_id}/file")

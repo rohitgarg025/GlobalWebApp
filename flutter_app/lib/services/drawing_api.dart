@@ -7,6 +7,11 @@ import 'auth_service.dart';
 
 const List<String> kDisciplines = ['Architectural', 'Structural', 'MEP', 'Civil'];
 
+/// Issue types a revision is uploaded as (API value → label).
+const String kIssueGfc = 'GFC';
+const String kIssueAdvance = 'ADVANCE';
+const Map<String, String> kIssueTypes = {kIssueGfc: 'GFC', kIssueAdvance: 'Advance Copy'};
+
 class DrawingRevision {
   final int id;
   final String rev; // R0, R1, …
@@ -18,7 +23,11 @@ class DrawingRevision {
   final String? uploadedBy;
   final DateTime? uploadedAt;
   final String previewStatus; // none | pending | ready | failed
+  final String issueType; // GFC | ADVANCE
   final bool isCurrent;
+
+  bool get isAdvance => issueType == kIssueAdvance;
+  String get issueLabel => kIssueTypes[issueType] ?? issueType;
 
   const DrawingRevision({
     required this.id,
@@ -31,6 +40,7 @@ class DrawingRevision {
     this.uploadedBy,
     this.uploadedAt,
     required this.previewStatus,
+    required this.issueType,
     required this.isCurrent,
   });
 
@@ -46,6 +56,7 @@ class DrawingRevision {
         // the API sends naive UTC timestamps
         uploadedAt: j['uploaded_at'] == null ? null : DateTime.parse('${j['uploaded_at']}Z').toLocal(),
         previewStatus: j['preview_status'] as String? ?? 'none',
+        issueType: j['issue_type'] as String? ?? kIssueGfc,
         isCurrent: j['status'] == 'current',
       );
 }
@@ -56,9 +67,10 @@ class Drawing {
   final String title;
   final String discipline;
   final List<DrawingRevision> revisions; // newest first
+  final String? serverNextRev; // from the server: deleted revision numbers are never reused
 
   DrawingRevision get current => revisions.first;
-  String get nextRev => 'R${current.revNo + 1}';
+  String get nextRev => serverNextRev ?? 'R${current.revNo + 1}';
 
   const Drawing({
     required this.id,
@@ -66,6 +78,7 @@ class Drawing {
     required this.title,
     required this.discipline,
     required this.revisions,
+    this.serverNextRev,
   });
 
   factory Drawing.fromJson(Map<String, dynamic> j) => Drawing(
@@ -76,6 +89,7 @@ class Drawing {
         revisions: ((j['revisions'] as List?) ?? [])
             .map((e) => DrawingRevision.fromJson(e as Map<String, dynamic>))
             .toList(),
+        serverNextRev: j['next_rev'] as String?,
       );
 }
 
@@ -122,12 +136,39 @@ class DrawingApi {
   }
 
   static Future<Drawing> createDrawing(int projectId, PlatformFile file,
-          {required String number, required String title, required String discipline, String remarks = ''}) =>
-      _upload('/projects/$projectId/drawings', file,
-          {'number': number, 'title': title, 'discipline': discipline, 'remarks': remarks});
+          {required String number,
+          required String title,
+          required String discipline,
+          required String issueType,
+          String remarks = ''}) =>
+      _upload('/projects/$projectId/drawings', file, {
+        'number': number,
+        'title': title,
+        'discipline': discipline,
+        'issue_type': issueType,
+        'remarks': remarks,
+      });
 
-  static Future<Drawing> addRevision(int drawingId, PlatformFile file, {String remarks = ''}) =>
-      _upload('/drawings/$drawingId/revisions', file, {'remarks': remarks});
+  static Future<Drawing> addRevision(int drawingId, PlatformFile file,
+          {required String issueType, String remarks = ''}) =>
+      _upload('/drawings/$drawingId/revisions', file, {'issue_type': issueType, 'remarks': remarks});
+
+  /// Deletes one revision; returns the drawing without it (the next highest is current).
+  static Future<Drawing> deleteRevision(int revisionId) async {
+    final res = await http
+        .delete(Uri.parse('$_base/revisions/$revisionId'), headers: _auth)
+        .timeout(const Duration(seconds: 20));
+    if (res.statusCode != 200) _fail(res, 'Could not delete the revision');
+    return _drawing(res);
+  }
+
+  /// Deletes a drawing and all its revisions.
+  static Future<void> deleteDrawing(int drawingId) async {
+    final res = await http
+        .delete(Uri.parse('$_base/drawings/$drawingId'), headers: _auth)
+        .timeout(const Duration(seconds: 20));
+    if (res.statusCode != 204) _fail(res, 'Could not delete the drawing');
+  }
 
   static Future<Uint8List> fileBytes(int revisionId) async {
     final res = await http

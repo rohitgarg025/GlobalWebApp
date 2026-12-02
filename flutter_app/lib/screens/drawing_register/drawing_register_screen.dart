@@ -3,10 +3,13 @@ import 'dart:typed_data';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
+import '../../services/auth_service.dart';
 import '../../services/download_service.dart' show downloadFileOnWeb, openInNewTab;
 import '../../services/drawing_api.dart';
 import '../../services/project_api.dart';
+import '../../widgets/project_picker.dart';
 
 const Color _kAccent = Color(0xFFB4450E);
 const Color _kInk = Color(0xFF171A1C);
@@ -21,11 +24,13 @@ const Color _kSelected = Color(0xFFFFF4EC);
 const Color _kHeadBg = Color(0xFFFAFAF8);
 const Color _kError = Color(0xFFA21C1C);
 const String _kMono = 'monospace';
+const String _kLastProjectKey = 'drawing_register.last_project_id';
+const String _kDeletePermission = 'drawing_register_delete';
 const int _kMaxBytes = 100 * 1024 * 1024;
 // table columns: fixed widths, the drawing name takes the rest (null)
-const List<double?> _colWidth = [136, null, 84, 116, 124, 156];
+const List<double?> _colWidth = [136, null, 84, 168, 124, 156];
 const double _kNameMin = 180;
-const double _kTableMin = 136 + _kNameMin + 84 + 116 + 124 + 156;
+const double _kTableMin = 136 + _kNameMin + 84 + 168 + 124 + 156;
 const double _kPanelWidth = 320;
 const double _kGap = 16;
 
@@ -41,6 +46,10 @@ String _size(int bytes) {
 }
 
 String _errText(Object e) => e.toString().replaceFirst('Exception: ', '');
+
+({Color bg, Color fg}) _issueColors(String issueType) => issueType == kIssueAdvance
+    ? (bg: const Color(0xFFFDF0D5), fg: const Color(0xFF8A5A00))
+    : (bg: const Color(0xFFE3F1E6), fg: const Color(0xFF1E6B34));
 
 ({Color bg, Color fg}) _fmtColors(String fmt) =>
     fmt == 'DWG' ? (bg: const Color(0xFFE3ECF8), fg: const Color(0xFF1E4E8C)) : (bg: const Color(0xFFFBE7E3), fg: const Color(0xFF9A2A16));
@@ -63,6 +72,7 @@ class _DrawingRegisterScreenState extends State<DrawingRegisterScreen> {
   final _search = TextEditingController();
   String _fmt = 'All';
   String _disc = 'All';
+  String _issue = 'All';
 
   final Map<int, Uint8List> _previews = {}; // revision id → PNG
   Timer? _poll;
@@ -80,11 +90,40 @@ class _DrawingRegisterScreenState extends State<DrawingRegisterScreen> {
     super.dispose();
   }
 
+  bool get _canDelete =>
+      AuthService.instance.isAdmin || AuthService.instance.modules.contains(_kDeletePermission);
+
   Future<void> _loadProjects() async {
     try {
-      final projects = await ProjectApi.listProjects();
-      if (mounted) setState(() => _projects = projects);
+      // archived projects are left out of the picker
+      final projects = (await ProjectApi.listProjects()).where((p) => p.status != 'archived').toList();
+      if (!mounted) return;
+      setState(() => _projects = projects);
+      // reopen the project picked last time in this browser
+      final prefs = await SharedPreferences.getInstance();
+      final lastId = prefs.getInt(_kLastProjectKey);
+      if (!mounted || _project != null || lastId == null) return;
+      for (final p in projects) {
+        if (p.id == lastId) {
+          _pickProject(p, remember: false);
+          break;
+        }
+      }
     } catch (_) {}
+  }
+
+  void _pickProject(Project p, {bool remember = true}) {
+    _poll?.cancel();
+    setState(() {
+      _project = p;
+      _drawings = [];
+      _selectedId = null;
+      _error = null;
+    });
+    _load();
+    if (remember) {
+      SharedPreferences.getInstance().then((prefs) => prefs.setInt(_kLastProjectKey, p.id)).catchError((_) => false);
+    }
   }
 
   Future<void> _load() async {
@@ -123,6 +162,7 @@ class _DrawingRegisterScreenState extends State<DrawingRegisterScreen> {
     return _drawings.where((d) {
       if (_fmt != 'All' && d.current.fmt != _fmt) return false;
       if (_disc != 'All' && d.discipline != _disc) return false;
+      if (_issue != 'All' && d.current.issueType != _issue) return false;
       if (q.isNotEmpty && !'${d.title} ${d.number}'.toLowerCase().contains(q)) return false;
       return true;
     }).toList();
@@ -226,6 +266,61 @@ class _DrawingRegisterScreenState extends State<DrawingRegisterScreen> {
     _toast(result.isNew ? '${d.number} uploaded as ${d.current.rev}' : '${d.number} updated to ${d.current.rev}');
   }
 
+  Future<void> _deleteRevision(Drawing d, DrawingRevision r) async {
+    final next = r.isCurrent && d.revisions.length > 1 ? d.revisions[1].rev : null;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (_) => _ConfirmDialog(
+        title: 'Delete ${r.rev} of ${d.number}?',
+        message: 'It will be removed from the register for everyone.'
+            '${next == null ? '' : ' $next will become the current revision.'}',
+        action: 'Delete ${r.rev}',
+      ),
+    );
+    if (ok != true || !mounted) return;
+    try {
+      final updated = await DrawingApi.deleteRevision(r.id);
+      if (!mounted) return;
+      _replace(updated);
+      if (_selectedId == updated.id) _afterSelect();
+      _toast('${r.rev} of ${d.number} deleted');
+    } catch (e) {
+      if (mounted) _toast(_errText(e), error: true);
+    }
+  }
+
+  Future<void> _deleteDrawing(Drawing d) async {
+    final n = d.revisions.length;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (_) => _ConfirmDialog(
+        title: 'Delete drawing ${d.number}?',
+        message: '${d.number} — ${d.title} and its $n revision${n == 1 ? '' : 's'} will be removed '
+            'from the register for everyone.',
+        action: 'Delete drawing',
+        typeToConfirm: d.number,
+      ),
+    );
+    if (ok != true || !mounted) return;
+    try {
+      await DrawingApi.deleteDrawing(d.id);
+      if (!mounted) return;
+      // select the drawing that was next in the list, or the one before it
+      final shown = _filtered;
+      final i = shown.indexWhere((x) => x.id == d.id);
+      final neighbour = i < 0 ? null : (i + 1 < shown.length ? shown[i + 1] : (i > 0 ? shown[i - 1] : null));
+      _poll?.cancel();
+      setState(() {
+        _drawings.removeWhere((x) => x.id == d.id);
+        _selectedId = neighbour?.id ?? (_drawings.isEmpty ? null : _drawings.first.id);
+      });
+      _afterSelect();
+      _toast('${d.number} deleted');
+    } catch (e) {
+      if (mounted) _toast(_errText(e), error: true);
+    }
+  }
+
   // ─── Build ────────────────────────────────────────────────────────────
 
   @override
@@ -268,19 +363,10 @@ class _DrawingRegisterScreenState extends State<DrawingRegisterScreen> {
         ),
       ],
     );
-    final picker = _ProjectDropdown(
+    final picker = ProjectPicker(
       projects: _projects,
       selected: _project,
-      onChanged: (p) {
-        _poll?.cancel();
-        setState(() {
-          _project = p;
-          _drawings = [];
-          _selectedId = null;
-          _error = null;
-        });
-        _load();
-      },
+      onChanged: _pickProject,
     );
     final upload = _project == null
         ? null
@@ -363,6 +449,8 @@ class _DrawingRegisterScreenState extends State<DrawingRegisterScreen> {
         onView: () => _view(sel),
         onDownload: (r) => _download(sel, r),
         onRevise: () => _openUpload(revise: sel),
+        onDeleteRevision: _canDelete ? (r) => _deleteRevision(sel, r) : null,
+        onDeleteDrawing: _canDelete ? () => _deleteDrawing(sel) : null,
       );
       return SingleChildScrollView(
         padding: const EdgeInsets.fromLTRB(24, 20, 24, 48),
@@ -421,6 +509,11 @@ class _DrawingRegisterScreenState extends State<DrawingRegisterScreen> {
             value: _disc,
             items: {'All': 'All disciplines', for (final d in kDisciplines) d: d},
             onChanged: (v) => setState(() => _disc = v),
+          ),
+          _SelectBox(
+            value: _issue,
+            items: {'All': 'All issue types', ...kIssueTypes},
+            onChanged: (v) => setState(() => _issue = v),
           ),
         ],
       ),
@@ -488,6 +581,7 @@ class _DrawingRegisterScreenState extends State<DrawingRegisterScreen> {
                       _search.clear();
                       _fmt = 'All';
                       _disc = 'All';
+                      _issue = 'All';
                     }),
                     child: const Text('Clear filters'),
                   ),
@@ -593,6 +687,7 @@ class _DrawingRow extends StatelessWidget {
                   crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
                     _RevPill(cur.rev),
+                    _IssueBadge(cur.issueType),
                     Text(older == 0 ? 'First issue' : '$older earlier',
                         style: const TextStyle(fontSize: 12, color: _kMuted)),
                   ],
@@ -637,6 +732,8 @@ class _DetailPanel extends StatelessWidget {
   final VoidCallback onView;
   final ValueChanged<DrawingRevision> onDownload;
   final VoidCallback onRevise;
+  final ValueChanged<DrawingRevision>? onDeleteRevision; // null: no delete permission
+  final VoidCallback? onDeleteDrawing;
 
   const _DetailPanel({
     required this.drawing,
@@ -644,6 +741,8 @@ class _DetailPanel extends StatelessWidget {
     required this.onView,
     required this.onDownload,
     required this.onRevise,
+    this.onDeleteRevision,
+    this.onDeleteDrawing,
   });
 
   @override
@@ -658,7 +757,26 @@ class _DetailPanel extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(drawing.number, style: const TextStyle(fontFamily: _kMono, fontSize: 13, color: _kMuted)),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(drawing.number,
+                          style: const TextStyle(fontFamily: _kMono, fontSize: 13, color: _kMuted)),
+                    ),
+                    if (onDeleteDrawing != null)
+                      TextButton.icon(
+                        style: TextButton.styleFrom(
+                          foregroundColor: _kError,
+                          padding: const EdgeInsets.symmetric(horizontal: 8),
+                          minimumSize: const Size(0, 32),
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        ),
+                        onPressed: onDeleteDrawing,
+                        icon: const Icon(Icons.delete_outline, size: 16),
+                        label: const Text('Delete drawing', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+                      ),
+                  ],
+                ),
                 const SizedBox(height: 6),
                 Text(drawing.title,
                     style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w700, color: _kInk)),
@@ -669,9 +787,31 @@ class _DetailPanel extends StatelessWidget {
                   children: [
                     _FmtBadge(cur.fmt),
                     _RevPill('${cur.rev} · Current'),
+                    _IssueBadge(cur.issueType),
                     _Tag(drawing.discipline),
                   ],
                 ),
+                if (cur.isAdvance) ...[
+                  const SizedBox(height: 10),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                    decoration: BoxDecoration(
+                      color: _issueColors(kIssueAdvance).bg,
+                      borderRadius: BorderRadius.circular(6),
+                    ),
+                    child: Row(
+                      children: [
+                        Icon(Icons.warning_amber_rounded, size: 16, color: _issueColors(kIssueAdvance).fg),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text('Advance Copy — not for construction',
+                              style: TextStyle(
+                                  fontSize: 12, fontWeight: FontWeight.w600, color: _issueColors(kIssueAdvance).fg)),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
               ],
             ),
           ),
@@ -733,7 +873,16 @@ class _DetailPanel extends StatelessWidget {
                 const Text('REVISION HISTORY',
                     style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: _kMuted, letterSpacing: 0.6)),
                 const SizedBox(height: 4),
-                for (final r in drawing.revisions) _HistoryItem(rev: r, onDownload: () => onDownload(r)),
+                for (final r in drawing.revisions)
+                  _HistoryItem(
+                    rev: r,
+                    onDownload: () => onDownload(r),
+                    canDelete: onDeleteRevision != null,
+                    // the only revision goes with its drawing, not on its own
+                    onDelete: onDeleteRevision == null || drawing.revisions.length < 2
+                        ? null
+                        : () => onDeleteRevision!(r),
+                  ),
               ],
             ),
           ),
@@ -796,8 +945,10 @@ class _DetailPanel extends StatelessWidget {
 class _HistoryItem extends StatelessWidget {
   final DrawingRevision rev;
   final VoidCallback onDownload;
+  final bool canDelete;
+  final VoidCallback? onDelete; // null with canDelete: shown disabled (the only revision)
 
-  const _HistoryItem({required this.rev, required this.onDownload});
+  const _HistoryItem({required this.rev, required this.onDownload, this.canDelete = false, this.onDelete});
 
   @override
   Widget build(BuildContext context) {
@@ -827,7 +978,9 @@ class _HistoryItem extends StatelessWidget {
               children: [
                 Text(rev.remarks ?? '—',
                     style: TextStyle(fontSize: 13, fontWeight: FontWeight.w500, color: current ? _kInk : _kMuted)),
-                const SizedBox(height: 2),
+                const SizedBox(height: 4),
+                _IssueBadge(rev.issueType, small: true),
+                const SizedBox(height: 4),
                 Text(
                   '${rev.uploadedBy ?? '—'} · ${_date(rev.uploadedAt)} · ${current ? 'Current' : 'Superseded'} · ${rev.fmt}',
                   style: const TextStyle(fontSize: 12, color: _kMuted),
@@ -836,6 +989,14 @@ class _HistoryItem extends StatelessWidget {
             ),
           ),
           _IconAction(Icons.download_outlined, 'Download revision ${rev.rev}', onDownload, size: 36),
+          if (canDelete)
+            _IconAction(
+              Icons.delete_outline,
+              onDelete == null ? 'This is the only revision — delete the drawing instead.' : 'Delete revision ${rev.rev}',
+              onDelete,
+              size: 36,
+              color: _kError,
+            ),
         ],
       ),
     );
@@ -876,6 +1037,7 @@ class _UploadDialogState extends State<_UploadDialog> {
   final _title = TextEditingController();
   final _remarks = TextEditingController();
   String _discipline = kDisciplines.first;
+  String? _issueType; // GFC | ADVANCE; nothing chosen at first, on purpose
   bool _busy = false;
   String? _error;
 
@@ -898,6 +1060,7 @@ class _UploadDialogState extends State<_UploadDialog> {
       !_busy &&
       _file != null &&
       _fileError == null &&
+      _issueType != null &&
       (_isNew ? _number.text.trim().isNotEmpty && _title.text.trim().isNotEmpty : _target != null);
 
   Future<void> _pick() async {
@@ -931,9 +1094,11 @@ class _UploadDialogState extends State<_UploadDialog> {
             number: _number.text.trim(),
             title: _title.text.trim(),
             discipline: _discipline,
+            issueType: _issueType!,
             remarks: _remarks.text.trim());
       } else {
-        d = await DrawingApi.addRevision(_target!.id, _file!, remarks: _remarks.text.trim());
+        d = await DrawingApi.addRevision(_target!.id, _file!,
+            issueType: _issueType!, remarks: _remarks.text.trim());
       }
       if (mounted) Navigator.of(context).pop(_UploadResult(d, _isNew));
     } catch (e) {
@@ -999,6 +1164,8 @@ class _UploadDialogState extends State<_UploadDialog> {
                     ],
                     const SizedBox(height: 18),
                     if (_isNew) ..._newFields() else if (target != null) ..._revisionFields(target),
+                    const SizedBox(height: 18),
+                    ..._issueFields(),
                     const SizedBox(height: 18),
                     _label('Remarks', hint: ' (what changed)'),
                     TextField(
@@ -1147,6 +1314,26 @@ class _UploadDialogState extends State<_UploadDialog> {
                   style: const TextStyle(fontSize: 13, color: Color(0xFF33393F))),
             ],
           ),
+        ),
+      ];
+
+  List<Widget> _issueFields() => [
+        _label('Issue type'),
+        _Segmented(
+          options: kIssueTypes.values.toList(),
+          value: _issueType == null ? '' : kIssueTypes[_issueType]!,
+          expand: true,
+          onChanged: (label) => setState(
+              () => _issueType = kIssueTypes.entries.firstWhere((e) => e.value == label).key),
+        ),
+        const SizedBox(height: 6),
+        Text(
+          switch (_issueType) {
+            kIssueGfc => 'Good for construction — site can build from this revision.',
+            kIssueAdvance => 'Advance copy — for information only, not for construction.',
+            _ => 'Choose GFC or Advance Copy to upload.',
+          },
+          style: TextStyle(fontSize: 12, color: _issueType == kIssueAdvance ? _issueColors(kIssueAdvance).fg : _kMuted),
         ),
       ];
 
@@ -1301,6 +1488,23 @@ class _FmtBadge extends StatelessWidget {
   }
 }
 
+class _IssueBadge extends StatelessWidget {
+  final String issueType;
+  final bool small;
+  const _IssueBadge(this.issueType, {this.small = false});
+
+  @override
+  Widget build(BuildContext context) {
+    final c = _issueColors(issueType);
+    return Container(
+      padding: EdgeInsets.symmetric(horizontal: small ? 6 : 8, vertical: small ? 2 : 3),
+      decoration: BoxDecoration(color: c.bg, borderRadius: BorderRadius.circular(4)),
+      child: Text(kIssueTypes[issueType] ?? issueType,
+          style: TextStyle(fontSize: small ? 11 : 12, fontWeight: FontWeight.w600, color: c.fg)),
+    );
+  }
+}
+
 class _RevPill extends StatelessWidget {
   final String text;
   final bool old;
@@ -1361,10 +1565,11 @@ class _Meta extends StatelessWidget {
 class _IconAction extends StatelessWidget {
   final IconData icon;
   final String tooltip;
-  final VoidCallback onPressed;
+  final VoidCallback? onPressed; // null: disabled, tooltip still shown
   final double size;
+  final Color color;
 
-  const _IconAction(this.icon, this.tooltip, this.onPressed, {this.size = 40});
+  const _IconAction(this.icon, this.tooltip, this.onPressed, {this.size = 40, this.color = const Color(0xFF33393F)});
 
   @override
   Widget build(BuildContext context) {
@@ -1375,7 +1580,7 @@ class _IconAction extends StatelessWidget {
         tooltip: tooltip,
         padding: EdgeInsets.zero,
         iconSize: 18,
-        color: const Color(0xFF33393F),
+        color: color,
         onPressed: onPressed,
         icon: Icon(icon),
       ),
@@ -1408,40 +1613,6 @@ class _PanelButton extends StatelessWidget {
   }
 }
 
-class _ProjectDropdown extends StatelessWidget {
-  final List<Project> projects;
-  final Project? selected;
-  final ValueChanged<Project?> onChanged;
-
-  const _ProjectDropdown({required this.projects, required this.selected, required this.onChanged});
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      constraints: const BoxConstraints(minWidth: 200, maxWidth: 260),
-      child: DropdownButton<int?>(
-        value: selected?.id,
-        hint: Text(
-          projects.isEmpty ? 'No projects' : 'Select project',
-          style: TextStyle(fontSize: 13, color: Colors.grey.shade500),
-        ),
-        underline: const SizedBox(),
-        isExpanded: true,
-        items: projects
-            .map((p) => DropdownMenuItem<int?>(
-                  value: p.id,
-                  child: Text(p.name, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 13)),
-                ))
-            .toList(),
-        onChanged: (id) {
-          if (id == null) return;
-          onChanged(projects.firstWhere((p) => p.id == id));
-        },
-      ),
-    );
-  }
-}
-
 class _Empty extends StatelessWidget {
   final String title;
   final String subtitle;
@@ -1464,6 +1635,91 @@ class _Empty extends StatelessWidget {
           ],
         ),
       ),
+    );
+  }
+}
+
+/// Asks before a delete; pops true to go ahead. With [typeToConfirm], Delete stays off until
+/// that text (case ignored) is typed.
+class _ConfirmDialog extends StatefulWidget {
+  final String title;
+  final String message;
+  final String action;
+  final String? typeToConfirm;
+
+  const _ConfirmDialog({required this.title, required this.message, required this.action, this.typeToConfirm});
+
+  @override
+  State<_ConfirmDialog> createState() => _ConfirmDialogState();
+}
+
+class _ConfirmDialogState extends State<_ConfirmDialog> {
+  final _typed = TextEditingController();
+
+  @override
+  void dispose() {
+    _typed.dispose();
+    super.dispose();
+  }
+
+  bool get _ready =>
+      widget.typeToConfirm == null || _typed.text.trim().toUpperCase() == widget.typeToConfirm!.toUpperCase();
+
+  @override
+  Widget build(BuildContext context) {
+    final confirm = widget.typeToConfirm;
+    return AlertDialog(
+      backgroundColor: Colors.white,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+      title: Text(widget.title, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700, color: _kInk)),
+      content: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 420),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(widget.message, style: const TextStyle(fontSize: 14, color: Color(0xFF33393F))),
+            if (confirm != null) ...[
+              const SizedBox(height: 16),
+              Text.rich(TextSpan(
+                text: 'Type ',
+                style: const TextStyle(fontSize: 13, color: _kInk),
+                children: [
+                  TextSpan(text: confirm, style: const TextStyle(fontFamily: _kMono, fontWeight: FontWeight.w600)),
+                  const TextSpan(text: ' to confirm'),
+                ],
+              )),
+              const SizedBox(height: 6),
+              TextField(
+                controller: _typed,
+                autofocus: true,
+                onChanged: (_) => setState(() {}),
+                onSubmitted: (_) {
+                  if (_ready) Navigator.of(context).pop(true);
+                },
+                style: const TextStyle(fontSize: 14, fontFamily: _kMono),
+                decoration: _inputDecoration(confirm),
+              ),
+            ],
+          ],
+        ),
+      ),
+      actions: [
+        OutlinedButton(
+          style: OutlinedButton.styleFrom(minimumSize: const Size(0, 44)),
+          onPressed: () => Navigator.of(context).pop(false),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          style: FilledButton.styleFrom(
+            backgroundColor: _kError,
+            minimumSize: const Size(0, 44),
+            padding: const EdgeInsets.symmetric(horizontal: 20),
+          ),
+          onPressed: _ready ? () => Navigator.of(context).pop(true) : null,
+          child: Text(widget.action, style: const TextStyle(fontWeight: FontWeight.w600)),
+        ),
+      ],
     );
   }
 }

@@ -14,11 +14,11 @@ from sqlalchemy.orm import sessionmaker
 
 import app.db.models  # noqa: F401 — registers models
 from app.db.database import Base, get_db
-from app.db.models import AuthUser, Project
+from app.db.models import AuthUser, Drawing, DrawingRevision, Project
 from app.main_api import app
 from app.services import drawing_service as svc
 from app.services.auth_deps import get_current_user, get_current_user_modules
-from app.services.modules import MODULE_DRAWING_REGISTER
+from app.services.modules import MODULE_DRAWING_REGISTER, MODULE_DRAWING_REGISTER_DELETE
 
 SAMPLE_DWG = Path(os.getenv("SAMPLE_DWG") or
                   Path.home() / "Downloads" / "20251017_JWC_FOURTH FLOOR FRAMING PLAN & BEAM DETAILS.dwg")
@@ -47,7 +47,8 @@ class DrawingRegisterTests(unittest.TestCase):
         user = AuthUser(id=1, email="tester@example.com", display_name="Tester", role_id=1)
         app.dependency_overrides[get_db] = db
         app.dependency_overrides[get_current_user] = lambda: user
-        app.dependency_overrides[get_current_user_modules] = lambda: [MODULE_DRAWING_REGISTER]
+        cls.modules = [MODULE_DRAWING_REGISTER, MODULE_DRAWING_REGISTER_DELETE]
+        app.dependency_overrides[get_current_user_modules] = lambda: cls.modules
         with cls.Session() as s:
             s.add_all([Project(id=1, name="Tower A"), Project(id=2, name="Tower B")])
             s.commit()
@@ -64,7 +65,8 @@ class DrawingRegisterTests(unittest.TestCase):
         shutil.rmtree(cls.tmp, ignore_errors=True)
 
     def _new(self, number, project=1, name="plan.pdf", data=PDF, **form):
-        fields = {"number": number, "title": "Ground Floor Plan", "discipline": "Architectural", **form}
+        fields = {"number": number, "title": "Ground Floor Plan", "discipline": "Architectural",
+                  "issue_type": "GFC", **form}
         return self.client.post(f"/api/drawing-register/projects/{project}/drawings",
                                 data=fields, files={"file": (name, data)})
 
@@ -77,7 +79,8 @@ class DrawingRegisterTests(unittest.TestCase):
         self.assertEqual(d["revisions"][0]["remarks"], "Issued for construction")
 
         r = self.client.post(f"/api/drawing-register/drawings/{d['id']}/revisions",
-                             data={"remarks": "Lobby revised"}, files={"file": ("plan-r1.pdf", PDF + b"x")})
+                             data={"remarks": "Lobby revised", "issue_type": "GFC"},
+                             files={"file": ("plan-r1.pdf", PDF + b"x")})
         self.assertEqual(r.status_code, 201, r.text)
         revs = r.json()["revisions"]
         self.assertEqual([(x["rev"], x["status"]) for x in revs], [("R1", "current"), ("R0", "superseded")])
@@ -116,6 +119,98 @@ class DrawingRegisterTests(unittest.TestCase):
             svc.MAX_UPLOAD_BYTES = limit
         # nothing half-saved
         self.assertNotIn("X-5", [x["number"] for x in self.client.get("/api/drawing-register/projects/1/drawings").json()])
+
+    def _revise(self, drawing_id, issue_type="GFC", data=PDF, **form):
+        fields = {k: v for k, v in {"issue_type": issue_type, **form}.items() if v is not None}
+        return self.client.post(f"/api/drawing-register/drawings/{drawing_id}/revisions",
+                                data=fields, files={"file": ("rev.pdf", data)})
+
+    def _numbers(self, project=1):
+        return [x["number"] for x in self.client.get(f"/api/drawing-register/projects/{project}/drawings").json()]
+
+    # ─── issue type ─────────────────────────────────────────────────────
+
+    def test_issue_type_per_revision(self):
+        d = self._new("IT-1", issue_type="advance").json()
+        r0 = d["revisions"][0]
+        self.assertEqual((r0["issue_type"], r0["remarks"]), ("ADVANCE", "Advance copy"))
+        revs = self._revise(d["id"], "GFC").json()["revisions"]
+        self.assertEqual([(x["rev"], x["issue_type"]) for x in revs], [("R1", "GFC"), ("R0", "ADVANCE")])
+        self.assertEqual(revs[0]["remarks"], "Revised")
+
+    def test_issue_type_required(self):
+        for bad in ("", "Draft"):
+            r = self._new("IT-2", issue_type=bad)
+            self.assertEqual(r.status_code, 422, bad)
+            self.assertIn("issue type", r.json()["detail"])
+        self.assertNotIn("IT-2", self._numbers())
+        d = self._new("IT-3").json()
+        self.assertEqual(self._revise(d["id"], None).status_code, 422)
+        self.assertEqual(len(self.client.get(f"/api/drawing-register/drawings/{d['id']}").json()["revisions"]), 1)
+
+    # ─── delete ─────────────────────────────────────────────────────────
+
+    def test_delete_current_revision(self):
+        d = self._new("DL-1").json()
+        self._revise(d["id"], data=PDF + b"r1")
+        revs = self._revise(d["id"], data=PDF + b"r2").json()["revisions"]
+        r2, r1 = revs[0]["id"], revs[1]["id"]
+
+        r = self.client.delete(f"/api/drawing-register/revisions/{r2}")
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual([(x["rev"], x["status"]) for x in r.json()["revisions"]],
+                         [("R1", "current"), ("R0", "superseded")])
+        self.assertEqual(self.client.get(f"/api/drawing-register/revisions/{r2}/file").status_code, 404)
+        self.assertEqual(self.client.get(f"/api/drawing-register/revisions/{r1}/file").content, PDF + b"r1")
+        self.assertEqual(self.client.delete(f"/api/drawing-register/revisions/{r2}").status_code, 404)
+
+        # numbers are never reused: the drawing says the next upload is R3, and it is
+        self.assertEqual(self.client.get(f"/api/drawing-register/drawings/{d['id']}").json()["next_rev"], "R3")
+        listed = {x["id"]: x for x in self.client.get("/api/drawing-register/projects/1/drawings").json()}
+        self.assertEqual(listed[d["id"]]["next_rev"], "R3")
+        self.assertEqual(self._revise(d["id"]).json()["revisions"][0]["rev"], "R3")
+        with self.Session() as s:
+            row = s.get(DrawingRevision, r2)
+            self.assertIsNotNone(row.deleted_at)
+            self.assertEqual(row.deleted_by, "Tester")
+
+    def test_only_revision_cannot_be_deleted(self):
+        d = self._new("DL-2").json()
+        r = self.client.delete(f"/api/drawing-register/revisions/{d['revisions'][0]['id']}")
+        self.assertEqual(r.status_code, 409)
+        self.assertIn("Delete the drawing instead", r.json()["detail"])
+
+    def test_delete_drawing_frees_its_number(self):
+        d = self._new("DL-3").json()
+        self._revise(d["id"])
+        rev_ids = [x["id"] for x in self.client.get(f"/api/drawing-register/drawings/{d['id']}").json()["revisions"]]
+
+        self.assertEqual(self.client.delete(f"/api/drawing-register/drawings/{d['id']}").status_code, 204)
+        self.assertNotIn("DL-3", self._numbers())
+        self.assertEqual(self.client.get(f"/api/drawing-register/drawings/{d['id']}").status_code, 404)
+        for rid in rev_ids:
+            self.assertEqual(self.client.get(f"/api/drawing-register/revisions/{rid}/file").status_code, 404)
+        self.assertEqual(self._revise(d["id"]).status_code, 404)
+
+        again = self._new("dl-3")
+        self.assertEqual(again.status_code, 201, again.text)
+        self.assertEqual(again.json()["revisions"][0]["rev"], "R0")
+        with self.Session() as s:
+            old = s.get(Drawing, d["id"])
+            self.assertEqual(old.number, f"DL-3~deleted-{d['id']}")
+            self.assertEqual(old.deleted_by, "Tester")
+
+    def test_delete_needs_permission(self):
+        d = self._new("DL-4").json()
+        self._revise(d["id"])
+        rev = self.client.get(f"/api/drawing-register/drawings/{d['id']}").json()["revisions"][0]["id"]
+        type(self).modules = [MODULE_DRAWING_REGISTER]
+        try:
+            self.assertEqual(self.client.delete(f"/api/drawing-register/revisions/{rev}").status_code, 403)
+            self.assertEqual(self.client.delete(f"/api/drawing-register/drawings/{d['id']}").status_code, 403)
+        finally:
+            type(self).modules = [MODULE_DRAWING_REGISTER, MODULE_DRAWING_REGISTER_DELETE]
+        self.assertIn("DL-4", self._numbers())
 
     @unittest.skipUnless(shutil.which("dwg2dxf") and SAMPLE_DWG.exists(), "needs dwg2dxf and the sample DWG")
     def test_dwg_preview(self):
