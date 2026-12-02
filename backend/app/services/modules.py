@@ -13,6 +13,8 @@ MODULE_BBS = "bbs"
 # Permission (not a screen): may approve a BBS run. Admins have every module.
 MODULE_BBS_APPROVE = "bbs_approve"
 MODULE_DRAWING_REGISTER = "drawing_register"
+# Permission (not a screen): may delete drawings and revisions in the register.
+MODULE_DRAWING_REGISTER_DELETE = "drawing_register_delete"
 
 ALL_MODULES = [
     MODULE_REPORT_TRANSFORMER,
@@ -23,5 +25,6 @@ ALL_MODULES = [
     MODULE_BBS,
     MODULE_BBS_APPROVE,
     MODULE_DRAWING_REGISTER,
+    MODULE_DRAWING_REGISTER_DELETE,
     MODULE_USER_MANAGEMENT,
 ]

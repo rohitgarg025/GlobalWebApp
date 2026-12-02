@@ -247,6 +247,29 @@ class RegisterTests(_Base):
         r = self.client.post("/api/bbs/projects/1/drawings/from-register", json={"revision_ids": [pdf_id]})
         self.assertEqual(r.status_code, 422)
 
+    def test_deleted_register_drawings_are_not_offered(self):
+        # project 2, so the register listing in test_pick_from_register stays as it expects
+        from app.services import drawing_service
+        r0 = self._register(2, "ST-501", beam_dxf(mark="B-50"), rev_no=0, name="ST-501.dxf")
+        r1 = self._register(2, "ST-501", beam_dxf(mark="B-51"), rev_no=1, name="ST-501-R1.dxf")
+        gone = self._register(2, "ST-502", beam_dxf(mark="B-52"), name="ST-502.dxf")
+        r = self.client.post("/api/bbs/projects/2/drawings/from-register", json={"revision_ids": [r1]})
+        self.assertEqual(r.status_code, 201, r.text)
+        bbs_drawing = r.json()[0]["id"]
+
+        with self.Session() as s:
+            drawing_service.delete_revision(s, r1, "Tester")
+            drawing_service.delete_drawing(s, s.get(DrawingRevision, gone).drawing_id, "Tester")
+        offered = {x["revision_id"] for x in self.client.get("/api/bbs/projects/2/register-drawings").json()}
+        self.assertIn(r0, offered)
+        self.assertFalse(offered & {r1, gone})
+        for rid in (r1, gone):
+            r = self.client.post("/api/bbs/projects/2/drawings/from-register", json={"revision_ids": [rid]})
+            self.assertEqual(r.status_code, 404)
+        # the BBS drawing read from the deleted revision is kept: it has its own copy of the file
+        kept = {d["id"]: d for d in self.client.get("/api/bbs/projects/2/drawings").json()}
+        self.assertEqual(kept[bbs_drawing]["drawing_revision_id"], r1)
+
 
 class ConverterTests(unittest.TestCase):
     def setUp(self):

@@ -271,6 +271,10 @@ class Drawing(Base):
     discipline = Column(String, nullable=False)
     created_at = Column(DateTime, default=datetime.utcnow)
     created_by = Column(String)
+    # soft delete: hidden from the register but kept, because BBS drawings link to its revisions.
+    # The number gets a "~deleted-<id>" suffix so a new drawing can reuse it.
+    deleted_at = Column(DateTime)
+    deleted_by = Column(String)
     __table_args__ = (UniqueConstraint("project_id", "number"),)
 
 
@@ -287,6 +291,9 @@ class DrawingRevision(Base):
     uploaded_by = Column(String)
     uploaded_at = Column(DateTime, default=datetime.utcnow)
     preview_status = Column(String, nullable=False, default="none")  # none | pending | ready | failed
+    issue_type = Column(String, nullable=False, default="GFC", server_default="GFC")  # GFC | ADVANCE
+    deleted_at = Column(DateTime)  # soft delete; rev numbers are never reused
+    deleted_by = Column(String)
     __table_args__ = (UniqueConstraint("drawing_id", "rev_no"),)
 
 

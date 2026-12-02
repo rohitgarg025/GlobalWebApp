@@ -98,6 +98,28 @@ class MigrationTests(unittest.TestCase):
         with eng.connect() as c:
             self.assertEqual(c.execute(text("SELECT name FROM projects")).scalar_one(), "Keep me")
 
+    def test_drawing_issue_type_migration_keeps_register(self):
+        from alembic import command
+
+        eng = self._use("drawings.db")
+        database.init_db()
+        command.downgrade(database._alembic_config(), "0007")
+        with eng.begin() as c:
+            c.execute(text("INSERT INTO projects (id, name, status) VALUES (1, 'P1', 'active')"))
+            c.execute(text("INSERT INTO drawings (id, project_id, number, title, discipline) "
+                           "VALUES (1, 1, 'A-101', 'Plan', 'Architectural')"))
+            c.execute(text("INSERT INTO drawing_revisions (drawing_id, rev_no, filename, fmt, size_bytes, "
+                           "preview_status) VALUES (1, 0, 'a.pdf', 'PDF', 10, 'none')"))
+        database.init_db()
+        self.assertEqual(self._schema_diff(eng), [])
+        with eng.connect() as c:
+            self.assertEqual(c.execute(text("SELECT issue_type, deleted_at FROM drawing_revisions")).one(),
+                             ("GFC", None))
+        # and back, with the register still in it
+        command.downgrade(database._alembic_config(), "0007")
+        with eng.connect() as c:
+            self.assertEqual(c.execute(text("SELECT count(*) FROM drawing_revisions")).scalar_one(), 1)
+
     def test_sqlite_foreign_keys_enforced(self):
         eng = self._use("fk.db")
         database.init_db()

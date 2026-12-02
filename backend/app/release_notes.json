@@ -1,6 +1,34 @@
 [
   {
     "date": null,
+    "title": "Drawing Register: GFC or Advance Copy, delete, and project search",
+    "area": "Drawing Register",
+    "summary": "Every upload is now marked GFC (good for construction) or Advance Copy, and the mark shows in the register, the drawing panel and the revision history. A wrong revision or a whole drawing can be deleted from the drawing panel. The project picker has a search box.",
+    "sections": [
+      {
+        "heading": "What you do",
+        "points": [
+          "When you upload a drawing or a revision, choose GFC or Advance Copy. Upload stays off until you choose.",
+          "A drawing whose latest revision is an Advance Copy says so in its panel: not for construction.",
+          "Filter the register by issue type, next to the format and discipline filters.",
+          "Find a project by typing part of its name, code, location or client. The register opens on the last project you picked.",
+          "Drawings uploaded before this change are marked GFC."
+        ]
+      },
+      {
+        "heading": "Deleting",
+        "points": [
+          "Press the bin next to a revision in Revision history to delete it. If it was the latest, the one before becomes current.",
+          "Press Delete drawing at the top of the drawing panel to delete the drawing and all its revisions. Type the drawing number to confirm. The number can then be used for a new drawing.",
+          "Revision numbers are never reused: after R2 is deleted, the next upload is R3.",
+          "Deleting needs the Drawing Register — delete permission, which admins have and can give to other roles in User Management.",
+          "A BBS already read from a deleted drawing is not affected."
+        ]
+      }
+    ]
+  },
+  {
+    "date": null,
     "title": "BBS: drawings read detail by detail",
     "area": "Bar Bending Schedule",
     "summary": "New drawings are read one drawing detail at a time (a beam elevation, a section, a schedule, a slab zone) instead of in grid squares, so a detail is no longer cut in two. Claude also sees the reinforcement as drawn, which shows which callout belongs to which bar and where extra bars stop. A faster model reads each detail first and a doubtful one is read again by the stronger model, which lowers the cost.",

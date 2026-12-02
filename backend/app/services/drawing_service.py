@@ -2,7 +2,11 @@
 
 Files are kept on disk under <root>/<drawing_id>/<rev_no>/<filename>; the newest revision is
 current and older ones stay downloadable as superseded. DWG revisions get a PNG preview
-rendered in the background.
+rendered in the background. Each revision is issued GFC or as an Advance Copy.
+
+Deleting is soft: the row is marked deleted and hidden everywhere, and its file stays, because
+BBS drawings keep a link to the register revision they were read from. Revision numbers are
+never reused; a deleted drawing's number gets a suffix so a new drawing can take it.
 """
 from __future__ import annotations
 
@@ -13,6 +17,7 @@ import subprocess
 import sys
 import threading
 import uuid
+from datetime import datetime
 from pathlib import Path
 
 from fastapi import HTTPException, UploadFile
@@ -27,6 +32,7 @@ log = logging.getLogger(__name__)
 MAX_UPLOAD_BYTES = 100 * 1024 * 1024
 DISCIPLINES = ("Architectural", "Structural", "MEP", "Civil")
 FORMATS = {".pdf": "PDF", ".dwg": "DWG"}
+ISSUE_TYPES = ("GFC", "ADVANCE")  # good for construction | advance copy
 PREVIEW_NAME = "preview.png"
 PREVIEW_LONG_EDGE_PX = 2000
 PREVIEW_TIMEOUT_S = 240
@@ -74,12 +80,15 @@ def _rev_dict(rev: DrawingRevision, current: bool) -> dict:
         "uploaded_by": rev.uploaded_by,
         "uploaded_at": rev.uploaded_at.isoformat() if rev.uploaded_at else None,
         "preview_status": rev.preview_status,
+        "issue_type": rev.issue_type,
         "status": "current" if current else "superseded",
     }
 
 
-def _drawing_dict(d: Drawing, revs: list[DrawingRevision]) -> dict:
-    revs = sorted(revs, key=lambda r: r.rev_no, reverse=True)
+def _drawing_dict(d: Drawing, all_revs: list[DrawingRevision]) -> dict:
+    """all_revs includes deleted revisions: they are not listed, but their numbers are not reused."""
+    revs = sorted((r for r in all_revs if r.deleted_at is None), key=lambda r: r.rev_no, reverse=True)
+    next_no = max((r.rev_no for r in all_revs), default=-1) + 1
     return {
         "id": d.id,
         "project_id": d.project_id,
@@ -89,11 +98,17 @@ def _drawing_dict(d: Drawing, revs: list[DrawingRevision]) -> dict:
         "created_at": d.created_at.isoformat() if d.created_at else None,
         "created_by": d.created_by,
         "revisions": [_rev_dict(r, i == 0) for i, r in enumerate(revs)],
+        "next_rev": f"R{next_no}",  # what the next upload will be numbered
     }
 
 
+def _live_revisions(db: Session, drawing_id: int) -> list[DrawingRevision]:
+    return (db.query(DrawingRevision)
+            .filter(DrawingRevision.drawing_id == drawing_id, DrawingRevision.deleted_at.is_(None)).all())
+
+
 def list_drawings(db: Session, project_id: int) -> list[dict]:
-    drawings = db.query(Drawing).filter(Drawing.project_id == project_id).all()
+    drawings = db.query(Drawing).filter(Drawing.project_id == project_id, Drawing.deleted_at.is_(None)).all()
     if not drawings:
         return []
     revs: dict[int, list[DrawingRevision]] = {}
@@ -111,20 +126,37 @@ def get_drawing(db: Session, drawing_id: int) -> dict:
 
 
 def get_revision(db: Session, revision_id: int) -> DrawingRevision:
+    """A revision still in the register (not deleted, nor its drawing)."""
     rev = db.get(DrawingRevision, revision_id)
-    if not rev:
+    if not rev or rev.deleted_at is not None:
+        raise HTTPException(404, "Revision not found")
+    d = db.get(Drawing, rev.drawing_id)
+    if not d or d.deleted_at is not None:
         raise HTTPException(404, "Revision not found")
     return rev
 
 
 def _drawing(db: Session, drawing_id: int) -> Drawing:
     d = db.get(Drawing, drawing_id)
-    if not d:
+    if not d or d.deleted_at is not None:
         raise HTTPException(404, "Drawing not found")
     return d
 
 
 # ─── Uploads ────────────────────────────────────────────────────────────
+
+
+def _issue_type(value: str | None) -> str:
+    value = (value or "").strip().upper()
+    if value not in ISSUE_TYPES:
+        raise HTTPException(422, "Choose the issue type: GFC or Advance Copy.")
+    return value
+
+
+def _default_remarks(issue_type: str, new: bool) -> str:
+    if issue_type == "ADVANCE":
+        return "Advance copy"
+    return "Issued for construction" if new else "Revised"
 
 
 def _format_of(filename: str) -> str:
@@ -177,8 +209,9 @@ def _store(db: Session, rev: DrawingRevision, tmp: Path) -> None:
 
 async def create_drawing(
     db: Session, project_id: int, file: UploadFile, number: str, title: str,
-    discipline: str, remarks: str | None, user_name: str | None,
+    discipline: str, remarks: str | None, user_name: str | None, issue_type: str | None,
 ) -> tuple[dict, DrawingRevision]:
+    issue_type = _issue_type(issue_type)
     if not db.get(Project, project_id):
         raise HTTPException(404, "Project not found")
     number = (number or "").strip().upper()
@@ -204,8 +237,8 @@ async def create_drawing(
         raise HTTPException(409, f"Drawing number {number} already exists in this project.")
     rev = DrawingRevision(
         drawing_id=d.id, rev_no=0, filename=filename, fmt=fmt, size_bytes=size,
-        remarks=(remarks or "").strip() or "Issued for construction", uploaded_by=user_name,
-        preview_status="pending" if fmt == "DWG" else "none",
+        remarks=(remarks or "").strip() or _default_remarks(issue_type, new=True), uploaded_by=user_name,
+        preview_status="pending" if fmt == "DWG" else "none", issue_type=issue_type,
     )
     db.add(rev)
     _store(db, rev, tmp)
@@ -214,21 +247,49 @@ async def create_drawing(
 
 async def add_revision(
     db: Session, drawing_id: int, file: UploadFile, remarks: str | None, user_name: str | None,
+    issue_type: str | None,
 ) -> tuple[dict, DrawingRevision]:
+    issue_type = _issue_type(issue_type)
     d = _drawing(db, drawing_id)
     filename = os.path.basename(file.filename or "")
     fmt = _format_of(filename)
     tmp, size = await _receive(file)
+    # deleted revisions count too: a number on a printed drawing always means one file
     last = (db.query(DrawingRevision.rev_no).filter(DrawingRevision.drawing_id == d.id)
             .order_by(DrawingRevision.rev_no.desc()).first())
     rev = DrawingRevision(
         drawing_id=d.id, rev_no=(last[0] + 1) if last else 0, filename=filename, fmt=fmt,
-        size_bytes=size, remarks=(remarks or "").strip() or "Revised", uploaded_by=user_name,
-        preview_status="pending" if fmt == "DWG" else "none",
+        size_bytes=size, remarks=(remarks or "").strip() or _default_remarks(issue_type, new=False),
+        uploaded_by=user_name, preview_status="pending" if fmt == "DWG" else "none", issue_type=issue_type,
     )
     db.add(rev)
     _store(db, rev, tmp)
     return get_drawing(db, d.id), rev
+
+
+# ─── Delete ─────────────────────────────────────────────────────────────
+
+
+def delete_revision(db: Session, revision_id: int, user_name: str | None) -> dict:
+    """Hide one revision; the next highest becomes current. Returns the drawing as it now is."""
+    rev = get_revision(db, revision_id)
+    if len(_live_revisions(db, rev.drawing_id)) <= 1:
+        raise HTTPException(409, "This is the only revision of the drawing. Delete the drawing instead.")
+    rev.deleted_at = datetime.utcnow()
+    rev.deleted_by = user_name
+    db.commit()
+    return get_drawing(db, rev.drawing_id)
+
+
+def delete_drawing(db: Session, drawing_id: int, user_name: str | None) -> None:
+    """Hide a drawing and all its revisions, and free its number for a new drawing."""
+    d = _drawing(db, drawing_id)
+    now = datetime.utcnow()
+    for rev in _live_revisions(db, d.id):
+        rev.deleted_at, rev.deleted_by = now, user_name
+    d.deleted_at, d.deleted_by = now, user_name
+    d.number = f"{d.number}~deleted-{d.id}"
+    db.commit()
 
 
 # ─── DWG preview ────────────────────────────────────────────────────────

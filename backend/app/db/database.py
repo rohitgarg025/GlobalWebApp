@@ -1,7 +1,7 @@
 import os
 from pathlib import Path
 
-from sqlalchemy import create_engine, event, inspect, text
+from sqlalchemy import Index, MetaData, Table, UniqueConstraint, create_engine, event, inspect, text
 from sqlalchemy.orm import sessionmaker, DeclarativeBase
 
 
@@ -79,8 +79,30 @@ _POST_BASELINE_TABLES = {
 }
 
 
+# Columns later migrations added to baseline tables: a pre-Alembic database is built without
+# them, at the baseline, so those migrations can add them.
+_POST_BASELINE_COLUMNS = {
+    "drawings": {"deleted_at", "deleted_by"},  # 0008
+    "drawing_revisions": {"issue_type", "deleted_at", "deleted_by"},  # 0008
+}
+
+
 def baseline_tables() -> list:
-    return [t for t in Base.metadata.sorted_tables if t.name not in _POST_BASELINE_TABLES]
+    """The tables as the baseline migration (0001) made them, for building a pre-Alembic database."""
+    md = MetaData()
+    for t in Base.metadata.sorted_tables:
+        if t.name in _POST_BASELINE_TABLES:
+            continue
+        drop = _POST_BASELINE_COLUMNS.get(t.name)
+        if not drop:
+            t.to_metadata(md)
+            continue
+        items = [c._copy() for c in t.columns if c.name not in drop]
+        items += [UniqueConstraint(*[c.name for c in uc.columns]) for uc in t.constraints
+                  if isinstance(uc, UniqueConstraint)]
+        items += [Index(i.name, *[c.name for c in i.columns], unique=i.unique) for i in t.indexes]
+        Table(t.name, md, *items)
+    return md.sorted_tables
 
 
 def head_revision() -> str:
