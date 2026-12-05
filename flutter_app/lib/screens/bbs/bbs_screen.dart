@@ -435,7 +435,6 @@ class _BbsRunPanelState extends State<BbsRunPanel> {
                   overflow: TextOverflow.ellipsis,
                 ),
               ),
-              Text('${fmtDateTime(j.createdAt)} · ${j.createdBy}', style: const TextStyle(color: kBbsMuted, fontSize: 12.5)),
               if (!j.isBusy)
                 IconButton(
                   tooltip: 'Delete',
@@ -444,11 +443,13 @@ class _BbsRunPanelState extends State<BbsRunPanel> {
                 ),
             ],
           ),
-          if (what.isNotEmpty)
-            Padding(
-              padding: const EdgeInsets.only(top: 4),
-              child: Text(what, style: const TextStyle(color: kBbsMuted, fontSize: 13)),
+          Padding(
+            padding: const EdgeInsets.only(top: 4),
+            child: Text(
+              [what, '${fmtDateTime(j.createdAt)} · ${j.createdBy}'].where((t) => t.isNotEmpty).join('  ·  '),
+              style: const TextStyle(color: kBbsMuted, fontSize: 13),
             ),
+          ),
           if (j.isBusy) ...[
             const SizedBox(height: 12),
             LinearProgressIndicator(value: j.status == 'queued' ? null : j.progress, color: kBbsAccent),
