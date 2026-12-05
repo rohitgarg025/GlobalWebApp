@@ -80,19 +80,23 @@ class MigrationTests(unittest.TestCase):
             self.assertEqual(c.execute(text("SELECT count(*) FROM projects")).scalar_one(), 1)
             self.assertEqual(c.execute(text("SELECT count(*) FROM auth_roles")).scalar_one(), 2)
 
-    def test_bbs_migration_is_reversible_and_keeps_data(self):
+    def test_bbs_revamp_drops_old_tables_and_is_reversible(self):
         from alembic import command
 
         eng = self._use("bbs.db")
         database.init_db()
-        with eng.connect() as c:
-            self.assertGreater(c.execute(text("SELECT count(*) FROM bbs_requirements")).scalar_one(), 10)
+        names = {n for n in inspect(eng).get_table_names() if n.startswith("bbs_")}
+        self.assertEqual(names, {"bbs_jobs"})
+        self.assertIn("project_id", {c["name"] for c in inspect(eng).get_columns("bbs_jobs")})
         with eng.begin() as c:
             c.execute(text("INSERT INTO projects (name, status) VALUES ('Keep me', 'active')"))
-        command.downgrade(database._alembic_config(), "0001")
+        # back to the old module's schema, then forward again
+        command.downgrade(database._alembic_config(), "0008")
         names = set(inspect(eng).get_table_names())
-        self.assertFalse({n for n in names if n.startswith("bbs_") and n != "bbs_jobs"})
-        self.assertIn("bbs_jobs", names)
+        self.assertTrue({"bbs_drawings", "bbs_members", "bbs_runs", "bbs_llm_calls", "bbs_jobs"} <= names)
+        self.assertIn("filename", {c["name"] for c in inspect(eng).get_columns("bbs_jobs")})
+        command.downgrade(database._alembic_config(), "0001")
+        self.assertFalse({n for n in inspect(eng).get_table_names() if n.startswith("bbs_") and n != "bbs_jobs"})
         database.init_db()
         self.assertEqual(self._schema_diff(eng), [])
         with eng.connect() as c:

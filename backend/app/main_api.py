@@ -26,7 +26,7 @@ async def lifespan(app: FastAPI):
     base = Path(__file__).parent.parent / "temp"
     (base / "outputs").mkdir(parents=True, exist_ok=True)
     init_db()
-    from app.services.bbs.tasks import recover_interrupted
+    from app.services.bbs.jobs import recover_interrupted
     recover_interrupted()
     yield
 
@@ -47,6 +47,7 @@ app.add_middleware(
     allow_origins=_origins,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["Content-Disposition"],  # lets the web app name downloaded files
 )
 
 @app.get("/api/health")
