@@ -1,6 +1,33 @@
 [
   {
     "date": null,
+    "title": "BBS: drop in DXF drawings, download the BBS in Excel",
+    "area": "Bar Bending Schedule",
+    "summary": "The Bar Bending Schedule screen is now one step: add the floor's drawings as DXF, say which floor, and download the BBS in the site format. Claude reads the beam details, slab plans and column schedule; cut lengths, laps, ties and weights are worked out in code. Anything uncertain is listed on the workbook's Review Items sheet.",
+    "sections": [
+      {
+        "heading": "What you do",
+        "points": [
+          "Choose the project, then drop the DXF files on the page or click the box to pick them. Beam details, slab reinforcement, the framing plan and the column schedule can all go in one run.",
+          "Type the floor as it appears in the sheet titles (for example SEVENTH FLOOR) and the column storey (for example 6th floor, band 5TH TO 7TH FLOOR).",
+          "Pick Site practice (36d column laps, 46d beam laps, 550 mm confining zone, chairs) or IS code defaults, and the floor height.",
+          "Press Generate BBS. A large drawing takes several minutes; you can leave the page.",
+          "When it is done, see the total steel by element and press Download Excel. Check the Review Items sheet before issuing."
+        ]
+      },
+      {
+        "heading": "Good to know",
+        "points": [
+          "Only DXF files are read. Save DWG drawings as DXF in AutoCAD first.",
+          "Member numbers come from the mark labels on the framing plan. Confirm them against the drawing.",
+          "Reading log (zip) holds every image and answer Claude worked from, to trace any figure.",
+          "Earlier BBS drawings, members and corrections from the previous BBS screen are no longer kept."
+        ]
+      }
+    ]
+  },
+  {
+    "date": null,
     "title": "Drawing Register: GFC or Advance Copy, delete, and project search",
     "area": "Drawing Register",
     "summary": "Every upload is now marked GFC (good for construction) or Advance Copy, and the mark shows in the register, the drawing panel and the revision history. A wrong revision or a whole drawing can be deleted from the drawing panel. The project picker has a search box.",

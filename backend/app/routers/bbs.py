@@ -1,191 +1,152 @@
-"""Bar Bending Schedule API — what the app uses, nothing more.
+"""Bar Bending Schedule API: upload DXF drawings for a project, get the BBS as Excel.
 
-Drawings go in (upload or Drawing Register); each is read by Claude and comes back with its BBS,
-the specs read from it, the assumptions made and the details missing. The project's drawings
-together give one combined BBS. People answer assumptions (confirm / change / choose) and
-correct a member's facts; approvers issue a BBS. Every route needs the `bbs` module; issuing
-needs `bbs_approve`.
+  1. POST /api/bbs/projects/{project_id}/jobs   files[] (.dxf) + options (JSON form field) -> job
+  2. GET  /api/bbs/jobs/{job_id}                 status / progress / totals
+  3. GET  /api/bbs/jobs/{job_id}/bbs.xlsx        the workbook (with its "Review Items" sheet)
+     GET  /api/bbs/jobs/{job_id}/audit.zip       every Claude call of the run, for tracing a figure
+
+The reading and calculation is `app.services.bbs.pipeline`. Every route needs the `bbs` module.
 """
-from typing import Literal
+import json
+from pathlib import Path
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile
-from pydantic import BaseModel
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile
+from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 
 from app.db.database import get_db
-from app.db.models import AuthUser
+from app.db.models import AuthUser, BbsJob
 from app.services import project_service
 from app.services.auth_deps import require_module
-from app.services.bbs import attention, drawings, xlsx
-from app.services.bbs import service as svc
-from app.services.bbs.calc import SHAPES
-from app.services.bbs.calc.members import GEOMETRY, ROLE_LABEL, ROLES
-from app.services.modules import MODULE_BBS, MODULE_BBS_APPROVE
+from app.services.bbs import jobs, pipeline
+from app.services.bbs.config import settings
+from app.services.bbs.conventions import PRESETS, get_conventions
+from app.services.modules import MODULE_BBS
 
 router = APIRouter(prefix="/api/bbs", tags=["bbs"], dependencies=[Depends(require_module(MODULE_BBS))])
 _user = require_module(MODULE_BBS)
-_approver = require_module(MODULE_BBS_APPROVE)
 XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
-
-class Reason(BaseModel):
-    reason_code: str
-    note: str | None = None
+PRESET_LABELS = {"gbpl_site": "Site practice (GBPL)", "is_code_default": "IS code defaults"}
 
 
-class FactBody(Reason):
-    value: dict
+@router.get("/conventions")
+def conventions():
+    """Convention presets for cut lengths, laps, ties and chairs."""
+    return [{"name": k, "label": PRESET_LABELS.get(k, k), "values": v.model_dump()} for k, v in PRESETS.items()]
 
 
-class ConflictBody(Reason):
-    fact_id: int | None = None
-    value: dict | None = None
+def _job(db: Session, job_id: str) -> BbsJob:
+    j = db.get(BbsJob, job_id)
+    if not j:
+        raise HTTPException(404, "BBS job not found")
+    return j
 
 
-class RegisterBody(BaseModel):
-    revision_ids: list[int]
-    floor_level: str | None = None
-    method: str | None = None
+def _parse_options(raw: str, project_name: str) -> pipeline.JobOptions:
+    try:
+        opt = pipeline.JobOptions(**json.loads(raw or "{}"))
+    except Exception as exc:
+        raise HTTPException(422, f"options: {exc}")
+    try:
+        get_conventions(opt.conventions_preset, opt.conventions)
+    except Exception as exc:
+        raise HTTPException(422, f"conventions: {exc}")
+    if not opt.project:
+        opt.project = project_name.upper()
+    return opt
 
 
-@router.get("/catalog")
-def catalog():
-    """Member types with their geometry fields and bar groups, shapes, and correction reasons."""
-    return {
-        "member_types": [
-            {"type": t, "geometry_required": list(GEOMETRY[t][0]), "geometry_optional": list(GEOMETRY[t][1]),
-             "roles": [{"role": r, "label": ROLE_LABEL[r]} for r in ROLES[t]]}
-            for t in ROLES
-        ],
-        "shapes": [{"key": s.key, "name": s.name, "params": list(s.params), "optional": list(s.optional),
-                    "sketch_svg": s.svg({k: k for k in s.params})} for s in SHAPES.values()],
-        "reason_codes": [{"code": k, "label": v} for k, v in svc.REASON_CODES.items()],
-    }
+async def _save(job_id: str, files: list[UploadFile]) -> list[str]:
+    if not files:
+        raise HTTPException(400, "No files")
+    d = jobs.input_dir(job_id)
+    d.mkdir(parents=True, exist_ok=True)
+    limit = settings.max_upload_mb * 1024 * 1024
+    names = []
+    for k, f in enumerate(files, 1):
+        name = Path(f.filename or "").name
+        if not name.lower().endswith(".dxf"):
+            raise HTTPException(400, f"{name or 'file'}: only .dxf files (save the DWG as DXF in AutoCAD first)")
+        dest = d / f"{k:02d}_{name}"
+        size = 0
+        with open(dest, "wb") as out:
+            while chunk := await f.read(1 << 20):
+                size += len(chunk)
+                if size > limit:
+                    raise HTTPException(413, f"{name} is larger than {settings.max_upload_mb} MB")
+                out.write(chunk)
+        names.append(name)
+    return names
 
 
-# ─── drawings in ────────────────────────────────────────────────────────────
+@router.post("/projects/{project_id}/jobs", status_code=201)
+async def start_job(project_id: int, files: list[UploadFile] = File(...), options: str = Form("{}"),
+                    db: Session = Depends(get_db), user: AuthUser = Depends(_user)):
+    """Upload one or more DXF files (e.g. the beam/slab drawing and the column schedule) and start
+    the BBS. `options` is a JSON object of `pipeline.JobOptions` (title_filter, column_band,
+    elements, conventions_preset, conventions, beam_counts, …)."""
+    proj = project_service.require_active_project(db, project_id)
+    opt = _parse_options(options, proj.name)
+    jid = jobs.new_id()
+    try:
+        names = await _save(jid, files)
+    except BaseException:
+        jobs.delete_files(jid)
+        raise
+    j = BbsJob(id=jid, project_id=project_id, status="queued", progress=0.0, message="queued",
+               files=names, options=opt.model_dump(), created_by=user.email)
+    db.add(j)
+    db.commit()
+    jobs.submit(jid)
+    db.refresh(j)
+    return jobs.job_dict(j)
 
 
-@router.post("/projects/{project_id}/drawings", status_code=201)
-async def upload_drawings(project_id: int, files: list[UploadFile] = File(...),
-                          floor_level: str | None = Form(None), method: str | None = Form(None),
-                          db: Session = Depends(get_db), user: AuthUser = Depends(_user)):
-    """Upload DWG / DXF files; each is read in the background. A file already uploaded is reused.
-    `method`: "cluster" (by drawing detail) or "standard"; the server default otherwise."""
-    return await drawings.upload(db, project_id, files, (floor_level or "").strip().upper() or None, user, method)
+@router.get("/projects/{project_id}/jobs")
+def list_jobs(project_id: int, db: Session = Depends(get_db)):
+    project_service.get_project(db, project_id)
+    rows = (db.query(BbsJob).filter_by(project_id=project_id)
+            .order_by(BbsJob.created_at.desc()).limit(50).all())
+    return [jobs.job_dict(j) for j in rows]
 
 
-@router.get("/projects/{project_id}/register-drawings")
-def register_drawings(project_id: int, db: Session = Depends(get_db)):
-    """DWG files in the project's Drawing Register that can be read."""
-    return drawings.register_drawings(db, project_id)
+@router.get("/jobs/{job_id}")
+def get_job(job_id: str, db: Session = Depends(get_db)):
+    return jobs.job_dict(_job(db, job_id))
 
 
-@router.post("/projects/{project_id}/drawings/from-register", status_code=201)
-def drawings_from_register(project_id: int, body: RegisterBody, db: Session = Depends(get_db),
-                           user: AuthUser = Depends(_user)):
-    return drawings.from_register(db, project_id, body.revision_ids,
-                                  (body.floor_level or "").strip().upper() or None, user, body.method)
+def _done_file(db: Session, job_id: str, name: str) -> tuple[BbsJob, Path]:
+    j = _job(db, job_id)
+    if j.status != "done":
+        raise HTTPException(409, "The BBS is not ready yet")
+    p = jobs.job_dir(job_id) / name
+    if not p.exists():
+        raise HTTPException(404, f"{name} not found")
+    return j, p
 
 
-@router.get("/projects/{project_id}/drawings")
-def list_drawings(project_id: int, db: Session = Depends(get_db)):
-    return drawings.list_drawings(db, project_id)
+@router.get("/jobs/{job_id}/bbs.xlsx")
+def get_xlsx(job_id: str, db: Session = Depends(get_db)):
+    j, p = _done_file(db, job_id, "BBS.xlsx")
+    proj = (j.options or {}).get("project") or "BBS"
+    safe = "".join(c for c in proj if c.isalnum() or c in " -_.").strip() or "BBS"
+    return FileResponse(p, media_type=XLSX, headers={"Content-Disposition": f'attachment; filename="BBS - {safe}.xlsx"'})
 
 
-@router.post("/drawings/{drawing_id}/retry")
-def retry_drawing(drawing_id: int, db: Session = Depends(get_db)):
-    """Read a drawing again (a failed one, or a done one after a fix)."""
-    return drawings.retry(db, drawing_id)
+@router.get("/jobs/{job_id}/audit.zip")
+def get_audit(job_id: str, db: Session = Depends(get_db)):
+    _done_file(db, job_id, "result.json")
+    return Response(jobs.audit_zip(job_id), media_type="application/zip",
+                    headers={"Content-Disposition": f'attachment; filename="bbs-audit-{job_id}.zip"'})
 
 
-# ─── BBS out: one drawing, or all the project's drawings together ──────────
-
-
-def _xlsx(db: Session, run, waiting: list[dict] | None = None, specs: list[dict] | None = None) -> Response:
-    p = project_service.project_to_dict(svc.project(db, run.project_id))
-    data, filename = xlsx.build(project=p, run=svc.run_dict(db, run), drawings=svc.run_drawings(db, run),
-                                waiting=waiting, specs=specs)
-    return Response(content=data, media_type=XLSX,
-                    headers={"Content-Disposition": f'attachment; filename="{filename}"'})
-
-
-def _nothing_yet(waiting: list[dict]) -> HTTPException:
-    return HTTPException(409, "No member has everything the BBS needs yet"
-                         + (f" ({len(waiting)} found — see what is missing)." if waiting else "."))
-
-
-@router.get("/drawings/{drawing_id}/result")
-def drawing_result(drawing_id: int, db: Session = Depends(get_db)):
-    """A drawing's BBS: specs, totals, members, assumptions made and details missing."""
-    return attention.drawing_result(db, drawing_id)
-
-
-@router.post("/drawings/{drawing_id}/bbs-xlsx")
-def drawing_bbs_xlsx(drawing_id: int, db: Session = Depends(get_db), user: AuthUser = Depends(_user)):
-    run, waiting, specs = attention.drawing_bbs(db, drawing_id, user)
-    if run is None:
-        raise _nothing_yet(waiting)
-    return _xlsx(db, run, waiting, specs)
-
-
-@router.post("/drawings/{drawing_id}/issue")
-def issue_drawing(drawing_id: int, db: Session = Depends(get_db), user: AuthUser = Depends(_approver)):
-    return attention.issue_drawing(db, drawing_id, user)
-
-
-@router.get("/projects/{project_id}/result")
-def project_result(project_id: int, db: Session = Depends(get_db)):
-    """All the project's drawings together: one BBS (each member with the specs of its drawing)."""
-    return attention.project_result(db, project_id)
-
-
-@router.post("/projects/{project_id}/bbs-xlsx")
-def project_bbs_xlsx(project_id: int, db: Session = Depends(get_db), user: AuthUser = Depends(_user)):
-    run, waiting, specs = attention.project_bbs(db, project_id, user)
-    if run is None:
-        raise _nothing_yet(waiting)
-    return _xlsx(db, run, waiting, specs)
-
-
-@router.post("/projects/{project_id}/issue")
-def issue_project(project_id: int, db: Session = Depends(get_db), user: AuthUser = Depends(_approver)):
-    return attention.issue_project(db, project_id, user)
-
-
-@router.get("/runs/{run_id}/export")
-def export(run_id: int, format: Literal["xlsx"] = Query("xlsx"), db: Session = Depends(get_db)):
-    """An issued (or draft) BBS as Excel, with the specs it was calculated with."""
-    run = svc.get_run(db, run_id)
-    return _xlsx(db, run, None, attention.run_specs(db, run))
-
-
-# ─── answers and corrections ────────────────────────────────────────────────
-
-
-@router.post("/members/{member_id}/confirm")
-def confirm(member_id: int, body: dict, db: Session = Depends(get_db), user: AuthUser = Depends(_user)):
-    """An assumption is right, or here is the right value."""
-    return attention.confirm(db, member_id, body, user)
-
-
-@router.post("/members/{member_id}/choose")
-def choose(member_id: int, body: dict, db: Session = Depends(get_db), user: AuthUser = Depends(_user)):
-    """Two drawings disagree: this one is right."""
-    return attention.choose(db, member_id, body, user)
-
-
-@router.get("/members/{member_id}")
-def get_member(member_id: int, db: Session = Depends(get_db)):
-    return svc.member_dict(db, svc.get_member(db, member_id), full=True)
-
-
-@router.patch("/member-facts/{fact_id}")
-def correct_fact(fact_id: int, body: FactBody, db: Session = Depends(get_db), user: AuthUser = Depends(_user)):
-    return svc.correct_fact(db, fact_id, body.value, body.reason_code, body.note, user)
-
-
-@router.post("/members/{member_id}/resolve-conflict")
-def resolve_conflict(member_id: int, body: ConflictBody, db: Session = Depends(get_db),
-                     user: AuthUser = Depends(_user)):
-    return svc.resolve_conflict(db, member_id, body.fact_id, body.value, body.reason_code, body.note, user)
+@router.delete("/jobs/{job_id}", status_code=204)
+def delete_job(job_id: str, db: Session = Depends(get_db)):
+    j = _job(db, job_id)
+    if j.status in ("queued", "running"):
+        raise HTTPException(409, "This BBS is still running")
+    db.delete(j)
+    db.commit()
+    jobs.delete_files(job_id)
+    return Response(status_code=204)
