@@ -170,6 +170,17 @@ class DrawingApi {
     if (res.statusCode != 204) _fail(res, 'Could not delete the drawing');
   }
 
+  /// The project's register report (every live drawing and revision): [format] is 'xlsx' or 'csv'.
+  /// Returns the file and the name the server gave it.
+  static Future<({Uint8List bytes, String filename})> report(int projectId, String format) async {
+    final res = await http
+        .get(Uri.parse('$_base/projects/$projectId/report?format=$format'), headers: _auth)
+        .timeout(const Duration(minutes: 2));
+    if (res.statusCode != 200) _fail(res, 'Could not create the report');
+    final match = RegExp(r'filename="([^"]+)"').firstMatch(res.headers['content-disposition'] ?? '');
+    return (bytes: res.bodyBytes, filename: match?.group(1) ?? 'Drawing_Register.$format');
+  }
+
   static Future<Uint8List> fileBytes(int revisionId) async {
     final res = await http
         .get(Uri.parse('$_base/revisions/$revisionId/file'), headers: _auth)
