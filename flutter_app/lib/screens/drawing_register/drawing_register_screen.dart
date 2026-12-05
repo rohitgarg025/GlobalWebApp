@@ -6,7 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../services/auth_service.dart';
-import '../../services/download_service.dart' show downloadFileOnWeb, openInNewTab;
+import '../../services/download_service.dart' show downloadFileOnWeb, kXlsxMime, openInNewTab;
 import '../../services/drawing_api.dart';
 import '../../services/project_api.dart';
 import '../../widgets/project_picker.dart';
@@ -28,9 +28,10 @@ const String _kLastProjectKey = 'drawing_register.last_project_id';
 const String _kDeletePermission = 'drawing_register_delete';
 const int _kMaxBytes = 100 * 1024 * 1024;
 // table columns: fixed widths, the drawing name takes the rest (null)
-const List<double?> _colWidth = [136, null, 84, 168, 124, 156];
+// drawing no. · name · format · revision · issue type · last updated · actions
+const List<double?> _colWidth = [136, null, 84, 116, 136, 124, 156];
 const double _kNameMin = 180;
-const double _kTableMin = 136 + _kNameMin + 84 + 168 + 124 + 156;
+const double _kTableMin = 136 + _kNameMin + 84 + 116 + 136 + 124 + 156;
 const double _kPanelWidth = 320;
 const double _kGap = 16;
 
@@ -266,6 +267,24 @@ class _DrawingRegisterScreenState extends State<DrawingRegisterScreen> {
     _toast(result.isNew ? '${d.number} uploaded as ${d.current.rev}' : '${d.number} updated to ${d.current.rev}');
   }
 
+  bool _exporting = false;
+
+  /// Downloads the register of the selected project: every live drawing and revision.
+  Future<void> _exportReport(String format) async {
+    final p = _project;
+    if (p == null || _exporting) return;
+    setState(() => _exporting = true);
+    try {
+      final file = await DrawingApi.report(p.id, format);
+      downloadFileOnWeb(file.bytes, file.filename, mime: format == 'csv' ? 'text/csv' : kXlsxMime);
+      if (mounted) _toast('Report downloaded: ${file.filename}');
+    } catch (e) {
+      if (mounted) _toast(_errText(e), error: true);
+    } finally {
+      if (mounted) setState(() => _exporting = false);
+    }
+  }
+
   Future<void> _deleteRevision(Drawing d, DrawingRevision r) async {
     final next = r.isCurrent && d.revisions.length > 1 ? d.revisions[1].rev : null;
     final ok = await showDialog<bool>(
@@ -381,6 +400,17 @@ class _DrawingRegisterScreenState extends State<DrawingRegisterScreen> {
             icon: const Icon(Icons.upload, size: 18),
             label: const Text('Upload drawing', style: TextStyle(fontWeight: FontWeight.w600)),
           );
+    final export = _project == null
+        ? null
+        : _ExportButton(
+            enabled: _drawings.isNotEmpty && !_exporting,
+            busy: _exporting,
+            onSelected: _exportReport,
+          );
+    final actions = [
+      if (export != null) export,
+      if (upload != null) upload,
+    ];
     return Container(
       color: Colors.white,
       padding: const EdgeInsets.fromLTRB(24, 16, 24, 16),
@@ -392,7 +422,10 @@ class _DrawingRegisterScreenState extends State<DrawingRegisterScreen> {
               title,
               const SizedBox(height: 8),
               picker,
-              if (upload != null) ...[const SizedBox(height: 8), upload],
+              if (actions.isNotEmpty) ...[
+                const SizedBox(height: 8),
+                Wrap(spacing: 8, runSpacing: 8, children: actions),
+              ],
             ],
           );
         }
@@ -402,7 +435,7 @@ class _DrawingRegisterScreenState extends State<DrawingRegisterScreen> {
             const SizedBox(width: 24),
             picker,
             const Spacer(),
-            ?upload,
+            for (final (i, a) in actions.indexed) ...[if (i > 0) const SizedBox(width: 8), a],
           ],
         );
       }),
@@ -607,7 +640,7 @@ class _HeadRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    const labels = ['DRAWING NO.', 'DRAWING NAME', 'FORMAT', 'REVISION', 'LAST UPDATED', 'ACTIONS'];
+    const labels = ['DRAWING NO.', 'DRAWING NAME', 'FORMAT', 'REVISION', 'ISSUE TYPE', 'LAST UPDATED', 'ACTIONS'];
     return Container(
       color: _kHeadBg,
       padding: const EdgeInsets.symmetric(vertical: 12),
@@ -687,14 +720,14 @@ class _DrawingRow extends StatelessWidget {
                   crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
                     _RevPill(cur.rev),
-                    _IssueBadge(cur.issueType),
                     Text(older == 0 ? 'First issue' : '$older earlier',
                         style: const TextStyle(fontSize: 12, color: _kMuted)),
                   ],
                 ),
               ),
+              _cell(4, Align(alignment: Alignment.centerLeft, child: _IssueBadge(cur.issueType))),
               _cell(
-                4,
+                5,
                 Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
@@ -706,7 +739,7 @@ class _DrawingRow extends StatelessWidget {
                 ),
               ),
               _cell(
-                5,
+                6,
                 Row(
                   mainAxisAlignment: MainAxisAlignment.end,
                   children: [
@@ -1720,6 +1753,77 @@ class _ConfirmDialogState extends State<_ConfirmDialog> {
           child: Text(widget.action, style: const TextStyle(fontWeight: FontWeight.w600)),
         ),
       ],
+    );
+  }
+}
+
+/// "Export report" with a menu: Excel or CSV. Disabled while the project has no drawings.
+class _ExportButton extends StatelessWidget {
+  final bool enabled;
+  final bool busy;
+  final ValueChanged<String> onSelected; // 'xlsx' | 'csv'
+
+  const _ExportButton({required this.enabled, required this.busy, required this.onSelected});
+
+  @override
+  Widget build(BuildContext context) {
+    final color = enabled ? _kInk : const Color(0xFF8A9096);
+    return PopupMenuButton<String>(
+      enabled: enabled,
+      tooltip: enabled ? 'Download the register of this project' : 'No drawings to export yet',
+      onSelected: onSelected,
+      position: PopupMenuPosition.under,
+      color: Colors.white,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+      itemBuilder: (_) => const [
+        PopupMenuItem(
+          value: 'xlsx',
+          child: ListTile(
+            dense: true,
+            contentPadding: EdgeInsets.zero,
+            leading: Icon(Icons.table_chart_outlined, size: 20, color: Color(0xFF1E6B34)),
+            title: Text('Excel (.xlsx)', style: TextStyle(fontWeight: FontWeight.w600)),
+            subtitle: Text('Formatted, with a summary sheet; ready to print'),
+          ),
+        ),
+        PopupMenuItem(
+          value: 'csv',
+          child: ListTile(
+            dense: true,
+            contentPadding: EdgeInsets.zero,
+            leading: Icon(Icons.description_outlined, size: 20, color: _kMuted),
+            title: Text('CSV (.csv)', style: TextStyle(fontWeight: FontWeight.w600)),
+            subtitle: Text('Plain rows, for importing into other tools'),
+          ),
+        ),
+      ],
+      child: Container(
+        height: 44,
+        padding: const EdgeInsets.symmetric(horizontal: 16),
+        decoration: BoxDecoration(
+          color: Colors.white,
+          border: Border.all(color: enabled ? _kField : const Color(0xFFE2E5E0)),
+          borderRadius: BorderRadius.circular(8),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (busy)
+              const SizedBox(
+                width: 16,
+                height: 16,
+                child: CircularProgressIndicator(strokeWidth: 2, color: _kAccent),
+              )
+            else
+              Icon(Icons.download_outlined, size: 18, color: color),
+            const SizedBox(width: 8),
+            Text(busy ? 'Preparing report…' : 'Export report',
+                style: TextStyle(fontWeight: FontWeight.w600, color: color)),
+            const SizedBox(width: 4),
+            Icon(Icons.arrow_drop_down, size: 20, color: color),
+          ],
+        ),
+      ),
     );
   }
 }
