@@ -15,7 +15,7 @@ def _norm(mk: str) -> str:
 
 def faces(total: int, b: float, d: float) -> tuple[int, int]:
     """Bars per b-face and per d-face (incl. corners) when the section sketch was not read."""
-    if total <= 4:
+    if total <= 4 or b + d <= 0:
         return 2, 2
     inter = total - 4
     nb_i = round(inter / 2 * b / (b + d))
@@ -39,6 +39,11 @@ def column_members(entries: list[tuple[ColumnEntryExtract, str]], legend: dict[s
                    counts: dict[str, int], conv: Conventions) -> tuple[list[BBSMember], list[ReviewItem]]:
     members, review = [], []
     H = conv.floor_height_mm
+    unmarked = [(e, sid) for e, sid in entries if not e.marks]
+    for e, sheet_id in unmarked:
+        review.append(ReviewItem(element="column", ref=sheet_id,
+                                 text=f"A {e.b_mm}x{e.d_mm} {e.shape} entry ({e.band_label or 'no band'}) was read without a mark - not taken off"))
+    entries = [(e, sid) for e, sid in entries if e.marks]
     for e, sheet_id in sorted(entries, key=lambda t: (re.sub(r"\d.*", "", t[0].marks[0]), int(re.sub(r"\D", "", t[0].marks[0]) or 0))):
         marks = [_norm(x) for x in e.marks]
         item = "/".join(marks)
@@ -56,6 +61,9 @@ def column_members(entries: list[tuple[ColumnEntryExtract, str]], legend: dict[s
         if e.confidence == "low":
             review.append(ReviewItem(element="column", text=f"{item}: low-confidence read - check", ref=sheet_id))
         b, d = sorted((e.b_mm, e.d_mm))
+        if b <= 0:
+            review.append(ReviewItem(element="column", ref=sheet_id,
+                                     text=f"{item}: section size not read ({e.b_mm}x{e.d_mm}) - ties not taken off"))
         mem = BBSMember(element="column", item=item, description=f"{b}x{d}" if e.shape != "circular" else f"Ø{b}",
                         dims=e.band_label, sheet_id=sheet_id,
                         remark=f"tie legend {e.tie_legend_id or e.tie_text or '?'}; nos: " + ", ".join(f"{k}={v if v is not None else '?'}" for k, v in n_by.items()))
@@ -75,7 +83,7 @@ def column_members(entries: list[tuple[ColumnEntryExtract, str]], legend: dict[s
                                     mid_zone_spacing_mm=ss, inner_dia=None, inner_spacing_mm=None, description=e.tie_text)
         if lg is None:
             review.append(ReviewItem(element="column", text=f"{item}: tie legend '{e.tie_legend_id}' not found - ties not included", ref=sheet_id))
-        else:
+        elif b > 0:
             z = tie_zones(conv, d)
             n_end = 2 * count_at_spacing(z["l0"], lg.end_zone_spacing_mm) + count_at_spacing(z["joint"], lg.end_zone_spacing_mm)
             n_mid = count_at_spacing(z["mid"], lg.mid_zone_spacing_mm) + 1
