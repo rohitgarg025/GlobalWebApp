@@ -1,0 +1,306 @@
+"""DXF file(s) -> BBSResult + Excel. Used by the API worker and the CLI."""
+from __future__ import annotations
+
+import json
+import logging
+import re
+from collections import defaultdict
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Callable, Literal, Optional
+
+from pydantic import BaseModel, Field
+
+from .compute.beams import beam_members
+from .compute.columns import column_members
+from .compute.slabs import slab_members
+from .config import settings
+from .conventions import get_conventions
+from .dxf.index import DxfIndex, load_dxf
+from .dxf.plan_counts import beam_counts, column_counts, slab_panel_counts
+from .dxf.sheets import find_sheets
+from .dxf.textdump import horizontal_scale
+from .excel import write_xlsx
+from .foundation_run import run_foundations
+from .extract.beams import extract_beam_sheet, find_rows
+from .extract.columns import extract_column_sheets
+from .extract.notes import read_notes
+from .extract.slabs import extract_slab_sheet
+from .extract.tiling import grid_tiles
+from .llm.client import ClaudeExtractor, Usage
+from .models import BBSResult, ReviewItem, SheetInfo
+
+log = logging.getLogger(__name__)
+Progress = Callable[[str, float], None]
+
+
+class JobOptions(BaseModel):
+    project: str = ""
+    subtitle: str = Field("", description="Printed under the sheet headings, e.g. '6TH FLOOR ROOF'")
+    elements: list[Literal["beams", "slab", "columns", "raft", "pedestals", "footings", "walls"]] = \
+        ["beams", "slab", "columns", "raft", "pedestals", "footings", "walls"]
+    sheet_ids: Optional[list[str]] = Field(None, description="Use exactly these sheets (ids from a sheets listing, e.g. cli --sheets-only), e.g. ['F1-S15','F2-S49']")
+    title_filter: Optional[str] = Field(None, description="Regex on sheet titles for beam/slab/framing sheets, e.g. 'SEVENTH FLOOR'")
+    column_band: str = Field("", description="Which storey of the column schedule, e.g. '6th floor (band 5TH TO 7TH FLOOR)'")
+    column_layout_filter: Optional[str] = Field(None, description="Regex on titles of column layout plans to count columns from, e.g. '5TH.*7TH'")
+    conventions_preset: str = "is_code_default"
+    conventions: dict = Field(default_factory=dict, description="Overrides, e.g. {'floor_height_mm': 3200, 'column_lap_d': 36}")
+    beam_counts: dict[str, int] = Field(default_factory=dict, description="Override member counts, e.g. {'B22': 1}")
+    column_counts: dict[str, int] = Field(default_factory=dict)
+    footing_counts: dict[str, int] = Field(default_factory=dict, description="Override footing counts, e.g. {'F3': 10}")
+    drop_sets_older_than_days: int = 365
+
+
+def load_all(paths: list[str], progress: Progress | None = None):
+    indexes, sheets = {}, []
+    for k, p in enumerate(paths, 1):
+        if progress:
+            progress(f"reading {Path(p).name}", 0.02 + 0.1 * (k - 1) / len(paths))
+        idx = load_dxf(p)
+        fid = f"F{k}"
+        indexes[fid] = idx
+        for s in find_sheets(idx):
+            s.id = f"{fid}-{s.id}"
+            if s.superseded_by:
+                s.superseded_by = f"{fid}-{s.superseded_by}"
+            sheets.append(s)
+    return indexes, sheets
+
+
+def _date(s: SheetInfo):
+    try:
+        return datetime.strptime(s.date, "%d.%m.%Y")
+    except ValueError:
+        return None
+
+
+def select_sheets(sheets: list[SheetInfo], opt: JobOptions) -> tuple[dict[str, list[SheetInfo]], list[ReviewItem]]:
+    review: list[ReviewItem] = []
+    if opt.sheet_ids:
+        chosen = [s for s in sheets if s.id in set(opt.sheet_ids)]
+        missing = set(opt.sheet_ids) - {s.id for s in chosen}
+        if missing:
+            review.append(ReviewItem(element="general", text=f"Requested sheets not found: {sorted(missing)}"))
+    else:
+        chosen = [s for s in sheets if not s.superseded_by]
+        for s in sheets:
+            if s.superseded_by:
+                review.append(ReviewItem(element="general", severity="info", ref=s.id,
+                                         text=f"{s.id} {s.drawing_no} {s.revision} {s.date} skipped: later revision {s.superseded_by}"))
+        if opt.title_filter:
+            rx = re.compile(opt.title_filter, re.I)
+            chosen = [s for s in chosen if s.kind in ("column_schedule", "column_layout") or rx.search(s.title or "")]
+        # column layout plans are floor-specific: only used when asked for
+        lrx = re.compile(opt.column_layout_filter, re.I) if opt.column_layout_filter else None
+        chosen = [s for s in chosen if s.kind != "column_layout" or (lrx and lrx.search(s.title or ""))]
+        # identical copies of the same sheet: keep one
+        groups = defaultdict(list)
+        for s in chosen:
+            if s.drawing_no:
+                sub = re.search(r"SHEET\s*\d+\s*(OF\s*\d+)?", s.title.upper())
+                groups[(re.sub(r"\s", "", s.drawing_no.upper()), sub.group(0) if sub else s.title, s.revision, s.date)].append(s)
+        drop = set()
+        for g in groups.values():
+            if len(g) > 1:
+                keep = min(g, key=lambda s: s.n_entities)
+                drop |= {s.id for s in g if s is not keep}
+                review.append(ReviewItem(element="general", severity="check", ref=keep.id,
+                                         text=f"{len(g)} copies of {keep.drawing_no} '{keep.title}' found ({', '.join(s.id for s in g)}); "
+                                              f"used {keep.id}. Pass sheet_ids to use another copy."))
+        chosen = [s for s in chosen if s.id not in drop]
+        # a numbered set 'SHEET n OF N': drop sheets of an older set with a different N
+        of_rx = re.compile(r"(?:OF|TO)\s*(\d+)\)?", re.I)
+        by_kind_sets = defaultdict(list)
+        for s in chosen:
+            mo = of_rx.search(s.title or "")
+            if mo and _date(s):
+                by_kind_sets[s.kind].append((_date(s), int(mo.group(1)), s))
+        for kind, lst in by_kind_sets.items():
+            newest_n = max(lst, key=lambda t: t[0])[1]
+            for s in chosen:
+                mo = of_rx.search(s.title or "")
+                if s.kind == kind and mo and int(mo.group(1)) != newest_n:
+                    drop.add(s.id)
+                    review.append(ReviewItem(element="general", severity="info", ref=s.id,
+                                             text=f"{s.id} '{s.title}' skipped: belongs to a set of {mo.group(1)} sheets, newest set has {newest_n}"))
+        chosen = [s for s in chosen if s.id not in drop]
+        # older drawing sets of the same kind
+        by_kind = defaultdict(list)
+        for s in chosen:
+            by_kind[s.kind].append(s)
+        for kind, ss in by_kind.items():
+            ds = [d for s in ss if (d := _date(s))]
+            if not ds:
+                continue
+            newest = max(ds)
+            for s in ss:
+                d = _date(s)
+                if d and newest - d > timedelta(days=opt.drop_sets_older_than_days):
+                    drop.add(s.id)
+                    review.append(ReviewItem(element="general", severity="info", ref=s.id,
+                                             text=f"{s.id} '{s.title}' dated {s.date} skipped as an older set (newest {kind} sheet {newest:%d.%m.%Y})"))
+        chosen = [s for s in chosen if s.id not in drop]
+    out = defaultdict(list)
+    for s in chosen:
+        out[s.kind].append(s)
+    return out, review
+
+
+def estimate(sel: dict[str, list[SheetInfo]], indexes: dict[str, DxfIndex], opt: JobOptions) -> dict:
+    calls, img = 0, 0
+    for s in sel.get("beam_detail", []) if "beams" in opt.elements else []:
+        n = len(find_rows(indexes[s.id.split("-")[0]], s))
+        calls += n + 1
+        img += 3 * n
+    for k in (["slab_rf"] if "slab" in opt.elements else []) + (["column_schedule"] if "columns" in opt.elements else []):
+        for s in sel.get(k, []):
+            n = len(grid_tiles(indexes[s.id.split("-")[0]], s.bbox))
+            calls += n + (1 if k == "slab_rf" else 0)
+            img += n
+    fk = {"raft": ["raft_top_extra", "raft_bottom_extra"], "footings": ["footing_detail"], "walls": ["wall_detail", "raft_section"]}
+    for el, kinds in fk.items():
+        if el not in opt.elements:
+            continue
+        for k in kinds:
+            for s in sel.get(k, []):
+                n = len(grid_tiles(indexes[s.id.split("-")[0]], s.bbox))
+                calls += n
+                img += n
+    tokens_in = img * 4800 + calls * 14000
+    tokens_out = calls * 6000
+    return {"claude_calls": calls, "images": img, "est_input_tokens": tokens_in, "est_output_tokens": tokens_out,
+            "est_cost_usd_opus_5_5": round(tokens_in * 4e-6 + tokens_out * 20e-6, 1)}
+
+
+def run(paths: list[str], opt: JobOptions, out_dir: Path, progress: Progress | None = None,
+        llm: ClaudeExtractor | None = None) -> BBSResult:
+    out_dir.mkdir(parents=True, exist_ok=True)
+    progress = progress or (lambda msg, f: log.info("%3.0f%% %s", f * 100, msg))
+    conv = get_conventions(opt.conventions_preset, opt.conventions)
+    llm = llm or ClaudeExtractor(job_dir=out_dir, usage=Usage())
+    indexes, sheets = load_all(paths, progress)
+    sel, review = select_sheets(sheets, opt)
+    res = BBSResult(project=opt.project, sheets=sheets, conventions=conv.name)
+    res.review += review
+    ix = lambda s: indexes[s.id.split("-")[0]]  # noqa: E731
+
+    # ---------------- beams
+    if "beams" in opt.elements:
+        counts: dict[str, int] = {}
+        for p in sel.get("framing_plan", []):
+            for mk, v in beam_counts(ix(p), p.bbox).items():
+                counts[mk] = counts.get(mk, 0) + v["count"]
+        if not sel.get("framing_plan"):
+            if sel.get("beam_detail"):
+                res.review.append(ReviewItem(element="beam", text="No framing plan selected: member counts not available (1 assumed)"))
+        else:
+            res.review.append(ReviewItem(element="beam", severity="assumption",
+                                         text="Beam counts come from mark labels on the framing plan (end labels of one beam grouped). Confirm: "
+                                              + ", ".join(f"{k}={v}" for k, v in sorted(counts.items()))))
+        counts.update({k.upper().replace("-", ""): v for k, v in opt.beam_counts.items()})
+        bs = sel.get("beam_detail", [])
+        if not bs:
+            res.review.append(ReviewItem(element="beam", severity="info", text="No beam detail sheet selected"))
+        for k, s in enumerate(bs):
+            progress(f"beams: {s.id} {s.title}", 0.15 + 0.35 * k / max(len(bs), 1))
+            notes = read_notes(ix(s), s, llm)
+            lines, issues = extract_beam_sheet(ix(s), s, llm, notes.stirrup_legend)
+            hs = horizontal_scale(ix(s), s.bbox) or 1.0
+            if abs(hs - 1) > 0.02:
+                res.review.append(ReviewItem(element="beam", severity="assumption", ref=s.id,
+                                             text=f"Elevations not to scale horizontally: lengths scaled by {hs:.3f} from dimension values"))
+            mems, rv = beam_members(lines, notes.stirrup_legend, counts, conv, hs, s.id)
+            res.members += mems
+            res.review += rv + [ReviewItem(element="beam", text=i, ref=s.id) for i in issues]
+            for n_ in notes.other_relevant_notes:
+                res.review.append(ReviewItem(element="beam", severity="info", text=f"Drawing note: {n_}", ref=s.id))
+            (out_dir / f"{s.id}_beams.json").write_text(json.dumps([l.model_dump() for l in lines], indent=1))
+
+    # ---------------- slabs
+    if "slab" in opt.elements:
+        ss = sel.get("slab_rf", [])
+        if not ss:
+            res.review.append(ReviewItem(element="slab", severity="info", text="No slab reinforcement sheet selected"))
+        for k, s in enumerate(ss):
+            progress(f"slab: {s.id} {s.title}", 0.5 + 0.2 * k / max(len(ss), 1))
+            notes = read_notes(ix(s), s, llm)
+            c2 = conv
+            if notes.default_slab_thickness_mm and "slab_thickness_mm" not in opt.conventions:
+                c2 = conv.model_copy(update={"slab_thickness_mm": notes.default_slab_thickness_mm})
+            bars, issues = extract_slab_sheet(ix(s), s, llm, notes.slab_legend)
+            mems, rv = slab_members(bars, notes.slab_legend, slab_panel_counts(ix(s), s.bbox), c2, s.id)
+            res.members += mems
+            res.review += rv + [ReviewItem(element="slab", text=i, ref=s.id) for i in issues]
+            res.review.append(ReviewItem(element="slab", severity="assumption", ref=s.id,
+                                         text="Not included unless drawn as bar sets: bars under walls, trimmer bars at openings, "
+                                              "fin beams in sections, stair flights, top temperature mesh."))
+            for n_ in notes.other_relevant_notes:
+                res.review.append(ReviewItem(element="slab", severity="info", text=f"Drawing note: {n_}", ref=s.id))
+            (out_dir / f"{s.id}_slab.json").write_text(json.dumps([b.model_dump() for b in bars], indent=1))
+
+    # ---------------- columns
+    if "columns" in opt.elements:
+        cs = sel.get("column_schedule", [])
+        if not cs:
+            res.review.append(ReviewItem(element="column", severity="info", text="No column schedule sheet selected"))
+        else:
+            progress(f"columns: {len(cs)} schedule sheet(s)", 0.72)
+            if not opt.column_band:
+                res.review.append(ReviewItem(element="column", text="column_band not given - Claude was asked for the lowest band shown"))
+            entries, legend, bands, issues = _columns_multi(cs, indexes, llm, opt)
+            ccount: dict[str, int] = {}
+            for p in sel.get("column_layout", []):
+                for mk, v in column_counts(ix(p), p.bbox).items():
+                    ccount[mk] = ccount.get(mk, 0) + v
+            if not sel.get("column_layout") and not opt.column_counts:
+                res.review.append(ReviewItem(element="column", text="No column layout plan used: column numbers taken as 1 per mark. "
+                                             "Pass column_counts, or column_layout_filter / sheet_ids for the right floor's layout plan."))
+            ccount.update({k.upper().replace("-", ""): v for k, v in opt.column_counts.items()})
+            mems, rv = column_members(entries, legend, ccount, conv)
+            res.members += mems
+            res.review += rv + [ReviewItem(element="column", text=i) for i in issues]
+            res.review.append(ReviewItem(element="column", severity="info", text=f"Floor bands seen in the schedule: {bands}"))
+            res.review.append(ReviewItem(element="column", severity="assumption",
+                                         text=f"Column height {conv.floor_height_mm:.0f} mm, lap {conv.column_lap_d:g}d, confining rule "
+                                              f"{conv.column_confining_rule}, ties in joint: {conv.column_ties_in_joint}"))
+            (out_dir / "columns.json").write_text(json.dumps([{"sheet": s_, **e.model_dump()} for e, s_ in entries], indent=1))
+
+    # ---------------- foundations
+    if set(opt.elements) & {"raft", "pedestals", "footings", "walls"}:
+        run_foundations(sel, ix, llm, opt, conv, res, out_dir, progress)
+
+    res.usage = llm.usage.as_dict()
+    progress("writing Excel", 0.95)
+    write_xlsx(res, conv, str(out_dir / "BBS.xlsx"), opt.subtitle)
+    (out_dir / "result.json").write_text(res.model_dump_json(indent=1))
+    progress("done", 1.0)
+    return res
+
+
+def _columns_multi(cs, indexes, llm, opt):
+    """Column schedule sheets spread over several files."""
+    by_file = defaultdict(list)
+    for s in cs:
+        by_file[s.id.split("-")[0]].append(s)
+    entries, legend, bands, issues = [], {}, set(), []
+    for fid, ss in by_file.items():
+        e, lg, b, i = extract_column_sheets(indexes[fid], ss, llm, opt.column_band or "the lowest floor band shown")
+        entries += e
+        legend.update(lg)
+        bands |= set(b)
+        issues += i
+    return entries, legend, sorted(bands), issues
+
+
+def summarise(res: BBSResult, opt: JobOptions) -> dict:
+    conv = get_conventions(opt.conventions_preset, opt.conventions)
+    tot = defaultdict(lambda: defaultdict(float))
+    for m_ in res.members:
+        for r in m_.rows:
+            tot[m_.element][r.dia] += r.kg(conv)
+    return {"totals_kg": {el: {str(d): round(v, 1) for d, v in sorted(dd.items())} | {"total": round(sum(dd.values()), 1)}
+                          for el, dd in tot.items()},
+            "grand_total_mt": round(sum(sum(dd.values()) for dd in tot.values()) / 1000, 3),
+            "wastage_pct": conv.wastage_pct,
+            "grand_total_with_wastage_mt": round(sum(sum(dd.values()) for dd in tot.values()) * (1 + conv.wastage_pct / 100) / 1000, 3),
+            "members": len(res.members), "review_items": len(res.review), "claude_usage": res.usage}

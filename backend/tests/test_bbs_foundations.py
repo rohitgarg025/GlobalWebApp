@@ -1,0 +1,222 @@
+"""Foundations: raft mesh cut from the outline, lift pits, coded zones / pedestals, footings and
+walls. Expected numbers come from the Sky Port site BBS (Dec 2026) where noted; the drawing
+itself is not in the repo, so a small synthetic raft plan is built here.
+
+Run: python -m unittest discover -s tests
+"""
+import math
+import shutil
+import tempfile
+import unittest
+from pathlib import Path
+
+import ezdxf
+import openpyxl
+from shapely.geometry import box
+
+from app.services.bbs import pipeline
+from app.services.bbs.compute.footings import footing_members, wall_members
+from app.services.bbs.compute.pedestals import pedestal_members
+from app.services.bbs.compute.raft import bar_pieces, raft_members
+from app.services.bbs.conventions import get_conventions
+from app.services.bbs.dxf import outline as O
+from app.services.bbs.dxf.index import load_dxf
+from app.services.bbs.dxf.sheets import find_sheets
+from app.services.bbs.llm.client import ClaudeExtractor, Usage
+from app.services.bbs.models import FootingEntryExtract, FoundationBarSet, WallEntryExtract
+
+SITE = get_conventions("gbpl_site")
+W, H = 90000, 60000
+MARKS = [("A-1", 12000, 30000), ("A-2", 20000, 30000), ("A-3", 28000, 30000), ("B-1", 12000, 20000),
+         ("B-2", 20000, 20000), ("B-3", 28000, 20000)]
+
+
+def _rows(members):
+    return [r for m in members for r in m.rows]
+
+
+def _bars(rows, word):
+    return [r for r in rows if word in r.desc and r.desc != "Lap"]
+
+
+class RaftMeshTests(unittest.TestCase):
+    def test_rectangle(self):
+        # 10 x 6 m raft, 16@200 T&B: lines from cover to cover, cut = span - 2c + 2 x 415 (site edge legs)
+        mems, _ = raft_members(box(0, 0, 10000, 6000), [], {("raft", "x"): (16, 200, "both"), ("raft", "y"): (16, 200, "both")},
+                               SITE, None)
+        hz = _bars(mems[0].rows, "(Hz)")
+        self.assertEqual(len(hz), 1)
+        self.assertEqual((hz[0].nos_members, hz[0].nbar, hz[0].cut_m), (2, 30, 10.73))
+        vt = _bars(mems[0].rows, "(Vert)")
+        self.assertEqual((vt[0].nbar, vt[0].cut_m), (50, 6.73))
+
+    def test_site_full_width_bar(self):
+        # Sky Port: raft 37,576 wide -> site cut length 38.306 m, lapped 3 times at 50d
+        self.assertEqual(bar_pieces(box(0, 0, 37576, 1000), box(0, 0, 37576, 1000), "x", 200, 50, 415)[0], 38306)
+        mems, _ = raft_members(box(0, 0, 37576, 1000), [], {("raft", "x"): (16, 200, "both")}, SITE, None)
+        lap = [r for r in mems[0].rows if r.desc == "Lap"][0]
+        self.assertEqual((lap.cut_m, lap.nbar / _bars(mems[0].rows, "(Hz)")[0].nbar * 4), (0.8, 3.0))
+
+    def test_bars_stop_at_cover_at_a_pit_and_pit_gets_own_mesh(self):
+        raft, pit = box(0, 0, 20000, 4000), box(9000, 1000, 11000, 3000)
+        mesh = {("raft", "x"): (16, 200, "both"), ("pit", "x"): (32, 150, "bottom")}
+        pieces = bar_pieces(raft.difference(pit), raft, "x", 200, 50, 415)
+        # a line through the pit: two pieces, raft-edge end gets the leg, pit end only the cover
+        self.assertIn(9000 - 100 + 415, pieces)
+        self.assertIn(20000 - 100 + 830, pieces)
+        mems, _ = raft_members(raft, [pit], mesh, SITE, None)
+        self.assertEqual([m.item for m in mems], ["RAFT", "LIFT PIT 1"])
+        p = _bars(mems[1].rows, "Pit")[0]
+        self.assertEqual((p.nos_members, p.dia, p.nbar, p.cut_m), (1, 32, 13, 2.73))
+
+    def test_depth_rule_and_missing_depth(self):
+        conv = get_conventions("is_code_default")
+        self.assertEqual(bar_pieces(box(0, 0, 5000, 300), box(0, 0, 5000, 300), "x", 200, 50, 800 - 100)[0], 5000 - 100 + 1400)
+        mems, rv = raft_members(box(0, 0, 5000, 300), [], {("raft", "x"): (12, 200, "top")}, conv, None)
+        self.assertTrue(any("Raft depth not found" in r.text for r in rv))
+
+
+class PedestalTests(unittest.TestCase):
+    def test_site_a13_zone(self):
+        # Sky Port A13: 3150 x 3600, code F (32@200 Layer I + II), pedestal D=300, main bars 16@200 "Ld+10d"
+        z = O.Zone(poly=box(0, 0, 3150, 3600), code="F", name="A-13", width=3150, height=3600)
+        mems, _ = pedestal_members([z], {"F": [(32, 200), (32, 200)]}, [True], SITE, 300, (16, 200))
+        got = {(r.desc.split(" 32@")[0].split(" 16@")[0], r.dia): (r.nbar, r.cut_m) for r in mems[0].rows}
+        self.assertEqual(got[("Bottom extra code F Layer I along X", 32)], (19, 3.05))
+        self.assertEqual(got[("Bottom extra code F Layer II along Y", 32)], (16, 3.5))
+        self.assertEqual(got[("Pedestal main bar along X", 16)], (19, 5.535))   # site 5.536
+        self.assertEqual(got[("Pedestal main bar along Y", 16)], (16, 5.985))   # site 5.986
+
+    def test_zone_without_drop_and_defaults_flagged(self):
+        z = O.Zone(poly=box(0, 0, 2000, 2000), code="D", name="B-4", width=2000, height=2000)
+        mems, rv = pedestal_members([z, z], {"D": [(32, 200)]}, [False, True], SITE, None, None)
+        self.assertEqual(len(mems), 2)
+        self.assertTrue(any("depth not read" in r.text for r in rv) and any("main bars not read" in r.text for r in rv))
+
+
+class FootingWallTests(unittest.TestCase):
+    def test_site_f2(self):
+        # Sky Port F-2: 2400 x 2400, D=600, bottom 12@150 B/W, top 12@200 B/W, 15 nos
+        sets = [FoundationBarSet(role="bottom", direction="other", dia=12, spacing_mm=150, count=None, bar_length_mm=None,
+                                 legs="both", leg_mm=None, faces=1, callout="12#@150 B/W"),
+                FoundationBarSet(role="top", direction="other", dia=12, spacing_mm=200, count=None, bar_length_mm=None,
+                                 legs="none", leg_mm=None, faces=1, callout="12#@200 B/W")]
+        e = FootingEntryExtract(marks=["F-2"], kind="isolated", shape="flat", length_mm=2400, width_mm=2400, depth_mm=600,
+                                edge_depth_mm=None, bar_sets=sets, confidence="high", issues=[])
+        mems, _ = footing_members([(e, "S1")], {"F2": 15}, SITE)
+        rows = mems[0].rows
+        bottom = [r for r in rows if r.desc.startswith("Bottom")]
+        top = [r for r in rows if r.desc.startswith("Top")]
+        self.assertEqual({(r.nos_members, r.nbar, r.cut_m) for r in bottom}, {(15, 16, 3.6)})   # site: 15 x 16 x 3.600
+        self.assertEqual({r.cut_m for r in top}, {2.852})                                       # site: 2.852
+
+    def test_wall(self):
+        sets = [FoundationBarSet(role="vertical", direction="vertical", dia=16, spacing_mm=200, count=None, bar_length_mm=None,
+                                 legs="one", leg_mm=300, faces=2, callout="16#@200 EF"),
+                FoundationBarSet(role="horizontal", direction="horizontal", dia=10, spacing_mm=200, count=None, bar_length_mm=None,
+                                 legs="none", leg_mm=None, faces=2, callout="10#@200 EF")]
+        w = WallEntryExtract(name="Lift pit wall", thickness_mm=230, length_mm=3160, count=2, height_mm=2500, embed_mm=600,
+                             bar_sets=sets, confidence="high", issues=[])
+        mems, _ = wall_members([(w, "S1")], SITE)
+        v = [r for r in mems[0].rows if r.desc.startswith("Vertical")][0]
+        h = [r for r in mems[0].rows if r.desc.startswith("Horizontal")][0]
+        self.assertEqual((v.nos_members, v.nbar, v.cut_m), (2, 2 * 16, 3.36))   # 2500 + 600 - 40 + 300
+        self.assertEqual((h.nbar, h.cut_m), (2 * 13, 3.08))
+
+
+# ----------------------------------------------------------------------------- synthetic raft drawing
+def _sheet(msp, x0, title, drg, h=250):
+    msp.add_lwpolyline([(x0, 0), (x0 + W, 0), (x0 + W, H), (x0, H)], close=True)
+    tx = x0 + W - 9000
+    msp.add_text("DRG. TITLE:-", height=h).set_placement((tx, 9000))      # this consultant's anchor
+    msp.add_text(title, height=h * 1.5).set_placement((tx, 8000))
+    msp.add_text("DRG. NO.", height=h).set_placement((tx, 6000))
+    msp.add_text(drg, height=h).set_placement((tx + 1500, 6000))
+    msp.add_text("DATE", height=h).set_placement((tx, 4000))
+    msp.add_text("06.07.2026", height=h).set_placement((tx + 1500, 4000))
+    msp.add_text("R1", height=h).set_placement((tx + 6000, 4000))
+
+
+def make_raft_dxf(path: Path) -> None:
+    doc = ezdxf.new()
+    msp = doc.modelspace()
+    for k, (x0, title, drg, shift) in enumerate([(0, "RAFT TOP 'n' BOTTOM THRU.", "SKP/04", 0),
+                                                  (100000, "RAFT BOTTOM EXTRA", "SKP/05", -2440)]):
+        _sheet(msp, x0, title, drg)
+        ox = x0 + shift          # the plan sits at another place in the second frame
+        for name, x, y in MARKS:
+            msp.add_text(name, height=250).set_placement((ox + x, y))
+        if k == 0:
+            msp.add_lwpolyline([(ox + 10000, 15000), (ox + 40000, 15000), (ox + 40000, 45000), (ox + 10000, 45000)],
+                               close=True, dxfattribs={"layer": "FOOTING_SGS"})
+            # lift pit drawn as an open rectangle (last side never closed), as on the site drawing
+            msp.add_lwpolyline([(ox + 30000, 35000), (ox + 36000, 35000), (ox + 36000, 41000), (ox + 30000, 41000)],
+                               dxfattribs={"layer": "RCC_WALL"})
+            for y, lab, val in [(52000, 'Raft R/F Thru Top/Bott.@ "X" Dir.', "16#@200c/c THRU."),
+                                (51000, 'Raft R/F Thru Top/Bott.@ "Y" Dir.', "16#@200c/c THRU."),
+                                (50000, 'Lift Pit R/F Thru Top/Bott.@ "X" Dir.', "25#@200c/c THRU."),
+                                (49000, 'Lift Pit R/F Thru Top/Bott.@ "Y"Dir.', "32#@150c/c THRU.")]:
+                msp.add_text(lab, height=300).set_placement((ox + 50000, y))
+                msp.add_text(val, height=300).set_placement((ox + 62000, y))
+        else:
+            msp.add_text("CODE", height=600).set_placement((ox + 50000, 53000))
+            for y, code, val in [(51500, "D", "32#@200c/c"), (50000, "F", "32#@200c/c Layer I+32#@200c/c Layer II")]:
+                msp.add_text(code, height=400).set_placement((ox + 50500, y))
+                msp.add_text(val, height=400).set_placement((ox + 52500, y))
+                msp.add_text("BOTTOM EXTRA", height=400).set_placement((ox + 62000, y))
+            for (name, x, y), code in zip(MARKS[:2], ["F", "D"]):
+                msp.add_lwpolyline([(ox + x - 1575, y - 1800), (ox + x + 1575, y - 1800), (ox + x + 1575, y + 1800), (ox + x - 1575, y + 1800)],
+                                   close=True, dxfattribs={"layer": "COVER"})
+                msp.add_text(code, height=400).set_placement((ox + x, y - 1000))
+        for i in range(30):      # enough drawing for sheet detection
+            msp.add_line((x0 + 2000 + 500 * i, 2000), (x0 + 2000 + 500 * i, 8000))
+    doc.saveas(path)
+
+
+class SyntheticRaftTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = Path(tempfile.mkdtemp())
+        cls.dxf = cls.tmp / "raft.dxf"
+        make_raft_dxf(cls.dxf)
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def test_geometry_and_tables(self):
+        idx = load_dxf(str(self.dxf))
+        sheets = {s.kind: s for s in find_sheets(idx)}
+        self.assertIn("raft_mesh", sheets)
+        self.assertIn("raft_bottom_extra", sheets)
+        self.assertEqual(sheets["raft_mesh"].title, "RAFT TOP 'n' BOTTOM THRU.")
+        ms, be = sheets["raft_mesh"], sheets["raft_bottom_extra"]
+        geo = O.raft_outline(idx, ms.bbox)
+        self.assertEqual(geo.outline_layer, "FOOTING_SGS")
+        self.assertEqual(len(geo.pits), 1)
+        self.assertEqual(O.mesh_legend(idx, ms.bbox), {("raft", "x"): (16, 200, "both"), ("raft", "y"): (16, 200, "both"),
+                                                       ("pit", "x"): (25, 200, "both"), ("pit", "y"): (32, 150, "both")})
+        self.assertEqual(O.code_table(idx, be.bbox), {"D": [(32, 200)], "F": [(32, 200), (32, 200)]})
+        off = O.shift_between(idx, ms.bbox, be.bbox)
+        self.assertAlmostEqual(off[0], 100000 - 2440, delta=1)
+        zones, _ = O.coded_zones(idx, be.bbox, {"D": [], "F": []}, O.moved(geo.outline, off))
+        self.assertEqual(sorted((z.code, z.name) for z in zones), [("D", "A-2"), ("F", "A-1")])
+
+    def test_pipeline_mock(self):
+        fx = self.tmp / "fx"
+        fx.mkdir(exist_ok=True)          # no fixtures: Claude reads nothing, code-read parts still work
+        llm = ClaudeExtractor(job_dir=self.tmp / "job", usage=Usage(), mock=True, mock_dir=fx)
+        opt = pipeline.JobOptions(project="TEST", elements=["raft", "pedestals", "footings"], conventions_preset="gbpl_site")
+        res = pipeline.run([str(self.dxf)], opt, self.tmp / "job", llm=llm)
+        items = {m.item for m in res.members}
+        self.assertIn("RAFT", items)
+        self.assertIn("LIFT PIT 1", items)
+        self.assertEqual(len([m for m in res.members if m.element == "pedestal"]), 2)
+        wb = openpyxl.load_workbook(self.tmp / "job" / "BBS.xlsx")
+        self.assertTrue({"Summary", "Raft Steel", "Pedestal Steel", "Review Items"} <= set(wb.sheetnames))
+        summ = pipeline.summarise(res, opt)
+        # raft 30 x 30 m less a 6 x 6 m pit, 16@200 T&B: roughly area / 0.2 x 2 dirs x 2 layers x 1.58 kg/m
+        rough = (900 - 36) / 0.2 * 2 * 2 * 1.58
+        self.assertLess(abs(summ["totals_kg"]["raft"]["16"] - rough) / rough, 0.1)
+        self.assertEqual(summ["wastage_pct"], 3)
+        self.assertTrue(math.isclose(summ["grand_total_with_wastage_mt"], summ["grand_total_mt"] * 1.03, rel_tol=1e-3))
