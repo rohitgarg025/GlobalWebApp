@@ -1,9 +1,12 @@
-from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, UploadFile
-from fastapi.responses import FileResponse
+from typing import Literal
+
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Query, UploadFile
+from fastapi.responses import FileResponse, Response
 from sqlalchemy.orm import Session
 
 from app.db.database import get_db
 from app.db.models import AuthUser
+from app.services import drawing_report
 from app.services import drawing_service as svc
 from app.services.auth_deps import require_module
 from app.services.modules import MODULE_DRAWING_REGISTER, MODULE_DRAWING_REGISTER_DELETE
@@ -20,6 +23,25 @@ _MEDIA = {"PDF": "application/pdf", "DWG": "application/acad"}
 @router.get("/projects/{project_id}/drawings")
 def list_drawings(project_id: int, db: Session = Depends(get_db)):
     return svc.list_drawings(db, project_id)
+
+
+@router.get("/projects/{project_id}/report")
+def project_report(
+    project_id: int,
+    format: Literal["xlsx", "csv"] = Query("xlsx"),
+    db: Session = Depends(get_db),
+    user: AuthUser = Depends(require_module(MODULE_DRAWING_REGISTER)),
+):
+    """Every live drawing and revision of the project, as Excel (default) or CSV."""
+    report = drawing_report.build_report(db, project_id, user.display_name or user.email)
+    if format == "csv":
+        data, filename = drawing_report.to_csv(report)
+        media = drawing_report.CSV_MIME
+    else:
+        data, filename = drawing_report.to_xlsx(report)
+        media = drawing_report.XLSX_MIME
+    return Response(content=data, media_type=media,
+                    headers={"Content-Disposition": f'attachment; filename="{filename}"'})
 
 
 @router.post("/projects/{project_id}/drawings", status_code=201)

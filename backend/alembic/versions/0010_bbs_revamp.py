@@ -7,8 +7,8 @@ Claude call log, consultants, settings, requirements, tasks) and the legacy pre-
 
 Downgrade drops the new table and recreates the old tables empty (their data is not restored).
 
-Revision ID: 0009
-Revises: 0008
+Revision ID: 0010
+Revises: 0009
 Create Date: 2026-12-05 10:00:00
 """
 import importlib.util
@@ -18,8 +18,8 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import postgresql
 
-revision = '0009'
-down_revision = '0008'
+revision = '0010'
+down_revision = '0009'
 branch_labels = None
 depends_on = None
 

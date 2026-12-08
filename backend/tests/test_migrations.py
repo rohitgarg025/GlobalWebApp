@@ -91,7 +91,7 @@ class MigrationTests(unittest.TestCase):
         with eng.begin() as c:
             c.execute(text("INSERT INTO projects (name, status) VALUES ('Keep me', 'active')"))
         # back to the old module's schema, then forward again
-        command.downgrade(database._alembic_config(), "0008")
+        command.downgrade(database._alembic_config(), "0009")
         names = set(inspect(eng).get_table_names())
         self.assertTrue({"bbs_drawings", "bbs_members", "bbs_runs", "bbs_llm_calls", "bbs_jobs"} <= names)
         self.assertIn("filename", {c["name"] for c in inspect(eng).get_columns("bbs_jobs")})

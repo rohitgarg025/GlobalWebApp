@@ -72,8 +72,9 @@ _BACKEND_DIR = Path(__file__).resolve().parent.parent.parent
 BASELINE_REVISION = "0001"
 # Tables added by migrations after the baseline (created by those migrations, never create_all).
 _POST_BASELINE_TABLES = {
-    "bbs_jobs",  # 0009 (replaces the legacy bbs_jobs table of the baseline)
+    "bbs_jobs",  # 0010 (replaces the legacy bbs_jobs table of the baseline)
     "pm_progress_entries", "pm_schedule_revisions", "pm_revision_activities",
+    "mpr_reports",
 }
 
 
