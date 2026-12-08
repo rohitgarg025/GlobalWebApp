@@ -19,16 +19,25 @@ from scipy import ndimage
 from ..models import SheetInfo
 from .index import DxfIndex, TextItem
 
-TITLE_ANCHOR = re.compile(r"^(DRAWING\s*TITLE|DRG\.?\s*TITLE|TITLE\s*:?)\s*:?$", re.I)
+TITLE_ANCHOR = re.compile(r"^(DRAWING\s*TITLE|DRG\.?\s*TITLE|TITLE)\s*[:\-.]*\s*$", re.I)
 DRGNO_ANCHOR = re.compile(r"^(DRG\.?\s*NO\.?|DRAWING\s*NO\.?|DWG\.?\s*NO\.?)\s*:?$", re.I)
 DATE_RE = re.compile(r"\b(\d{1,2})[./-](\d{1,2})[./-](\d{2,4})\b")
 REV_RE = re.compile(r"^(R|REV\.?\s*)(\d{1,2})$", re.I)
 
 KIND_RULES = [
+    # foundations first: "RAFT ..." must not fall into the slab rule
+    ("raft_section", [r"RAFT", r"SECTION"]),
+    ("raft_bottom_extra", [r"RAFT", r"BOTT?OM", r"EXTRA"]),
+    ("raft_top_extra", [r"RAFT", r"TOP", r"EXTRA"]),
+    ("raft_mesh", [r"RAFT", r"THRU|THROUGH|MESH|TOP|BOTT?OM|R\.?\s?F|REINF|DETAIL|PLAN"]),
+    ("pedestal_detail", [r"PEDESTAL|PEDESTEL|PADESTAL|POCKET|\bDROPS?\b", r"DETAIL|SCHEDULE|REINF|SECTION|LAYOUT|PLAN"]),
     ("slab_rf", [r"SLAB", r"R\.?\s?F|REINF|DETAIL"]),
     ("beam_detail", [r"BEAM", r"DETAIL|REINF|ELEVATION|SCHEDULE"]),
     ("column_layout", [r"COLUMN|COL\.", r"LAYOUT|CENTRE\s*LINE|CENTER\s*LINE|LOCATION"]),
     ("column_schedule", [r"COLUMN|COL\.|SHEAR\s*WALL", r"SCHEDULE|DETAIL|REINF"]),
+    ("wall_detail", [r"LIFT\s*PIT|\bPIT\b|SUMP|\bSTP\b|RETAINING|\bWALLS?\b|TANK", r"DETAIL|SECTION|REINF|SCHEDULE"]),
+    ("footing_detail", [r"FOOTING|FTG|PILE\s*CAP|FOUNDATION", r"DETAIL|SCHEDULE|REINF|SECTION"]),
+    ("foundation_layout", [r"FOOTING|FOUNDATION|FTG", r"LAYOUT|PLAN|G\.?\s?A\b|GENERAL\s*ARRANGEMENT"]),
     ("framing_plan", [r"FRAMING|SHUTTERING|GENERAL\s*ARRANGEMENT|G\.\s?A\.|BEAM\s*LAYOUT"]),
 ]
 
@@ -137,10 +146,13 @@ def _xy_cut(occ, box, cell, min_gap: int = 3, depth: int = 0):
 
 
 def _cluster_anchors(anchors: list[TextItem], gap: float) -> list[list[TextItem]]:
+    """Anchors of one title block. The gap also scales with the anchors' own text height, because
+    sheets in one file can be drawn at different sizes (a 1:20 detail sheet next to a 1:100 plan)."""
     groups: list[list[TextItem]] = []
     for a in sorted(anchors, key=lambda t: (t.x, t.y)):
         for g in groups:
-            if any(abs(a.x - b.x) < gap and abs(a.y - b.y) < gap for b in g):
+            if any(abs(a.x - b.x) < (gg := max(gap, 30 * max(a.height, b.height)))
+                   and abs(a.y - b.y) < gg for b in g):
                 g.append(a)
                 break
         else:
@@ -213,7 +225,8 @@ def _read_title_block(texts: list[TextItem], anchor_group: list[TextItem], h: fl
     if title_a:
         a = title_a[0]
         below = [t for t in near if a.y - 8 * max(a.height, h) < t.y < a.y - 0.2 * h and t.x > a.x - 3 * h
-                 and not DRGNO_ANCHOR.match(t.text) and len(t.text) > 2]
+                 and not DRGNO_ANCHOR.match(t.text) and not REV_RE.match(t.text.strip()) and len(t.text) > 2
+                 and not re.fullmatch(r"SCALE\s*[:\-.]*.*|N\.?T\.?S\.?", t.text.strip(), re.I)]
         below.sort(key=lambda t: (-t.y, t.x))
         title = " ".join(t.text for t in below[:3])
     drg = ""

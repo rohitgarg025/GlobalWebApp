@@ -48,6 +48,31 @@ Each part does the job it is good at:
 - **Every Claude call is logged** to the job folder (images, prompt, response), so any figure
   can be traced back. Download the logs from `/api/bbs/jobs/{id}/audit.zip` ("Reading log" in the app).
 
+## Foundations (raft, pedestals, footings, pit / STP walls)
+
+Elements `raft`, `pedestals`, `footings` and `walls` (`foundation_run.py`). What can be measured
+from the plan is done in code (`dxf/outline.py`, no Claude):
+
+| What | How |
+|---|---|
+| Sheet kinds | `raft_mesh` (TOP 'n' BOTTOM THRU.), `raft_bottom_extra`, `raft_top_extra`, `raft_section`, `footing_detail`, `foundation_layout`, `wall_detail`, `pedestal_detail` from the title |
+| Raft outline | largest closed shape on a FOOT/RAFT/FDN layer of the through-mesh plan |
+| Lift pits | closed (or 4-point open) shapes on PIT / RCC_WALL / SUMP layers inside the raft; outer face only |
+| Through mesh | legend rows `Raft R/F Thru Top/Bott. @ "X" Dir.  16#@200c/c THRU.` (pit rows likewise) |
+| Mesh bars | each bar line at the spacing is cut by the raft less pits: cover at both ends, edge leg where it meets the raft edge (`raft_edge_leg`), lapped at `raft_lap_d`, grouped into "Part-n" rows by cut length |
+| Coded zones | CODE table (`F  32#@200c/c Layer I + 32#@200c/c Layer II`) + closed shapes holding one code letter; named after the nearest column mark |
+| Pedestals | zones covered by a hatch whose HATCH LEGEND label says PEDESTAL get main bars: run + 2 x (slope over the drop + Ld + 10d) |
+| Footing numbers | F-marks on the foundation (or raft) plan |
+
+Plans drawn once per layer are matched to each other through labels that appear once on both
+copies (`shift_between`). Claude reads the rest: notes (raft depth, cover, laps, typical pedestal
+detail), extra bars drawn as callouts on the extra plans (coded zones are skipped), footing
+details and pit / STP wall sections. A footing seen on the plan with no detail is listed on
+Review Items, not guessed.
+
+Checked against the Sky Port site BBS (Dec 2026, `gbpl_site`): raft through mesh 93.3 t vs
+94.6 t, lift pit meshes 13.8 / 6.4 t vs 14.2 / 6.6 t, pedestal A13 rows equal to the mm.
+
 ## Options worth knowing
 
 | option | what it does |

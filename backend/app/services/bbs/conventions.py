@@ -56,6 +56,24 @@ class Conventions(BaseModel):
     slab_chair_dia: int = 12
     slab_chair_length_mm: float = 1360
 
+    # Foundations (raft, pedestals = coded extra zones / drops under columns, footings, pit walls)
+    foundation_cover_mm: float = 50
+    raft_lap_d: float = 50                     # laps over stock length in raft / pit / footing bars
+    raft_edge_leg: Literal["depth", "fixed"] = "depth"   # depth: leg = D - 2c at a raft edge
+    raft_edge_leg_mm: float = 415              # leg when raft_edge_leg = fixed (also the fallback if D is unknown)
+    raft_depth_mm: float = 0                   # 0 = read from the drawing
+    foundation_ld_d: float = 50                # development length in d for bent pedestal bars
+    pedestal_end_extra_d: float = 10           # + this many d at each end of a pedestal main bar ("Ld + 10d")
+    pedestal_run_deduct_mm: float = 100        # main bar flat run = zone side - this
+    pedestal_count_covers: int = 2             # bars in a zone = floor((W - k*c)/s) + 1
+    pedestal_drop_mm: float = 300              # used when the drawing does not give it (flagged)
+    pedestal_main_dia: int = 16                # used when the typical pedestal detail is not read (flagged)
+    pedestal_main_spacing_mm: float = 200
+    footing_bottom_leg_mm: float = 0           # 0 = D - 2c
+    footing_top_leg_mm: float = 0              # 0 = no legs on the top mesh
+    wall_cover_mm: float = 40
+    wastage_pct: float = 0                     # extra steel added on the Summary sheet
+
     def unit_weight(self, d: int) -> float:
         if self.use_d2_by_162 or d not in self.unit_weights:
             return d * d / 162.0
@@ -75,6 +93,17 @@ PRESETS: dict[str, Conventions] = {
         column_confining_fixed_mm=550,
         beam_cover_mm=30,
         slab_chairs_per_m2=0.65,
+        # foundations, as in the Sky Port site BBS (Dec 2026): raft bars get 415 mm legs at the raft
+        # edge (cut = span - 2c + 2x415), laps 50d, pedestal bars "Ld + 10d" with Ld = 44d,
+        # zone bars counted over the full zone side, footing legs 650 bottom / 276 top, +3% steel
+        raft_edge_leg="fixed",
+        raft_edge_leg_mm=415,
+        foundation_ld_d=44,
+        pedestal_run_deduct_mm=50,
+        pedestal_count_covers=0,
+        footing_bottom_leg_mm=650,
+        footing_top_leg_mm=276,
+        wastage_pct=3,
     ),
 }
 

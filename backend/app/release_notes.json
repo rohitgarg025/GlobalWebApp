@@ -1,9 +1,9 @@
 [
   {
     "date": null,
-    "title": "BBS: drop in DXF drawings, download the BBS in Excel",
+    "title": "BBS: drop in DXF drawings, download the BBS in Excel, foundations included",
     "area": "Bar Bending Schedule",
-    "summary": "The Bar Bending Schedule screen is now one step: add the floor's drawings as DXF, say which floor, and download the BBS in the site format. Claude reads the beam details, slab plans and column schedule; cut lengths, laps, ties and weights are worked out in code. Anything uncertain is listed on the workbook's Review Items sheet.",
+    "summary": "The Bar Bending Schedule screen is now one step: add the floor's drawings as DXF, say which floor, and download the BBS in the site format. Claude reads the beam details, slab plans and column schedule; cut lengths, laps, ties and weights are worked out in code. Anything uncertain is listed on the workbook's Review Items sheet. Foundation drawings work too: raft mesh, lift pits, pedestals and coded extra zones, top and bottom extras, footings and pit/STP walls.",
     "sections": [
       {
         "heading": "What you do",
@@ -13,6 +13,16 @@
           "Pick Site practice (36d column laps, 46d beam laps, 550 mm confining zone, chairs) or IS code defaults, and the floor height.",
           "Press Generate BBS. A large drawing takes several minutes; you can leave the page.",
           "When it is done, see the total steel by element and press Download Excel. Check the Review Items sheet before issuing."
+        ]
+      },
+      {
+        "heading": "Foundations",
+        "points": [
+          "Drop in the raft plans (through mesh, bottom extra, top extra X/Y), the raft section and any footing or pit drawings. Leave Floor empty.",
+          "The raft mesh is cut from the raft outline on the plan: lift pits are left out and get their own mesh, bars get legs at the raft edge and are lapped every 12 m, grouped into parts as on site BBS sheets.",
+          "Extra-bar zones marked with a CODE letter are taken off from the plan and the CODE table; zones hatched as pedestals also get the bent pedestal bars.",
+          "Footing numbers come from the F-marks on the plan. If no footing detail drawing is uploaded, the footings are listed on Review Items instead of being guessed.",
+          "Site practice (Laps & ties: Site practice) uses the Sky Port BBS rules: 415 mm raft edge legs, 50d laps, pedestal bars Ld + 10d with Ld = 44d, and 3% extra steel on the Summary."
         ]
       },
       {

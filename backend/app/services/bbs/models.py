@@ -21,7 +21,9 @@ class SheetInfo(BaseModel):
     drawing_no: str = ""
     revision: str = ""
     date: str = ""
-    kind: Literal["beam_detail", "slab_rf", "column_schedule", "framing_plan", "column_layout", "other"] = "other"
+    kind: Literal["beam_detail", "slab_rf", "column_schedule", "framing_plan", "column_layout",
+                  "raft_mesh", "raft_bottom_extra", "raft_top_extra", "raft_section", "pedestal_detail",
+                  "footing_detail", "foundation_layout", "wall_detail", "other"] = "other"
     kind_source: str = "keywords"
     superseded_by: Optional[str] = None         # id of a later revision of the same drawing
     n_entities: int = 0
@@ -158,6 +160,94 @@ class SheetNotesExtract(BaseModel):
     other_relevant_notes: list[str]
 
 
+# ----------------------------------------------------------------------------- foundations
+class FoundationBarSet(BaseModel):
+    role: Literal["bottom", "top", "extra_bottom", "extra_top", "side", "vertical", "horizontal", "dowel", "tie", "other"]
+    direction: Literal["along_length", "along_width", "vertical", "horizontal", "ring", "other"] = Field(
+        description="Which way the bars run: along_length = parallel to the longer side")
+    dia: int
+    spacing_mm: Optional[int] = Field(description="Spacing if given as dia@spacing, else null")
+    count: Optional[int] = Field(description="Number of bars if given as a count (e.g. 6-16), else null")
+    bar_length_mm: Optional[float] = Field(description="Straight length of one bar only if dimensioned or written, else null")
+    legs: Literal["none", "one", "both"] = Field(description="Bends/legs drawn at the bar ends")
+    leg_mm: Optional[float] = Field(description="Leg length if dimensioned, else null")
+    faces: int = Field(description="Faces or layers this set is on (2 for 'each face' or 'T&B'), else 1")
+    callout: str = Field(description="The text as written, e.g. '12#@150 B/W'")
+
+
+class FootingEntryExtract(BaseModel):
+    marks: list[str] = Field(description="Footing marks sharing this entry, e.g. ['F-2'] or ['F3','F4']")
+    kind: Literal["isolated", "combined", "strip", "pile_cap", "other"]
+    shape: Literal["flat", "sloped", "stepped"]
+    length_mm: float = Field(description="Longer plan side (or running length for a strip footing)")
+    width_mm: float
+    depth_mm: Optional[float] = Field(description="Overall depth D (at the column for sloped footings)")
+    edge_depth_mm: Optional[float] = Field(description="Depth at the edge for sloped footings, else null")
+    bar_sets: list[FoundationBarSet]
+    confidence: Confidence
+    issues: list[str]
+
+
+class FootingSheetExtract(BaseModel):
+    entries: list[FootingEntryExtract]
+    issues: list[str]
+
+
+class WallEntryExtract(BaseModel):
+    name: str = Field(description="Wall as identified on the drawing, e.g. 'Lift pit wall', 'STP wall section P-P'")
+    thickness_mm: float
+    length_mm: float = Field(description="Running length of one such wall (for a pit: the length of this wall)")
+    count: int = Field(description="How many such walls, e.g. '(230X3160)*2' -> 2; 1 if not stated")
+    height_mm: float = Field(description="Height of the wall from the raft/base top to its top")
+    embed_mm: Optional[float] = Field(description="How far verticals go into the raft/base below, if shown")
+    bar_sets: list[FoundationBarSet] = Field(description="Verticals (role vertical), horizontals (role horizontal), ties")
+    confidence: Confidence
+    issues: list[str]
+
+
+class WallSheetExtract(BaseModel):
+    walls: list[WallEntryExtract]
+    issues: list[str]
+
+
+class RaftExtraBar(BaseModel):
+    position: Literal["top", "bottom"]
+    direction: Literal["x", "y"] = Field(description="Direction the bars run (x = horizontal on the sheet)")
+    dia: int
+    spacing_mm: int
+    bar_length_mm: float = Field(description="Length of one bar in mm, from the dimensions of the extra zone")
+    distribution_mm: float = Field(description="Width over which the bars are spread, in mm")
+    anchor_x: float = Field(description="Model x of the middle of the zone / distribution arrow")
+    anchor_y: float
+    label: str = Field(description="Where it is, e.g. 'PA-10 to PB-21' or 'between B-10 & B-14'")
+    length_basis: str
+    confidence: Confidence
+
+
+class RaftExtraTileExtract(BaseModel):
+    bars: list[RaftExtraBar]
+    issues: list[str]
+
+
+class MeshLegendRow(BaseModel):
+    part: Literal["raft", "pit"]
+    direction: Literal["x", "y"]
+    layers: Literal["top", "bottom", "both"]
+    dia: int
+    spacing_mm: int
+
+
+class FoundationNotesExtract(BaseModel):
+    raft_depth_mm: Optional[int] = Field(description="Raft thickness from sections or notes, null if not given")
+    cover_mm: Optional[int] = Field(description="Clear cover to raft / foundation bars, null if not given")
+    lap_d: Optional[float] = Field(description="Lap length in bar diameters for foundation bars if stated, else null")
+    mesh: list[MeshLegendRow] = Field(description="Through (basic) mesh rows of the reinforcement legend")
+    pedestal_drop_mm: Optional[int] = Field(description="Depth of the pedestal / drop below or above the raft, if shown")
+    pedestal_main_dia: Optional[int] = Field(description="Main (bent) bars of the typical pedestal detail, if shown")
+    pedestal_main_spacing_mm: Optional[int]
+    other_relevant_notes: list[str]
+
+
 # ----------------------------------------------------------------------------- output
 class BBSRow(BaseModel):
     desc: str
@@ -175,7 +265,7 @@ class BBSRow(BaseModel):
 
 
 class BBSMember(BaseModel):
-    element: Literal["beam", "column", "slab", "other"]
+    element: Literal["beam", "column", "slab", "raft", "pedestal", "footing", "wall", "other"]
     item: str
     description: str = ""
     dims: str = ""

@@ -125,7 +125,16 @@ class _BbsRunPanelState extends State<BbsRunPanel> {
   final _columnBand = TextEditingController();
   final _subtitle = TextEditingController();
   final _floorHeight = TextEditingController(text: '3200');
-  final Set<String> _elements = {'beams', 'slab', 'columns'};
+  static const _elementChips = [
+    ('beams', 'Beams'),
+    ('slab', 'Slab'),
+    ('columns', 'Columns'),
+    ('raft', 'Raft'),
+    ('pedestals', 'Pedestals'),
+    ('footings', 'Footings'),
+    ('walls', 'Pits & walls'),
+  ];
+  final Set<String> _elements = {for (final (k, _) in _elementChips) k};
   String _preset = 'gbpl_site';
   List<Json> _presets = const [
     {'name': 'gbpl_site', 'label': 'Site practice (GBPL)'},
@@ -208,7 +217,7 @@ class _BbsRunPanelState extends State<BbsRunPanel> {
     if (_files.isEmpty || _elements.isEmpty) return;
     final height = double.tryParse(_floorHeight.text.trim());
     final options = <String, dynamic>{
-      'elements': [for (final e in ['beams', 'slab', 'columns']) if (_elements.contains(e)) e],
+      'elements': [for (final (e, _) in _elementChips) if (_elements.contains(e)) e],
       'conventions_preset': _preset,
       if (height != null && height > 0) 'conventions': {'floor_height_mm': height},
       if (_titleFilter.text.trim().isNotEmpty) 'title_filter': RegExp.escape(_titleFilter.text.trim()),
@@ -274,8 +283,9 @@ class _BbsRunPanelState extends State<BbsRunPanel> {
         if (!archived) ...[
           const SectionTitle(
             'New BBS',
-            subtitle: 'Add the floor\'s drawings as DXF: beam details, slab reinforcement, framing plan and '
-                'the column schedule. Several files can go in one run.',
+            subtitle: 'Add the drawings as DXF: beam details, slab reinforcement, framing plan and the column '
+                'schedule for a floor, or the raft / footing plans and details for the foundation. '
+                'Several files can go in one run.',
           ),
           _dropZone(),
           if (_files.isNotEmpty) _fileList(),
@@ -380,7 +390,7 @@ class _BbsRunPanelState extends State<BbsRunPanel> {
     runSpacing: 16,
     crossAxisAlignment: WrapCrossAlignment.center,
     children: [
-      _field(_titleFilter, 'Floor (as in the sheet titles)', 'e.g. SEVENTH FLOOR'),
+      _field(_titleFilter, 'Floor (as in the sheet titles)', 'e.g. SEVENTH FLOOR; empty for foundations'),
       _field(_columnBand, 'Column storey', 'e.g. 6th floor (band 5TH TO 7TH FLOOR)', width: 320),
       _field(_floorHeight, 'Floor height (mm)', '3200', width: 150, number: true),
       SizedBox(
@@ -400,7 +410,7 @@ class _BbsRunPanelState extends State<BbsRunPanel> {
       Wrap(
         spacing: 8,
         children: [
-          for (final (key, label) in [('beams', 'Beams'), ('slab', 'Slab'), ('columns', 'Columns')])
+          for (final (key, label) in _elementChips)
             FilterChip(
               label: Text(label),
               selected: _elements.contains(key),
@@ -521,7 +531,16 @@ class _BbsRunPanelState extends State<BbsRunPanel> {
   static const kXlsx = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 
   String _label(String element) =>
-      const {'beam': 'Beams', 'slab': 'Slab', 'column': 'Columns'}[element] ?? element;
+      const {
+        'beam': 'Beams',
+        'slab': 'Slab',
+        'column': 'Columns',
+        'raft': 'Raft',
+        'pedestal': 'Pedestals',
+        'footing': 'Footings',
+        'wall': 'Pits & walls',
+      }[element] ??
+      element;
 
   Widget _stat(String label, String value) => Column(
     crossAxisAlignment: CrossAxisAlignment.start,

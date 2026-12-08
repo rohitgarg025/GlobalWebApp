@@ -17,6 +17,9 @@ from .index import DxfIndex
 
 BEAM_MARK = re.compile(r"^\(?\s*(B|RB|PB|TB|LB|CB)\s*-?\s*(\d{1,3}[A-Z]?)\s*\)?$", re.I)
 COL_MARK = re.compile(r"^(C|SC|SW|CW|P)\s*-?\s*(\d{1,3}[A-Z]?)$", re.I)
+# Foundation marks. Tune these to a consultant's drawings: F-2, IF1, CF3, SF-1, PC2 ...
+FOOT_MARK = re.compile(r"^(F|IF|CF|SF|PF|PC|FTG)\s*-?\s*(\d{1,3}[A-Z]?)$", re.I)
+PED_MARK = re.compile(r"^(PD|PED|DP|RP|TP)\s*-?\s*(\d{1,3}[A-Z]?)$", re.I)
 
 
 def norm_mark(prefix: str, num: str) -> str:
@@ -60,6 +63,27 @@ def column_counts(idx: DxfIndex, region, dup_tol: float = 300.0) -> dict[str, in
                 if all(math.dist((t.x, t.y), p) > dup_tol for p in seen[mk]):
                     seen[mk].append((t.x, t.y))
     return {k: len(v) for k, v in seen.items()}
+
+
+def _label_counts(idx: DxfIndex, region, rx: re.Pattern, dup_tol: float) -> dict[str, int]:
+    seen = defaultdict(list)
+    for t in idx.texts_in(*region):
+        for part in re.split(r"[,/&]", t.text):
+            m = rx.match(part.strip())
+            if m:
+                mk = norm_mark(m.group(1), m.group(2))
+                if all(math.dist((t.x, t.y), p) > dup_tol for p in seen[mk]):
+                    seen[mk].append((t.x, t.y))
+    return {k: len(v) for k, v in seen.items()}
+
+
+def footing_counts(idx: DxfIndex, region, dup_tol: float = 300.0) -> dict[str, int]:
+    """One label per footing on a foundation or raft plan (F-2 labelled 15 times = 15 footings)."""
+    return _label_counts(idx, region, FOOT_MARK, dup_tol)
+
+
+def pedestal_counts(idx: DxfIndex, region, dup_tol: float = 300.0) -> dict[str, int]:
+    return _label_counts(idx, region, PED_MARK, dup_tol)
 
 
 def slab_panel_counts(idx: DxfIndex, region) -> dict[str, list[tuple[float, float]]]:

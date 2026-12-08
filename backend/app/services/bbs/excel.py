@@ -22,7 +22,11 @@ HEAD = ["S.No.", "Item", "Discription", "Dimensions", "Nos. of members", "Nos.",
 WID = [6, 16, 36, 14, 9, 6, 8, 6, 10, 9, 9, 9, 9, 9, 9, 9, 9, 10, 44]
 SHEETS = [("beam", "Beam Steel", "BEAM - STEEL BAR BENDING SCHEDULE"),
           ("slab", "Slab Steel", "SLAB - STEEL BAR BENDING SCHEDULE"),
-          ("column", "Column Steel", "COLUMN - STEEL BAR BENDING SCHEDULE")]
+          ("column", "Column Steel", "COLUMN - STEEL BAR BENDING SCHEDULE"),
+          ("raft", "Raft Steel", "RAFT - STEEL BAR BENDING SCHEDULE"),
+          ("pedestal", "Pedestal Steel", "PEDESTAL - STEEL BAR BENDING SCHEDULE"),
+          ("footing", "Footing Steel", "FOOTING - STEEL BAR BENDING SCHEDULE"),
+          ("wall", "Wall Steel", "PIT / STP WALL - STEEL BAR BENDING SCHEDULE")]
 
 
 def _c(ws, r, c, v, bold=False, fill=None, al="center", fmt=None, wrap=False, size=10):
@@ -125,6 +129,18 @@ def write_xlsx(res: BBSResult, conv: Conventions, path: str, subtitle: str = "")
             L = get_column_letter(j)
             _c(s, r, j, f"=SUM({L}6:{L}{r - 1})", bold=True, fill=TOT, fmt="0.000" if j == 11 else "#,##0")
         r += 1
+        if conv.wastage_pct:
+            gt = r - 1
+            _c(s, r, 1, f"{conv.wastage_pct:g}% EXTRA", bold=True, al="left")
+            for j in range(2, 12):
+                L = get_column_letter(j)
+                _c(s, r, j, f"={L}{gt}*{conv.wastage_pct / 100:g}", fmt="0.000" if j == 11 else "#,##0")
+            r += 1
+            _c(s, r, 1, f"TOTAL WITH {conv.wastage_pct:g}% EXTRA", bold=True, fill=TOT, al="left")
+            for j in range(2, 12):
+                L = get_column_letter(j)
+                _c(s, r, j, f"={L}{gt}+{L}{r - 1}", bold=True, fill=TOT, fmt="0.000" if j == 11 else "#,##0")
+            r += 1
     notes = ["Prepared automatically from the DXF (drawing read by Claude, quantities computed by code).",
              f"Conventions: {conv.name}. Unit weights: " + ", ".join(f"{d}={conv.unit_weight(d)}" for d in DIAS[:7]) + " kg/m.",
              "Check every item on 'Review Items' before cutting. Sheets used are listed on 'Sheets'."]

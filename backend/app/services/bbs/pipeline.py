@@ -21,6 +21,7 @@ from .dxf.plan_counts import beam_counts, column_counts, slab_panel_counts
 from .dxf.sheets import find_sheets
 from .dxf.textdump import horizontal_scale
 from .excel import write_xlsx
+from .foundation_run import run_foundations
 from .extract.beams import extract_beam_sheet, find_rows
 from .extract.columns import extract_column_sheets
 from .extract.notes import read_notes
@@ -36,7 +37,8 @@ Progress = Callable[[str, float], None]
 class JobOptions(BaseModel):
     project: str = ""
     subtitle: str = Field("", description="Printed under the sheet headings, e.g. '6TH FLOOR ROOF'")
-    elements: list[Literal["beams", "slab", "columns"]] = ["beams", "slab", "columns"]
+    elements: list[Literal["beams", "slab", "columns", "raft", "pedestals", "footings", "walls"]] = \
+        ["beams", "slab", "columns", "raft", "pedestals", "footings", "walls"]
     sheet_ids: Optional[list[str]] = Field(None, description="Use exactly these sheets (ids from a sheets listing, e.g. cli --sheets-only), e.g. ['F1-S15','F2-S49']")
     title_filter: Optional[str] = Field(None, description="Regex on sheet titles for beam/slab/framing sheets, e.g. 'SEVENTH FLOOR'")
     column_band: str = Field("", description="Which storey of the column schedule, e.g. '6th floor (band 5TH TO 7TH FLOOR)'")
@@ -45,6 +47,7 @@ class JobOptions(BaseModel):
     conventions: dict = Field(default_factory=dict, description="Overrides, e.g. {'floor_height_mm': 3200, 'column_lap_d': 36}")
     beam_counts: dict[str, int] = Field(default_factory=dict, description="Override member counts, e.g. {'B22': 1}")
     column_counts: dict[str, int] = Field(default_factory=dict)
+    footing_counts: dict[str, int] = Field(default_factory=dict, description="Override footing counts, e.g. {'F3': 10}")
     drop_sets_older_than_days: int = 365
 
 
@@ -154,6 +157,15 @@ def estimate(sel: dict[str, list[SheetInfo]], indexes: dict[str, DxfIndex], opt:
             n = len(grid_tiles(indexes[s.id.split("-")[0]], s.bbox))
             calls += n + (1 if k == "slab_rf" else 0)
             img += n
+    fk = {"raft": ["raft_top_extra", "raft_bottom_extra"], "footings": ["footing_detail"], "walls": ["wall_detail", "raft_section"]}
+    for el, kinds in fk.items():
+        if el not in opt.elements:
+            continue
+        for k in kinds:
+            for s in sel.get(k, []):
+                n = len(grid_tiles(indexes[s.id.split("-")[0]], s.bbox))
+                calls += n
+                img += n
     tokens_in = img * 4800 + calls * 14000
     tokens_out = calls * 6000
     return {"claude_calls": calls, "images": img, "est_input_tokens": tokens_in, "est_output_tokens": tokens_out,
@@ -179,7 +191,8 @@ def run(paths: list[str], opt: JobOptions, out_dir: Path, progress: Progress | N
             for mk, v in beam_counts(ix(p), p.bbox).items():
                 counts[mk] = counts.get(mk, 0) + v["count"]
         if not sel.get("framing_plan"):
-            res.review.append(ReviewItem(element="beam", text="No framing plan selected: member counts not available (1 assumed)"))
+            if sel.get("beam_detail"):
+                res.review.append(ReviewItem(element="beam", text="No framing plan selected: member counts not available (1 assumed)"))
         else:
             res.review.append(ReviewItem(element="beam", severity="assumption",
                                          text="Beam counts come from mark labels on the framing plan (end labels of one beam grouped). Confirm: "
@@ -187,7 +200,7 @@ def run(paths: list[str], opt: JobOptions, out_dir: Path, progress: Progress | N
         counts.update({k.upper().replace("-", ""): v for k, v in opt.beam_counts.items()})
         bs = sel.get("beam_detail", [])
         if not bs:
-            res.review.append(ReviewItem(element="beam", text="No beam detail sheet selected"))
+            res.review.append(ReviewItem(element="beam", severity="info", text="No beam detail sheet selected"))
         for k, s in enumerate(bs):
             progress(f"beams: {s.id} {s.title}", 0.15 + 0.35 * k / max(len(bs), 1))
             notes = read_notes(ix(s), s, llm)
@@ -207,7 +220,7 @@ def run(paths: list[str], opt: JobOptions, out_dir: Path, progress: Progress | N
     if "slab" in opt.elements:
         ss = sel.get("slab_rf", [])
         if not ss:
-            res.review.append(ReviewItem(element="slab", text="No slab reinforcement sheet selected"))
+            res.review.append(ReviewItem(element="slab", severity="info", text="No slab reinforcement sheet selected"))
         for k, s in enumerate(ss):
             progress(f"slab: {s.id} {s.title}", 0.5 + 0.2 * k / max(len(ss), 1))
             notes = read_notes(ix(s), s, llm)
@@ -229,7 +242,7 @@ def run(paths: list[str], opt: JobOptions, out_dir: Path, progress: Progress | N
     if "columns" in opt.elements:
         cs = sel.get("column_schedule", [])
         if not cs:
-            res.review.append(ReviewItem(element="column", text="No column schedule sheet selected"))
+            res.review.append(ReviewItem(element="column", severity="info", text="No column schedule sheet selected"))
         else:
             progress(f"columns: {len(cs)} schedule sheet(s)", 0.72)
             if not opt.column_band:
@@ -251,6 +264,10 @@ def run(paths: list[str], opt: JobOptions, out_dir: Path, progress: Progress | N
                                          text=f"Column height {conv.floor_height_mm:.0f} mm, lap {conv.column_lap_d:g}d, confining rule "
                                               f"{conv.column_confining_rule}, ties in joint: {conv.column_ties_in_joint}"))
             (out_dir / "columns.json").write_text(json.dumps([{"sheet": s_, **e.model_dump()} for e, s_ in entries], indent=1))
+
+    # ---------------- foundations
+    if set(opt.elements) & {"raft", "pedestals", "footings", "walls"}:
+        run_foundations(sel, ix, llm, opt, conv, res, out_dir, progress)
 
     res.usage = llm.usage.as_dict()
     progress("writing Excel", 0.95)
@@ -284,4 +301,6 @@ def summarise(res: BBSResult, opt: JobOptions) -> dict:
     return {"totals_kg": {el: {str(d): round(v, 1) for d, v in sorted(dd.items())} | {"total": round(sum(dd.values()), 1)}
                           for el, dd in tot.items()},
             "grand_total_mt": round(sum(sum(dd.values()) for dd in tot.values()) / 1000, 3),
+            "wastage_pct": conv.wastage_pct,
+            "grand_total_with_wastage_mt": round(sum(sum(dd.values()) for dd in tot.values()) * (1 + conv.wastage_pct / 100) / 1000, 3),
             "members": len(res.members), "review_items": len(res.review), "claude_usage": res.usage}

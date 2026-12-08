@@ -58,6 +58,21 @@ SLAB REINFORCEMENT PLANS
 - Panel marks (S1, S11 ...) in circles identify panels; panels with the same mark are identical.
 - Circled numbers or notes give slab thickness; default thickness is in the notes.
 
+FOUNDATIONS (raft, pedestals, footings, pits)
+- A raft is usually drawn once per reinforcement layer: a "TOP 'n' BOTTOM THRU." plan with the
+  basic mesh in a REINFORCEMENT LEGEND ("Raft R/F Thru Top/Bott. @ X Dir.  16#@200c/c THRU."),
+  "BOTTOM EXTRA" and "TOP EXTRA X / Y Dir" plans with extra bars over zones, and section details.
+- "THRU." = through (basic) mesh; "EXTRA" = in addition to the through mesh over the zone shown.
+- Extra zones are given as a bar callout with the zone dimensioned, or as a zone with a CODE
+  letter defined in a CODE table ("F  32#@200c/c Layer I + 32#@200c/c Layer II  BOTTOM EXTRA").
+  Zones between grid lines are described by their grid/column labels ("PA-10 to PB-21").
+- Pedestal = a local thickening of the raft under a column (a drop below the raft and/or a block
+  above it), hatched in plan; typical details show its depth and bent main bars.
+- Footings: a schedule table (mark, L x B x D, bottom and top mesh) or plan + section per mark.
+  "B/W" or "BOTH WAYS" = the same bars in both directions; "T&B" = top and bottom.
+- Pit / STP / retaining walls: sections give thickness, height, vertical and horizontal bars on
+  each face ("EF" = each face), and how the verticals are anchored in the raft/base below.
+
 RULES
 - Never invent. If something is unreadable or ambiguous, say so in `issues` and lower the
   confidence. Prefer leaving a value null over guessing.
@@ -106,4 +121,38 @@ NOTES_TASK = """TASK: This is the full text of a drawing sheet (no image). Extra
 sheets), the slab bar legend (slab sheets), default slab thickness, and the general notes on lap
 length, cover and anything else that changes bar quantities (side-face bars, chairs, extra bars
 under walls, trimmer bars at openings). Empty lists / null where the sheet has none.
+"""
+
+FOUNDATION_NOTES_TASK = """TASK: This is the full text of a raft / foundation drawing sheet (no image). Extract:
+- raft thickness (from section notes or dimensions described in text), cover, lap length in d if stated;
+- the THROUGH mesh rows of the reinforcement legend (raft and lift pit, X and Y, top/bottom/both);
+- the pedestal depth and its main bent bars if a typical pedestal detail is described;
+- other notes that change foundation bar quantities (chairs, bars at openings, dowels).
+Null / empty where the sheet does not say.
+"""
+
+RAFT_EXTRA_TASK = """TASK: Extract every EXTRA bar set of this raft plan ({sheet_title}). Report a set only if the
+middle of its zone / distribution arrow lies inside the CORE region x {core_x0:.0f}..{core_x1:.0f},
+y {core_y0:.0f}..{core_y1:.0f}.
+For each set: top or bottom, direction the bars run, dia and spacing, the length of one bar
+(from the zone's dimensions or extension dimensions; include the stated extensions), the width
+over which the bars are spread, the anchor x/y (middle of the zone), and a label describing where
+it is (grid / column labels it spans). Do not report the through (THRU.) mesh.
+Skip zones marked with a CODE letter: these were taken off already ({skip}).
+"""
+
+FOOTING_TASK = """TASK: From this part of a footing drawing ({sheet_title}), extract every footing (schedule rows or
+detailed plan + section). Only report footings whose mark text lies inside the CORE region
+x {core_x0:.0f}..{core_x1:.0f}, y {core_y0:.0f}..{core_y1:.0f}.
+For each: marks, kind, shape, plan size, depth(s), and every bar set (bottom and top mesh each way,
+extra bars, dowels / column starters) with dia, spacing or count, length only if dimensioned,
+end legs as drawn.
+"""
+
+WALL_TASK = """TASK: From this part of a foundation drawing ({sheet_title}), extract every pit / STP / retaining
+wall that is detailed (sections or schedules). Only report walls whose section title or label lies
+inside the CORE region x {core_x0:.0f}..{core_x1:.0f}, y {core_y0:.0f}..{core_y1:.0f}.
+For each wall: name, thickness, running length of one wall and how many (e.g. '(230X3160)*2'),
+height, embedment of verticals into the raft/base, and its bar sets: verticals and horizontals
+(faces = 2 for each face / EF), ties or links.
 """
