@@ -1,6 +1,42 @@
 [
   {
     "date": null,
+    "title": "Report Transformer: Monthly Progress Report (MPR)",
+    "area": "Report Transformer",
+    "summary": "A new report type builds the whole MPR in one go: pick the month, upload the Resource Reconciliation, Resource Requirement, Stock Report and SRN Report, confirm the project name read from the files, and get one workbook. It has a Summary page, this month's progress against last month's MPR, the Labour, Material Reconciliation, Theoretical Consumption and Bill Master sheets, and the month's Project Schedule progress and hindrances. Only Bill Master shows rates and amounts. Every MPR is kept and can be downloaded again.",
+    "sections": [
+      {
+        "heading": "What you do",
+        "points": [
+          "In Report Transformer, choose Monthly Progress Report (MPR). The month is set to last month; change it if needed.",
+          "Add the four files in their slots. The project name is read from the Resource Reconciliation: tick the box to confirm it. If the project is in the app, its Project Schedule, Hindrance Register and earlier MPRs are used; if not, the MPR is saved under that name. You can also choose a project in the app instead.",
+          "Tick the box confirming the Resource Reconciliation and Stock Report are exported as of the end of the month, then press Generate Report.",
+          "Earlier MPRs for the project are listed under the form, newest month first, each with a download button. MPRs saved before a project was added to the app are picked up once it is."
+        ]
+      },
+      {
+        "heading": "What's in the workbook",
+        "points": [
+          "Summary: labour lines not started, in progress and completed; material used over theoretical; SRNs and contractors billed this month; schedule and hindrance counts; and what needs attention.",
+          "Monthly Progress: DPR, SRN and material quantities up to last month, this month and cumulative, worked out from the project's previous MPR in the app. The first MPR of a project shows cumulative only.",
+          "Schedule Progress: activities from the Project Schedule with planned % by month end, actual % at the start and end of the month, and whether each is behind plan.",
+          "Hindrances: the month's entries from the Hindrance Register.",
+          "The Labour, Material Reconciliation, Theoretical Consumption and Bill Master sheets are the same as the separate reports."
+        ]
+      },
+      {
+        "heading": "Checks before it is made",
+        "points": [
+          "Each file must be the export its slot asks for. Swapped files are named in the message.",
+          "All four files must be for the same project, and the SRN Report must have bills dated in the chosen month and none after it.",
+          "If anything fails, no file is made and every problem is listed under its file.",
+          "Resource Reconciliation rows with no match in the Resource Requirement don't stop the report: they are listed on an extra Unmatched Rows sheet and shown as a warning."
+        ]
+      }
+    ]
+  },
+  {
+    "date": null,
     "title": "Drawing Register: GFC or Advance Copy, delete, and project search",
     "area": "Drawing Register",
     "summary": "Every upload is now marked GFC (good for construction) or Advance Copy, and the mark shows in the register, the drawing panel and the revision history. A wrong revision or a whole drawing can be deleted from the drawing panel. The project picker has a search box.",

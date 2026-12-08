@@ -76,6 +76,7 @@ _POST_BASELINE_TABLES = {
     "bbs_tasks", "bbs_members", "bbs_member_facts", "bbs_requirements", "bbs_runs", "bbs_bars",
     "bbs_corrections", "bbs_llm_calls",
     "pm_progress_entries", "pm_schedule_revisions", "pm_revision_activities",
+    "mpr_reports",
 }
 
 

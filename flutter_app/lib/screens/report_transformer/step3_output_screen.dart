@@ -76,6 +76,10 @@ class _Step3OutputScreenState extends State<Step3OutputScreen> {
                   _buildStepIndicator(3),
                   const SizedBox(height: 28),
                   _buildSuccessBanner(),
+                  if (widget.result.warnings.isNotEmpty) ...[
+                    const SizedBox(height: 12),
+                    _buildWarnings(),
+                  ],
                   const SizedBox(height: 24),
                   Text(
                     '${widget.result.outputFiles.length} Report${widget.result.outputFiles.length > 1 ? 's' : ''} Generated',
@@ -157,6 +161,37 @@ class _Step3OutputScreenState extends State<Step3OutputScreen> {
           ),
         );
       }),
+    );
+  }
+
+  Widget _buildWarnings() {
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: Colors.amber[50],
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: Colors.amber.shade300),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(Icons.warning_amber_rounded, color: Colors.amber[800], size: 20),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                for (final w in widget.result.warnings)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 4),
+                    child: Text(w,
+                        style: TextStyle(fontSize: 13, color: Colors.brown[800])),
+                  ),
+              ],
+            ),
+          ),
+        ],
+      ),
     );
   }
 

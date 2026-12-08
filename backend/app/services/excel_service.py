@@ -10,6 +10,7 @@ from io import BytesIO
 import pandas as pd
 
 from processing.main import excel_transform
+from processing.mpr import MPR_REPORT
 
 # Maps API report_type_id → processing constant string
 REPORT_TYPE_MAP = {
@@ -48,6 +49,8 @@ def _evict_expired_jobs() -> None:
 
 def get_report_label(filename: str) -> str:
     name = Path(filename).stem.lower()
+    if name.startswith("mpr_"):
+        return MPR_REPORT
     if "labour" in name:
         return "Labour Costing Report"
     if "material" in name:
@@ -77,15 +80,34 @@ async def generate_report(
     if not transform_option:
         raise ValueError(f"Unknown report type: {report_type_id}")
 
+    job_id, job_output_dir = new_job()
+
+    # Run the CPU-bound Excel processing in a thread pool
+    try:
+        output_paths = await asyncio.to_thread(
+            _run_transform, file_bytes_list, transform_option, str(job_output_dir)
+        )
+    except Exception:
+        discard_job(job_id)
+        raise
+
+    return job_id, register_outputs(job_id, output_paths)
+
+
+def new_job() -> tuple[str, Path]:
+    """A job id and its (new, empty) output folder."""
     job_id = str(uuid.uuid4())
     job_output_dir = TEMP_BASE / "outputs" / job_id
     job_output_dir.mkdir(parents=True, exist_ok=True)
+    return job_id, job_output_dir
 
-    # Run the CPU-bound Excel processing in a thread pool
-    output_paths = await asyncio.to_thread(
-        _run_transform, file_bytes_list, transform_option, str(job_output_dir)
-    )
 
+def discard_job(job_id: str) -> None:
+    shutil.rmtree(TEMP_BASE / "outputs" / job_id, ignore_errors=True)
+
+
+def register_outputs(job_id: str, output_paths: List[str]) -> list[dict]:
+    """Make a job's files downloadable for JOB_TTL_SECONDS. Returns their output file infos."""
     _evict_expired_jobs()
 
     file_registry: dict[str, str] = {}
@@ -105,7 +127,7 @@ async def generate_report(
         })
 
     _job_registry[job_id] = {"files": file_registry, "created_at": time.time()}
-    return job_id, output_file_infos
+    return output_file_infos
 
 
 def _run_transform(

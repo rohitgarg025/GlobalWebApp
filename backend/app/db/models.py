@@ -217,6 +217,22 @@ class PmHindrance(Base):
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
 
+class MprReport(Base):
+    """One generated Monthly Progress Report (Report Transformer). The workbook is kept on disk
+    and its quantities here, so next month's MPR can show what changed during the month.
+    MPRs of a project not (yet) in the app have no project_id and go by erp_project_name."""
+    __tablename__ = "mpr_reports"
+    id = Column(Integer, primary_key=True)
+    project_id = Column(Integer, ForeignKey("projects.id"), nullable=True)
+    report_month = Column(String, nullable=False)  # YYYY-MM
+    erp_project_name = Column(String, nullable=False)  # Project Name in the ERP exports
+    file_name = Column(String, nullable=False)
+    figures = Column(JSON().with_variant(JSONB(), "postgresql"))  # {"labour": [...], "material": [...]}
+    warnings = Column(JSON().with_variant(JSONB(), "postgresql"))  # [str]
+    created_by = Column(String)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+
 class TakeoffJob(Base):
     """A drawing uploaded for quantity takeoff, and the analysis of one floor."""
     __tablename__ = "takeoff_jobs"
