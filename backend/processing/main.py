@@ -116,7 +116,9 @@ def get_merged_df_with_stock_report(pivot, df_stock_report, stock_cols):
     return pivot
 
 
-def get_labour_sheet(df_list, output_dir=""):
+def prepare_labour_data(df_list):
+    """Labour rows (Resource Type = Service) with derived columns, plus the amount summary.
+    Returns (detail_df, summary_df, project_name). Shared by the Labour Report and the MPR."""
     file_list = get_consolidated_report(df_list)
     df = file_list[0].copy()
     df = df[df['Resource Type'].str.lower() == 'service']
@@ -156,6 +158,11 @@ def get_labour_sheet(df_list, output_dir=""):
     df["Balance Work Amt [Est - Th]"] = df["Est Amt"] - df["Theoritical Work Amt"]
     df["Percentage Work Completed [DPR/Est]*100"] = ((df["DPR Work Qty"] / df["Est Qty"]).where(df["Est Qty"] != 0, 0)) * 100
     df["Work Amt"] = df["DPR Work Qty"] * df["Act Rate"]
+    return df, summary, project_name
+
+
+def get_labour_sheet(df_list, output_dir=""):
+    df, summary, project_name = prepare_labour_data(df_list)
 
     output_path_file = get_output_excel(project_name, "Labour_Report", ".xlsx", output_dir)
     with pd.ExcelWriter(output_path_file, engine='openpyxl') as writer:
@@ -168,7 +175,10 @@ def get_labour_sheet(df_list, output_dir=""):
     return output_path_file
 
 
-def get_material_sheet(df_list, output_dir=""):
+def prepare_material_data(df_list):
+    """Material rows (Resource Type = Material) pivoted by item and joined to the Stock Report.
+    Returns (pivot, material_rows_df, wbs_pivot, project_name). The pivot keeps its 'Total'
+    margin row. Shared by the Material Reconciliation Report and the MPR."""
     file_list = get_consolidated_report(df_list)
     df = file_list[0].copy()
     df = df[df['Resource Type'].str.lower() == 'material']
@@ -237,6 +247,11 @@ def get_material_sheet(df_list, output_dir=""):
         margins=True,
         margins_name="Total"
     ).reset_index()
+    return pivot, df, pivot_activity_wise, project_name
+
+
+def get_material_sheet(df_list, output_dir=""):
+    pivot, df, pivot_activity_wise, project_name = prepare_material_data(df_list)
     output_path = get_output_excel(project_name, "Material_Reconciliation_Report", ".xlsx", output_dir)
     pivot.to_excel(output_path, index=False)
 
@@ -345,7 +360,9 @@ def excel_transform(df_list, transform_option, output_dir=""):
         raise ValueError(f"Invalid transform option: {transform_option}")
 
 
-def theoretical_consumption_sheet(df_list, output_dir=""):
+def prepare_theoretical_data(df_list):
+    """Material rows by activity with the resource coefficient.
+    Returns (df, project_name). Shared by the Theoretical Consumption Report and the MPR."""
     file_list = get_consolidated_report(df_list)
     df = file_list[0].copy()
     df = df[df['Resource Type'].str.lower() == 'material']
@@ -373,6 +390,53 @@ def theoretical_consumption_sheet(df_list, output_dir=""):
     for col in ["Total Qty", "Est Qty", "Theoritical Qty"]:
         df[col] = df[col].round(2)
     df["Resource Coefficient"] = df["Resource Coefficient"].round(6)
+    return df, project_name
+
+
+def write_theoretical_summary(worksheet, df, startrow=START_ROW):
+    """Write the material-wise =SUMIF summary two rows below a detail table that
+    to_excel wrote at `startrow` (0-indexed, so its header is on excel row startrow+1)."""
+    first_data_row = startrow + 2
+    last_data_row = first_data_row + len(df) - 1
+    item_desc_col = get_column_letter(df.columns.get_loc("Item Desc") + 1)
+    th_qty_col = get_column_letter(df.columns.get_loc("Theoritical Qty") + 1)
+    criteria_range = f"${item_desc_col}${first_data_row}:${item_desc_col}${last_data_row}"
+    sum_range = f"${th_qty_col}${first_data_row}:${th_qty_col}${last_data_row}"
+
+    # ── Material-wise summary (two blank rows below the detail table) ──────
+    summary_start = last_data_row + 3
+
+    title_cell = worksheet.cell(row=summary_start, column=1)
+    title_cell.value = 'Material Wise Theoretical Consumption Summary'
+    title_cell.font = Font(name='Arial', size=12, bold=True)
+
+    header_row = summary_start + 1
+    summary_headers = ['Item Desc', 'Resource Unit', 'Total Theoritical Qty']
+    header_fill = PatternFill(start_color='0066CC', end_color='0066CC', fill_type='solid')
+    header_font = Font(name='Arial', size=10, bold=True, color='FFFFFF')
+    header_alignment = Alignment(horizontal='center', vertical='center', wrap_text=True)
+    for col_idx, header in enumerate(summary_headers, start=1):
+        cell = worksheet.cell(row=header_row, column=col_idx)
+        cell.value = header
+        cell.fill = header_fill
+        cell.font = header_font
+        cell.alignment = header_alignment
+
+    # One summary row per material with a live =SUMIF formula; the criteria
+    # references the Item Desc cell of the summary row itself, so clicking
+    # the total in Excel highlights the detail ranges it draws from.
+    write_row = header_row + 1
+    for item_desc, group in df.groupby("Item Desc", sort=True):
+        worksheet.cell(row=write_row, column=1).value = item_desc
+        worksheet.cell(row=write_row, column=2).value = group["Resource Unit"].iloc[0]
+        worksheet.cell(row=write_row, column=3).value = (
+            f"=SUMIF({criteria_range},A{write_row},{sum_range})"
+        )
+        write_row += 1
+
+
+def theoretical_consumption_sheet(df_list, output_dir=""):
+    df, project_name = prepare_theoretical_data(df_list)
 
     sheet_name = 'Theoretical Consumption'
     output_path_file = get_output_excel(project_name, "Theoretical_Consumption_Report", ".xlsx", output_dir)
@@ -380,48 +444,7 @@ def theoretical_consumption_sheet(df_list, output_dir=""):
     with pd.ExcelWriter(output_path_file, engine='openpyxl') as writer:
         df.to_excel(writer, index=False, sheet_name=sheet_name, startrow=START_ROW)
         format_excel_with_headers(writer, sheet_name, df, THEORETICAL_CONSUMPTION_REPORT, project_name)
-
-        worksheet = writer.sheets[sheet_name]
-
-        # Detail data occupies rows first_data_row .. last_data_row (1-indexed);
-        # to_excel(startrow=START_ROW) puts the header on excel row START_ROW+1.
-        first_data_row = START_ROW + 2
-        last_data_row = first_data_row + len(df) - 1
-        item_desc_col = get_column_letter(df.columns.get_loc("Item Desc") + 1)
-        th_qty_col = get_column_letter(df.columns.get_loc("Theoritical Qty") + 1)
-        criteria_range = f"${item_desc_col}${first_data_row}:${item_desc_col}${last_data_row}"
-        sum_range = f"${th_qty_col}${first_data_row}:${th_qty_col}${last_data_row}"
-
-        # ── Material-wise summary (two blank rows below the detail table) ──────
-        summary_start = last_data_row + 3
-
-        title_cell = worksheet.cell(row=summary_start, column=1)
-        title_cell.value = 'Material Wise Theoretical Consumption Summary'
-        title_cell.font = Font(name='Arial', size=12, bold=True)
-
-        header_row = summary_start + 1
-        summary_headers = ['Item Desc', 'Resource Unit', 'Total Theoritical Qty']
-        header_fill = PatternFill(start_color='0066CC', end_color='0066CC', fill_type='solid')
-        header_font = Font(name='Arial', size=10, bold=True, color='FFFFFF')
-        header_alignment = Alignment(horizontal='center', vertical='center', wrap_text=True)
-        for col_idx, header in enumerate(summary_headers, start=1):
-            cell = worksheet.cell(row=header_row, column=col_idx)
-            cell.value = header
-            cell.fill = header_fill
-            cell.font = header_font
-            cell.alignment = header_alignment
-
-        # One summary row per material with a live =SUMIF formula; the criteria
-        # references the Item Desc cell of the summary row itself, so clicking
-        # the total in Excel highlights the detail ranges it draws from.
-        write_row = header_row + 1
-        for item_desc, group in df.groupby("Item Desc", sort=True):
-            worksheet.cell(row=write_row, column=1).value = item_desc
-            worksheet.cell(row=write_row, column=2).value = group["Resource Unit"].iloc[0]
-            worksheet.cell(row=write_row, column=3).value = (
-                f"=SUMIF({criteria_range},A{write_row},{sum_range})"
-            )
-            write_row += 1
+        write_theoretical_summary(writer.sheets[sheet_name], df, START_ROW)
 
     print(f"Theoretical Consumption Report generated: {output_path_file}")
     return output_path_file
@@ -647,14 +670,11 @@ def _parse_srn_export(raw):
     return df
 
 
-def bill_master_report_sheet(df_list, output_dir=""):
-    """Contractor-wise billing matrix built from a raw SRN Report export."""
-    df = _parse_srn_export(df_list[0].copy())
-    df = df[df['Contractor Name'].notna()]
-
-    project_name = None
-    if 'Project Name' in df.columns and df['Project Name'].notna().any():
-        project_name = df['Project Name'].dropna().iloc[0]
+def write_bill_master_sheet(ws, srn_df, band_row=5):
+    """Write the contractor-wise billing matrix into worksheet `ws`, its two-row header
+    band starting at `band_row`. `srn_df` is a parsed SRN export (_parse_srn_export).
+    The caller writes any title rows above band_row. Shared by Bill Master and the MPR."""
+    df = srn_df[srn_df['Contractor Name'].notna()]
 
     pivot = df.pivot_table(
         index=['Group', 'Particulars', 'Unit'],
@@ -669,13 +689,6 @@ def bill_master_report_sheet(df_list, output_dir=""):
 
     pivot = pivot.sort_index()
     row_keys = list(pivot.index)
-
-    output_path_file = get_output_excel(project_name, "Bill_Master_Report", ".xlsx", output_dir)
-
-    from openpyxl import Workbook
-    wb = Workbook()
-    ws = wb.active
-    ws.title = 'Bill Master'
 
     # ── Styles ───────────────────────────────────────────────────────────────
     band_fill = PatternFill(start_color='0066CC', end_color='0066CC', fill_type='solid')
@@ -693,18 +706,8 @@ def bill_master_report_sheet(df_list, output_dir=""):
     border = Border(left=thin, right=thin, top=thin, bottom=thin)
     NUM_FMT = '#,##0.00'
 
-    # ── Report header ────────────────────────────────────────────────────────
-    ws['A1'] = f'Report Type : {BILL_MASTER_REPORT}'
-    ws['A1'].font = Font(name='Arial', size=14, bold=True)
-    if project_name:
-        ws['A2'] = f'Project Name : {project_name}'
-        ws['A2'].font = Font(name='Arial', size=11, bold=True)
-    ws['A3'] = f'Generated on: {datetime.now().strftime("%Y-%m-%d %H:%M:%S")}'
-    ws['A3'].font = Font(name='Arial', size=9, italic=True)
-
-    band_row = 5
-    sub_row = 6
-    first_data_row = 7
+    sub_row = band_row + 1
+    first_data_row = band_row + 2
 
     # ── Header band: index headers merged vertically ─────────────────────────
     for col_idx, header in enumerate(index_headers, start=1):
@@ -834,6 +837,34 @@ def bill_master_report_sheet(df_list, output_dir=""):
             col_letter = get_column_letter(len(index_headers) + 1 + block_no * 3 + offset)
             ws.column_dimensions[col_letter].width = 14
     ws.row_dimensions[band_row].height = 30
+
+
+def bill_master_report_sheet(df_list, output_dir=""):
+    """Contractor-wise billing matrix built from a raw SRN Report export."""
+    srn_df = _parse_srn_export(df_list[0].copy())
+    df = srn_df[srn_df['Contractor Name'].notna()]
+
+    project_name = None
+    if 'Project Name' in df.columns and df['Project Name'].notna().any():
+        project_name = df['Project Name'].dropna().iloc[0]
+
+    output_path_file = get_output_excel(project_name, "Bill_Master_Report", ".xlsx", output_dir)
+
+    from openpyxl import Workbook
+    wb = Workbook()
+    ws = wb.active
+    ws.title = 'Bill Master'
+
+    # ── Report header ────────────────────────────────────────────────────────
+    ws['A1'] = f'Report Type : {BILL_MASTER_REPORT}'
+    ws['A1'].font = Font(name='Arial', size=14, bold=True)
+    if project_name:
+        ws['A2'] = f'Project Name : {project_name}'
+        ws['A2'].font = Font(name='Arial', size=11, bold=True)
+    ws['A3'] = f'Generated on: {datetime.now().strftime("%Y-%m-%d %H:%M:%S")}'
+    ws['A3'].font = Font(name='Arial', size=9, italic=True)
+
+    write_bill_master_sheet(ws, srn_df, band_row=5)
 
     wb.save(output_path_file)
     print(f"Bill Master Report generated: {output_path_file}")

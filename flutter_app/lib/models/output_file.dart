@@ -34,11 +34,15 @@ class GenerateReportResult {
   final String jobId;
   final String status;
   final List<OutputFile> outputFiles;
+  /// Problems that didn't stop the report but the user should see (e.g. MPR
+  /// rows that are only on its Unmatched Rows sheet).
+  final List<String> warnings;
 
   const GenerateReportResult({
     required this.jobId,
     required this.status,
     required this.outputFiles,
+    this.warnings = const [],
   });
 
   factory GenerateReportResult.fromJson(Map<String, dynamic> json) {
@@ -48,6 +52,7 @@ class GenerateReportResult {
       outputFiles: (json['output_files'] as List)
           .map((e) => OutputFile.fromJson(e as Map<String, dynamic>))
           .toList(),
+      warnings: List<String>.from(json['warnings'] as List? ?? const []),
     );
   }
 }

@@ -10,6 +10,10 @@ class ReportTypeInfo(BaseModel):
     input_file_labels: List[str]
     supports_multiple_projects: bool = False
     files_per_project: Optional[int] = None
+    # The user also picks a month (YYYY-MM) and confirms the exports are as of its end.
+    requires_month: bool = False
+    # The user also picks the app project; its schedule, hindrances and earlier reports are used.
+    requires_project: bool = False
 
 
 class ReportTypesResponse(BaseModel):
@@ -28,6 +32,8 @@ class GenerateReportResponse(BaseModel):
     job_id: str
     status: str
     output_files: List[OutputFile]
+    # Problems that didn't stop the report but the user should know about.
+    warnings: List[str] = []
 
 
 class HealthResponse(BaseModel):
