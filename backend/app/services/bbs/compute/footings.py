@@ -14,6 +14,8 @@ def _norm(mk: str) -> str:
 
 
 def spread(width: float, spacing: float, cover: float) -> int:
+    if not spacing or spacing <= 0:
+        return 0
     return math.floor(max(width - 2 * cover, 0) / spacing + 1e-6) + 1
 
 
@@ -30,6 +32,10 @@ def footing_members(entries: list[tuple[FootingEntryExtract, str]], counts: dict
     members, review = [], []
     c = conv.foundation_cover_mm
     for e, sheet_id in entries:
+        if not e.marks:
+            review.append(ReviewItem(element="footing", ref=sheet_id,
+                                     text=f"A {e.length_mm:.0f}x{e.width_mm:.0f} footing was read without a mark - not taken off"))
+            continue
         marks = [_norm(x) for x in e.marks]
         item = "/".join(marks)
         got = {mk: counts.get(mk) for mk in marks}

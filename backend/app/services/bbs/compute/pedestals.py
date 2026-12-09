@@ -15,6 +15,8 @@ from .common import m
 
 
 def zone_count(width: float, spacing: float, conv: Conventions) -> int:
+    if not spacing or spacing <= 0:
+        return 0
     k = conv.pedestal_count_covers
     return math.floor(max(width - k * conv.foundation_cover_mm, 0) / spacing + 1e-6) + 1
 

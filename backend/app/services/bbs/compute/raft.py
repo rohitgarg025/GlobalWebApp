@@ -138,6 +138,10 @@ def extra_members(bars, element_label: str, conv: Conventions, sheet_id: str = "
     for label, bs in sorted(groups.items()):
         rows: list[BBSRow] = []
         for b in bs:
+            if b.spacing_mm <= 0 or b.bar_length_mm <= 0 or b.distribution_mm <= 0:
+                review.append(ReviewItem(element="raft", ref=sheet_id,
+                                         text=f"{element_label} {label}: {b.dia}@{b.spacing_mm} read without a usable spacing, length or width - skipped"))
+                continue
             n = math.floor(b.distribution_mm / b.spacing_mm + 1e-6) + 1
             rows += straight_rows(f"{b.position.title()} extra {b.dia}@{b.spacing_mm} c/c ({'Hz' if b.direction == 'x' else 'Vert'})",
                                   n, b.dia, b.bar_length_mm, conv, conv.raft_lap_d, remark=b.length_basis)

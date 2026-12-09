@@ -35,8 +35,8 @@ def beam_members(lines: list[BeamLineExtract], legend: list[StirrupLegendEntry],
     leg = {_norm(e.code): e for e in legend}
     members, review = [], []
     for line in sorted(lines, key=lambda l: (-round(l.label_y / 1000), l.label_x)):
-        marks = [_norm(x) for x in line.marks]
-        item = "-".join(marks)
+        marks = [_norm(x) for x in line.marks] or [_norm(sp.mark) for sp in line.spans if sp.mark]
+        item = "-".join(marks) or "UNMARKED"
         if line.deleted:
             review.append(ReviewItem(element="beam", severity="info", text=f"{item}: marked deleted on the drawing - not included", ref=sheet_id))
             continue

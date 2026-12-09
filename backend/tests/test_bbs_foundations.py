@@ -220,3 +220,25 @@ class SyntheticRaftTests(unittest.TestCase):
         self.assertLess(abs(summ["totals_kg"]["raft"]["16"] - rough) / rough, 0.1)
         self.assertEqual(summ["wastage_pct"], 3)
         self.assertTrue(math.isclose(summ["grand_total_with_wastage_mt"], summ["grand_total_mt"] * 1.03, rel_tol=1e-3))
+
+
+class UnmarkedEntryTests(unittest.TestCase):
+    """Claude can return a schedule entry without a mark (production run, Dec 2026: 'list index out of range')."""
+
+    def test_unmarked_column_entry_is_reported_not_fatal(self):
+        from app.services.bbs.compute.columns import column_members
+        from app.services.bbs.models import BarGroup, ColumnEntryExtract
+        e = ColumnEntryExtract(marks=[], shape="wall", b_mm=230, d_mm=1200, bars=[BarGroup(count=8, dia=16)], bars_along_b=None,
+                               bars_along_d=None, tie_legend_id=None, tie_text="8@150", band_label="FDN TO B3", confidence="medium", issues=[])
+        ok = ColumnEntryExtract(marks=["C1"], shape="rectangular", b_mm=450, d_mm=750, bars=[BarGroup(count=12, dia=20)], bars_along_b=None,
+                                bars_along_d=None, tie_legend_id=None, tie_text="8@150", band_label="FDN TO B3", confidence="high", issues=[])
+        mems, rv = column_members([(e, "S1"), (ok, "S1")], {}, {}, SITE)
+        self.assertEqual([m.item for m in mems], ["C1"])
+        self.assertTrue(any("without a mark" in r.text for r in rv))
+
+    def test_unmarked_footing_is_reported_not_fatal(self):
+        e = FootingEntryExtract(marks=[], kind="isolated", shape="flat", length_mm=2400, width_mm=2400, depth_mm=600,
+                                edge_depth_mm=None, bar_sets=[], confidence="low", issues=[])
+        mems, rv = footing_members([(e, "S1")], {}, SITE)
+        self.assertEqual(mems, [])
+        self.assertTrue(any("without a mark" in r.text for r in rv))
