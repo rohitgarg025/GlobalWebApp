@@ -242,3 +242,23 @@ class UnmarkedEntryTests(unittest.TestCase):
         mems, rv = footing_members([(e, "S1")], {}, SITE)
         self.assertEqual(mems, [])
         self.assertTrue(any("without a mark" in r.text for r in rv))
+
+
+class SkyPortCalibrationTests(unittest.TestCase):
+    """Rules from the first production run on Sky Port (Dec 2026)."""
+
+    def test_grid_style_column_marks(self):
+        from app.services.bbs.dxf.plan_counts import COL_MARK
+        for mk in ("A-13", "B-2", "PA-10", "PB-6", "C12", "SW-1"):
+            self.assertTrue(COL_MARK.match(mk), mk)
+        for mk in ("F-2", "S11", "FTG-1"):
+            self.assertFalse(COL_MARK.match(mk), mk)
+
+    def test_wall_without_size_is_reported_not_negative(self):
+        sets = [FoundationBarSet(role="vertical", direction="vertical", dia=16, spacing_mm=150, count=None, bar_length_mm=None,
+                                 legs="none", leg_mm=None, faces=2, callout="16#@150")]
+        w = WallEntryExtract(name="Retaining wall section Z-Z", thickness_mm=0, length_mm=0, count=1, height_mm=0, embed_mm=None,
+                             bar_sets=sets, confidence="low", issues=[])
+        mems, rv = wall_members([(w, "S1")], SITE)
+        self.assertEqual(mems, [])
+        self.assertTrue(any("size not read" in r.text for r in rv))

@@ -103,6 +103,11 @@ def wall_members(walls: list[tuple[WallEntryExtract, str]], conv: Conventions) -
     c = conv.wall_cover_mm
     for w, sheet_id in walls:
         item = w.name.upper()
+        if w.thickness_mm <= 0 or w.length_mm <= 0 or w.height_mm <= 0:
+            review.append(ReviewItem(element="wall", ref=sheet_id,
+                                     text=f"{item}: size not read (t={w.thickness_mm:.0f}, length={w.length_mm:.0f}, "
+                                          f"height={w.height_mm:.0f}) - not taken off"))
+            continue
         if w.confidence == "low":
             review.append(ReviewItem(element="wall", text=f"{item}: low-confidence read - check", ref=sheet_id))
         review += [ReviewItem(element="wall", text=f"{item}: {i}", ref=sheet_id) for i in w.issues]
