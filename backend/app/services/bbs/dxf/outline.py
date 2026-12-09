@@ -284,6 +284,14 @@ def coded_zones(idx: DxfIndex, box, codes: dict[str, list], outline: Polygon | N
             continue
         seen.append(g)
         zones.append(Zone(poly=g, code=codes_in.pop(), name=name, width=bx[2] - bx[0], height=bx[3] - bx[1]))
+    # code letters on the plan that no closed shape holds (the code table itself sits beside the plan)
+    for t in (letters if outline is not None else []):
+        if not outline.buffer(500).contains(Point(t.x, t.y)):
+            continue
+        if not any(z.poly.buffer(150).contains(Point(t.x, t.y)) for z in zones):
+            near = min(marks, key=lambda m_: math.dist((m_.x, m_.y), (t.x, t.y)), default=None)
+            where = f" near {near.text.strip().upper()}" if near else ""
+            notes.append(f"Code {t.text.strip().upper()}{where}: zone not drawn as a closed shape - not taken off")
     return zones, list(dict.fromkeys(notes))
 
 

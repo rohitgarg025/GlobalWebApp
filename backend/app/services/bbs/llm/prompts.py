@@ -99,7 +99,12 @@ COLUMN_TASK = """TASK: From this part of a column schedule, extract every column
 floor band that applies to: {band_hint}.
 If the band label in the drawing is worded differently (e.g. "5TH TO 7TH FLOOR" covers the
 6th floor), use the band that contains the requested floor and write its label in band_label.
-Also extract the tie legend table if it is visible in this region (empty list if not).
+Also extract the tie legend if it is visible in this region (empty list if not). Tie types are
+often drawn as sketches instead of a table, e.g. "DETAIL A" / "TIE DETAIL-A" with ring and link
+callouts ("8# RINGS @100 c/c", "8#@150 MIDDLE"): report each such detail as a legend entry with
+legend_id = its letter or number, and give the cell's tie_legend_id as that same letter.
+Section sizes are often given only as DIMENSION values on the section sketch: read b_mm and d_mm
+from those dimensions when no "BxD" text is written.
 List the band labels you can see in band_labels_seen.
 Only report entries whose mark text lies inside the CORE region x {core_x0:.0f}..{core_x1:.0f},
 y {core_y0:.0f}..{core_y1:.0f}.

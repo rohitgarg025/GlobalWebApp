@@ -7,6 +7,8 @@ import json
 import re
 from pathlib import Path
 
+from shapely.geometry import Point
+
 from .compute.footings import footing_members, missing_footings, wall_members
 from .compute.pedestals import pedestal_members
 from .compute.raft import extra_members, raft_members
@@ -81,6 +83,17 @@ def run_foundations(sel, ix, llm, opt, conv: Conventions, res: BBSResult, out_di
                 skip = sorted(O.code_table(ix(s), s.bbox))
             bars, issues = extract_raft_extras(ix(s), s, llm, skip)
             label = "Bottom extra" if s.kind == "raft_bottom_extra" else "Top extra"
+            # typical details (pedestal sections etc.) are drawn beside the plan: their bars are not plan zones
+            if geo and geo.outline is not None and ms is not None and ms.id.split("-")[0] == s.id.split("-")[0]:
+                off = O.shift_between(ix(s), ms.bbox, s.bbox)
+                if off:
+                    raft_here = O.moved(geo.outline, off).buffer(1000)
+                    outside = [b for b in bars if not raft_here.contains(Point(b.anchor_x, b.anchor_y))]
+                    if outside:
+                        bars = [b for b in bars if b not in outside]
+                        rv.append(ReviewItem(element="raft", severity="info", ref=s.id,
+                                             text=f"{label}: {len(outside)} bar set(s) read outside the raft plan (typical details) left out: "
+                                                  + "; ".join(sorted({f'{b.dia}@{b.spacing_mm} {b.label}'[:60] for b in outside}))[:400]))
             mems, r = extra_members(bars, label, conv, s.id)
             res.members += mems
             rv += r + [ReviewItem(element="raft", text=i, ref=s.id) for i in issues]
