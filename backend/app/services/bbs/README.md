@@ -73,6 +73,22 @@ Review Items, not guessed.
 Checked against the Sky Port site BBS (Dec 2026, `gbpl_site`): raft through mesh 93.3 t vs
 94.6 t, lift pit meshes 13.8 / 6.4 t vs 14.2 / 6.6 t, pedestal A13 rows equal to the mm.
 
+## Any member, and the Coverage sheet
+
+Sheets no specialised reader covers (sections, pit / wall / stair / tank details, general sheets)
+are read by the any-member reader (`extract/generic.py`, element `others`): Claude returns
+every bar set with its member, shape and dimensions; `compute/shapes.py` turns shapes into cut
+lengths (straight, L, U, crank, ring, link, 180-degree hook, spiral) and `compute/generic.py` into
+rows. Member numbers come from the drawing ("TYP. FOR 12 NOS"), else from plan labels, else 1
+(flagged).
+
+`coverage.py` lists every bar callout on the drawing (`dxf/details.py`) and whether it was taken
+off: readers that report where they read (raft extras, any-member) are matched callout by
+callout; schedule and legend readers cover their sheet. The workbook's Coverage sheet shows it.
+
+`python -m app.services.bbs.benchmark BBS.xlsx site.json` scores a workbook against a site BBS
+(tonnes per element and dia); keep drawings and site files outside the repository.
+
 ## Options worth knowing
 
 | option | what it does |

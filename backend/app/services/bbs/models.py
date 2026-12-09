@@ -248,6 +248,35 @@ class FoundationNotesExtract(BaseModel):
     other_relevant_notes: list[str]
 
 
+# ----------------------------------------------------------------------------- any member
+class GenericBarSet(BaseModel):
+    member_type: str = Field(description="What the member is, in plain words: 'staircase flight', 'lift pit wall', "
+                                          "'water tank wall', 'pile cap', 'lintel', 'retaining wall', 'chajja', ...")
+    member_mark: str = Field(description="Mark or name of the member as written (e.g. 'ST-1', 'SECTION 4-4'); '' if none")
+    members_count: Optional[int] = Field(description="How many such members if the drawing says so ('TYP. FOR 12 NOS', '*2'); else null")
+    detail_title: str = Field(description="Title of the detail this set is drawn in, e.g. 'SECTION Z-Z'")
+    dia: int
+    shape: Literal["straight", "l_bar", "u_bar", "crank", "ring", "link", "hook_180", "spiral", "other"]
+    a_mm: Optional[float] = Field(description="Main length / first side / helix dia, from dimensions; null if not shown")
+    b_mm: Optional[float] = Field(description="Second side / leg / crank height / pitch; null if none")
+    c_mm: Optional[float] = Field(description="Third side (second leg of a U) / number of cranks / spiral height; null if none")
+    bar_length_mm: Optional[float] = Field(description="Total straight length of one bar if written or dimensioned, else null")
+    count: Optional[int] = Field(description="Number of bars per member if given as a count ('6-16#'), else null")
+    spacing_mm: Optional[int] = Field(description="Spacing if given as dia@spacing, else null")
+    distribution_mm: Optional[float] = Field(description="Length over which spaced bars are spread (wall length, flight width...), else null")
+    faces: int = Field(description="Faces / layers the set is on: 2 for 'each face', 'EF', 'T&B'; else 1")
+    callout: str = Field(description="The bar text as written")
+    anchor_x: float = Field(description="Model x of the callout text (from the dump)")
+    anchor_y: float
+    confidence: Confidence
+
+
+class GenericTileExtract(BaseModel):
+    bar_sets: list[GenericBarSet]
+    not_taken_off: list[str] = Field(description="Bar callouts you saw but could not turn into a bar set, and why "
+                                                 "(e.g. 'typical detail, no quantity', 'length not dimensioned')")
+
+
 # ----------------------------------------------------------------------------- output
 class BBSRow(BaseModel):
     desc: str
@@ -289,3 +318,4 @@ class BBSResult(BaseModel):
     members: list[BBSMember] = Field(default_factory=list)
     review: list[ReviewItem] = Field(default_factory=list)
     usage: dict = Field(default_factory=dict)
+    coverage: list[dict] = Field(default_factory=list)   # per sheet: callouts, matched, missed

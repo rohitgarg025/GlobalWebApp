@@ -161,3 +161,17 @@ For each wall: name, thickness, running length of one wall and how many (e.g. '(
 height, embedment of verticals into the raft/base, and its bar sets: verticals and horizontals
 (faces = 2 for each face / EF), ties or links.
 """
+
+GENERIC_TASK = """TASK: This is part of a structural drawing sheet ({sheet_title}). Take off EVERY reinforcement
+bar set drawn or written in the CORE region x {core_x0:.0f}..{core_x1:.0f}, y {core_y0:.0f}..{core_y1:.0f}
+(report a set only if its callout text lies inside the CORE), whatever the member: walls, pits, tanks,
+stairs (flights, landings, waist slabs), pile caps, lintels, chajjas, parapets, ramps, dowels / starter
+bars, chairs, trimmer bars, beams or slabs shown in sections, and anything else.
+For each set: the member it belongs to, its mark, how many such members if stated, the detail title,
+dia, bar shape and its dimensions in mm from the dimension values (a = main length, b = leg / second
+side, c = second leg), the count or the spacing and the length over which bars are spread, faces
+(2 for each face / EF / T&B), the callout text as written and its x/y from the dump.
+Do not report bars of the main raft mesh, coded raft extra zones, or column schedule tables: other
+readers take those off. If a callout cannot become a bar set (a typical detail without quantities,
+a length that is not dimensioned), list it in not_taken_off with the reason. Never invent lengths.
+"""

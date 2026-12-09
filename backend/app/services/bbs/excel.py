@@ -26,7 +26,8 @@ SHEETS = [("beam", "Beam Steel", "BEAM - STEEL BAR BENDING SCHEDULE"),
           ("raft", "Raft Steel", "RAFT - STEEL BAR BENDING SCHEDULE"),
           ("pedestal", "Pedestal Steel", "PEDESTAL - STEEL BAR BENDING SCHEDULE"),
           ("footing", "Footing Steel", "FOOTING - STEEL BAR BENDING SCHEDULE"),
-          ("wall", "Wall Steel", "PIT / STP WALL - STEEL BAR BENDING SCHEDULE")]
+          ("wall", "Wall Steel", "PIT / STP WALL - STEEL BAR BENDING SCHEDULE"),
+          ("other", "Other Members", "OTHER MEMBERS - STEEL BAR BENDING SCHEDULE")]
 
 
 def _c(ws, r, c, v, bold=False, fill=None, al="center", fmt=None, wrap=False, size=10):
@@ -162,6 +163,31 @@ def write_xlsx(res: BBSResult, conv: Conventions, path: str, subtitle: str = "")
         _c(rv, k + 1, 3, it.severity, al="left")
         _c(rv, k + 1, 4, it.text, al="left", wrap=True)
         _c(rv, k + 1, 5, it.ref)
+    # ---------------- coverage: every bar callout taken off or listed
+    cv = wb.create_sheet("Coverage")
+    for col, w in zip("ABCDEFGH", (8, 18, 44, 26, 10, 10, 12, 60)):
+        cv.column_dimensions[col].width = w
+    for i, h in enumerate(["Sheet", "Kind", "Title", "Read by", "Callouts", "Taken off", "Not taken off", "Note"], 1):
+        _c(cv, 1, i, h, bold=True, fill=HDR)
+    r = 2
+    for row in res.coverage:
+        for i, v in enumerate([row["sheet"], row["kind"], row["title"], row["reader"], row["callouts"], row["matched"],
+                               len(row["missed"]), row["note"]], 1):
+            _c(cv, r, i, v, al="left", fill=(TOT if row["missed"] else None))
+        r += 1
+    r += 1
+    _c(cv, r, 1, "Bar callouts not taken off", bold=True, fill=HDR, al="left")
+    cv.merge_cells(start_row=r, start_column=1, end_row=r, end_column=4)
+    r += 1
+    for i, h in enumerate(["Sheet", "Callout", "Nearest detail title", "x", "y"], 1):
+        _c(cv, r, i, h, bold=True, fill=HDR)
+    r += 1
+    for row in res.coverage:
+        for text, title, x, y in row["missed"]:
+            for i, v in enumerate([row["sheet"], text, title, round(x), round(y)], 1):
+                _c(cv, r, i, v, al="left")
+            r += 1
+
     sh = wb.create_sheet("Sheets")
     for col, w in zip("ABCDEFGH", (6, 16, 60, 30, 6, 12, 14, 14)):
         sh.column_dimensions[col].width = w
