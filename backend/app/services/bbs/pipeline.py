@@ -275,7 +275,8 @@ def run(paths: list[str], opt: JobOptions, out_dir: Path, progress: Progress | N
 
     # ---------------- coverage: every bar callout taken off or listed
     els = set(opt.elements) | ({"others"} if "walls" in opt.elements else set())
-    res.coverage = build_coverage(sheets, {s.id for v in sel.values() for s in v}, indexes, els, anchors)
+    res.coverage = build_coverage(sheets, {s.id for v in sel.values() for s in v}, indexes, els, anchors,
+                                  produced={m_.sheet_id for m_ in res.members})
     missed = sum(len(r["missed"]) for r in res.coverage)
     if missed:
         res.review.append(ReviewItem(element="general", text=f"{missed} bar callout(s) on the drawing were not taken off - see the Coverage sheet"))

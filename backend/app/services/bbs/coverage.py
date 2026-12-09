@@ -18,7 +18,9 @@ READER = {
 PLANS = {"framing_plan", "column_layout", "foundation_layout"}
 
 
-def build_coverage(sheets, selected_ids: set[str], indexes, elements: set[str], anchors: dict[str, list]) -> list[dict]:
+def build_coverage(sheets, selected_ids: set[str], indexes, elements: set[str], anchors: dict[str, list],
+                   produced: set[str] | None = None) -> list[dict]:
+    """produced: ids of the sheets that members were taken off from."""
     rows = []
     for s in sheets:
         idx = indexes[s.id.split("-")[0]]
@@ -36,6 +38,11 @@ def build_coverage(sheets, selected_ids: set[str], indexes, elements: set[str], 
                          "matched": 0, "missed": [(c.text, c.title, c.x, c.y) for c in calls], "note": why})
             continue
         pts = anchors.get(s.id)
+        if pts is None and produced is not None and s.id not in produced:
+            rows.append({"sheet": s.id, "kind": s.kind, "title": s.title, "reader": reader, "callouts": len(calls),
+                         "matched": 0, "missed": [(c.text, c.title, c.x, c.y) for c in calls],
+                         "note": "the reader found nothing on this sheet"})
+            continue
         if pts is None:                                # table / legend reader: whole sheet
             rows.append({"sheet": s.id, "kind": s.kind, "title": s.title, "reader": reader, "callouts": len(calls),
                          "matched": len(calls), "missed": [], "note": "read as a whole (schedule / legend)"})
