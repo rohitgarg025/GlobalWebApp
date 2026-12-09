@@ -254,6 +254,16 @@ def code_table(idx: DxfIndex, box) -> dict[str, list[tuple[int, int]]]:
     return out
 
 
+def code_table_points(idx: DxfIndex, box) -> list[tuple[float, float]]:
+    """Positions of the CODE table rows (their bar texts), for the Coverage sheet."""
+    texts = idx.texts_in(*box)
+    pts = []
+    for hdr in [t for t in texts if t.text.strip().upper() in ("CODE", "CODES", "MARK")]:
+        h = hdr.height or 200
+        pts += [(r.x, r.y) for r in texts if r.y < hdr.y and hdr.y - r.y <= 40 * h and abs(r.x - hdr.x) <= 40 * h and DIA_AT.search(r.text)]
+    return pts
+
+
 def coded_zones(idx: DxfIndex, box, codes: dict[str, list], outline: Polygon | None,
                 min_area: float = 1e6, max_area: float = 80e6) -> tuple[list[Zone], list[str]]:
     """Extra-bar zones: closed shapes inside the raft holding one code letter of the code table.

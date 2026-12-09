@@ -21,6 +21,7 @@ from .dxf.plan_counts import beam_counts, column_counts, slab_panel_counts
 from .dxf.sheets import find_sheets
 from .dxf.textdump import horizontal_scale
 from .excel import write_xlsx
+from .coverage import build_coverage
 from .foundation_run import run_foundations
 from .extract.beams import extract_beam_sheet, find_rows
 from .extract.columns import extract_column_sheets
@@ -37,8 +38,8 @@ Progress = Callable[[str, float], None]
 class JobOptions(BaseModel):
     project: str = ""
     subtitle: str = Field("", description="Printed under the sheet headings, e.g. '6TH FLOOR ROOF'")
-    elements: list[Literal["beams", "slab", "columns", "raft", "pedestals", "footings", "walls"]] = \
-        ["beams", "slab", "columns", "raft", "pedestals", "footings", "walls"]
+    elements: list[Literal["beams", "slab", "columns", "raft", "pedestals", "footings", "walls", "others"]] = \
+        ["beams", "slab", "columns", "raft", "pedestals", "footings", "others"]
     sheet_ids: Optional[list[str]] = Field(None, description="Use exactly these sheets (ids from a sheets listing, e.g. cli --sheets-only), e.g. ['F1-S15','F2-S49']")
     title_filter: Optional[str] = Field(None, description="Regex on sheet titles for beam/slab/framing sheets, e.g. 'SEVENTH FLOOR'")
     column_band: str = Field("", description="Which storey of the column schedule, e.g. '6th floor (band 5TH TO 7TH FLOOR)'")
@@ -157,9 +158,11 @@ def estimate(sel: dict[str, list[SheetInfo]], indexes: dict[str, DxfIndex], opt:
             n = len(grid_tiles(indexes[s.id.split("-")[0]], s.bbox))
             calls += n + (1 if k == "slab_rf" else 0)
             img += n
-    fk = {"raft": ["raft_top_extra", "raft_bottom_extra"], "footings": ["footing_detail"], "walls": ["wall_detail", "raft_section"]}
+    fk = {"raft": ["raft_top_extra", "raft_bottom_extra"], "footings": ["footing_detail"],
+          "others": ["raft_section", "wall_detail", "pedestal_detail", "other"]}
+    els = set(opt.elements) | ({"others"} if "walls" in opt.elements else set())
     for el, kinds in fk.items():
-        if el not in opt.elements:
+        if el not in els:
             continue
         for k in kinds:
             for s in sel.get(k, []):
@@ -266,8 +269,16 @@ def run(paths: list[str], opt: JobOptions, out_dir: Path, progress: Progress | N
             (out_dir / "columns.json").write_text(json.dumps([{"sheet": s_, **e.model_dump()} for e, s_ in entries], indent=1))
 
     # ---------------- foundations
-    if set(opt.elements) & {"raft", "pedestals", "footings", "walls"}:
-        run_foundations(sel, ix, llm, opt, conv, res, out_dir, progress)
+    anchors: dict[str, list] = {}
+    if set(opt.elements) & {"raft", "pedestals", "footings", "walls", "others"}:
+        run_foundations(sel, ix, llm, opt, conv, res, out_dir, progress, anchors)
+
+    # ---------------- coverage: every bar callout taken off or listed
+    els = set(opt.elements) | ({"others"} if "walls" in opt.elements else set())
+    res.coverage = build_coverage(sheets, {s.id for v in sel.values() for s in v}, indexes, els, anchors)
+    missed = sum(len(r["missed"]) for r in res.coverage)
+    if missed:
+        res.review.append(ReviewItem(element="general", text=f"{missed} bar callout(s) on the drawing were not taken off - see the Coverage sheet"))
 
     res.usage = llm.usage.as_dict()
     progress("writing Excel", 0.95)

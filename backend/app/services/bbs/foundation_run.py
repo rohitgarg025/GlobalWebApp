@@ -9,19 +9,24 @@ from pathlib import Path
 
 from shapely.geometry import Point
 
-from .compute.footings import footing_members, missing_footings, wall_members
+from .compute.footings import footing_members, missing_footings
 from .compute.pedestals import pedestal_members
 from .compute.raft import extra_members, raft_members
 from .conventions import Conventions
 from .dxf import outline as O
 from .dxf.plan_counts import footing_counts
-from .extract.foundations import extract_footings, extract_raft_extras, extract_walls, read_foundation_notes
+from .compute.generic import generic_members
+from .dxf.details import bar_callouts
+from .extract.foundations import extract_footings, extract_raft_extras, read_foundation_notes
+from .extract.generic import extract_generic
 from .models import BBSResult, ReviewItem
 
 PEDESTAL_HATCH = re.compile(r"PEDESTAL|PEDESTEL|PADESTAL|DROP")
 
 
-def run_foundations(sel, ix, llm, opt, conv: Conventions, res: BBSResult, out_dir: Path, progress) -> None:
+def run_foundations(sel, ix, llm, opt, conv: Conventions, res: BBSResult, out_dir: Path, progress,
+                    anchors: dict | None = None) -> None:
+    anchors = {} if anchors is None else anchors
     els = set(opt.elements)
     mesh_sheets = sel.get("raft_mesh", [])
     be_sheets = sel.get("raft_bottom_extra", [])
@@ -94,6 +99,7 @@ def run_foundations(sel, ix, llm, opt, conv: Conventions, res: BBSResult, out_di
                         rv.append(ReviewItem(element="raft", severity="info", ref=s.id,
                                              text=f"{label}: {len(outside)} bar set(s) read outside the raft plan (typical details) left out: "
                                                   + "; ".join(sorted({f'{b.dia}@{b.spacing_mm} {b.label}'[:60] for b in outside}))[:400]))
+            anchors.setdefault(s.id, []).extend((b.anchor_x, b.anchor_y) for b in bars)
             mems, r = extra_members(bars, label, conv, s.id)
             res.members += mems
             rv += r + [ReviewItem(element="raft", text=i, ref=s.id) for i in issues]
@@ -122,6 +128,7 @@ def run_foundations(sel, ix, llm, opt, conv: Conventions, res: BBSResult, out_di
                 off = (0.0, 0.0) if o is s else O.shift_between(ix(s), o.bbox, s.bbox)
                 if hp and off:
                     hatches += [O.moved(p, off) for p in hp]
+            anchors.setdefault(s.id, []).extend(O.code_table_points(ix(s), s.bbox) + [(z.poly.centroid.x, z.poly.centroid.y) for z in zones])
             is_drop = [any(p.intersection(z.poly).area > 0.5 * z.poly.area for p in hatches) for z in zones]
             main = (notes.pedestal_main_dia, notes.pedestal_main_spacing_mm) if notes and notes.pedestal_main_dia and notes.pedestal_main_spacing_mm else None
             mems, r = pedestal_members(zones, codes, is_drop, conv, notes.pedestal_drop_mm if notes else None, main, s.id)
@@ -153,18 +160,30 @@ def run_foundations(sel, ix, llm, opt, conv: Conventions, res: BBSResult, out_di
             rv.append(ReviewItem(element="footing", severity="assumption", ref=plan.id if plan else "",
                                  text="Footing counts from plan labels: " + ", ".join(f"{k}={v}" for k, v in sorted(counts.items()))))
 
-    # ---------------- pit / STP walls
-    if "walls" in els:
-        ws = sel.get("wall_detail", []) + sec_sheets
-        if ws:
-            progress(f"walls: {len(ws)} sheet(s)", 0.92)
-            walls = []
-            for fid in sorted({x.id.split("-")[0] for x in ws}):
-                grp = [x for x in ws if x.id.startswith(fid)]
-                w, issues = extract_walls(ix(grp[0]), grp, llm)
-                walls += w
-                rv += [ReviewItem(element="wall", text=i) for i in issues]
-            mems, r = wall_members(walls, conv)
+    # ---------------- any other member (pits, walls, stairs, tanks, lintels, dowels...)
+    if els & {"others", "walls"}:
+        gs = [x for k in ("raft_section", "wall_detail", "pedestal_detail", "other") for x in sel.get(k, [])]
+        gs = [x for x in gs if bar_callouts(ix(x), x)]          # only sheets that show bars
+        plan_counts = _plan_label_counts(sel, ix)
+        for k, s in enumerate(gs):
+            progress(f"other members: {s.id} {s.title}", 0.9 + 0.04 * k / max(len(gs), 1))
+            sets, notes = extract_generic(ix(s), s, llm)
+            anchors.setdefault(s.id, []).extend((b.anchor_x, b.anchor_y) for b in sets)
+            mems, r = generic_members(sets, plan_counts, conv, s.id)
             res.members += mems
-            rv += r
-            (out_dir / "walls.json").write_text(json.dumps([{"sheet": s_, **w_.model_dump()} for w_, s_ in walls], indent=1))
+            rv += r + [ReviewItem(element="other", severity="check", ref=s.id, text=f"Not taken off: {n}") for n in notes]
+            (out_dir / f"{s.id}_other.json").write_text(json.dumps([b.model_dump() for b in sets], indent=1))
+
+
+def _plan_label_counts(sel, ix) -> dict[str, int]:
+    """How often each mark-like label appears on the plans (the largest count over plan sheets,
+    because raft layers repeat the same labels)."""
+    from collections import Counter
+    out: dict[str, int] = {}
+    for kind in ("framing_plan", "foundation_layout", "column_layout", "raft_mesh"):
+        for s in sel.get(kind, []):
+            c = Counter(re.sub(r"[\s\-]", "", t.text.upper()) for t in ix(s).texts_in(*s.bbox)
+                        if re.fullmatch(r"[A-Z]{1,4}\s*-?\s*\d{1,3}[A-Z]?", t.text.strip(), re.I))
+            for k, v in c.items():
+                out[k] = max(out.get(k, 0), v)
+    return out

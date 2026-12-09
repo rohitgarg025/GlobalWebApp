@@ -1,6 +1,29 @@
 [
   {
     "date": null,
+    "title": "BBS: any member on the drawing, and a Coverage sheet",
+    "area": "Bar Bending Schedule",
+    "summary": "The BBS now also takes off members that have no dedicated reader: pit and retaining walls, staircases, tanks, lintels, dowels and any other detail with bars. A new Coverage sheet in the Excel lists every bar callout on the drawing and whether it was taken off, so nothing is lost silently.",
+    "sections": [
+      {
+        "heading": "What you do",
+        "points": [
+          "Keep the new 'Other members' chip on (it replaces 'Pits & walls').",
+          "After a run, open the Coverage sheet: each drawing sheet shows how many bar callouts it has and how many were taken off; the callouts not taken off are listed with the nearest detail title.",
+          "A member whose number is not written on the drawing or on a plan is taken as 1 and listed on Review Items: correct it there."
+        ]
+      },
+      {
+        "heading": "Good to know",
+        "points": [
+          "Bars are worked out from their shape (straight, L, U, crank, ring, link, hooked, spiral) and the dimensions on the drawing; a bar without the dimension it needs is listed, never guessed.",
+          "Reading every detail costs more Claude calls: a full foundation set is about $15-20 per run."
+        ]
+      }
+    ]
+  },
+  {
+    "date": null,
     "title": "BBS: drop in DXF drawings, download the BBS in Excel, foundations included",
     "area": "Bar Bending Schedule",
     "summary": "The Bar Bending Schedule screen is now one step: add the floor's drawings as DXF, say which floor, and download the BBS in the site format. Claude reads the beam details, slab plans and column schedule; cut lengths, laps, ties and weights are worked out in code. Anything uncertain is listed on the workbook's Review Items sheet. Foundation drawings work too: raft mesh, lift pits, pedestals and coded extra zones, top and bottom extras, footings and pit/STP walls.",

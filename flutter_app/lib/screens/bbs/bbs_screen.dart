@@ -132,7 +132,7 @@ class _BbsRunPanelState extends State<BbsRunPanel> {
     ('raft', 'Raft'),
     ('pedestals', 'Pedestals'),
     ('footings', 'Footings'),
-    ('walls', 'Pits & walls'),
+    ('others', 'Other members'),
   ];
   final Set<String> _elements = {for (final (k, _) in _elementChips) k};
   String _preset = 'gbpl_site';
@@ -539,6 +539,7 @@ class _BbsRunPanelState extends State<BbsRunPanel> {
         'pedestal': 'Pedestals',
         'footing': 'Footings',
         'wall': 'Pits & walls',
+        'other': 'Other members',
       }[element] ??
       element;
 
