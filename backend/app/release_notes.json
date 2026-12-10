@@ -1,6 +1,22 @@
 [
   {
     "date": null,
+    "title": "BBS: continuous beams counted once, stirrups 'as per schedule' from the drawing's rule",
+    "area": "Bar Bending Schedule",
+    "summary": "Beams labelled on every span are now counted once per continuous beam, not once per label. Stirrups written 'As per Sch.' take the drawing's typical stirrup rule (e.g. @100 for 2D at supports, @200 elsewhere); if the drawing has no rule, IS 13920.",
+    "sections": [
+      {
+        "heading": "What changed",
+        "points": [
+          "Labels of one beam mark joined by continuous beam lines on the plan, with no other mark between them, are one beam. Counts are still listed on Review Items.",
+          "Stirrups without a spacing use the typical stirrup rule found on the drawing (source: drawing), else IS 13920 cl 6.3.5 (source: Indian Standard).",
+          "Small beam elevation sheets without a title (e.g. inverted beams B20[230X925]) go to the beam reader."
+        ]
+      }
+    ]
+  },
+  {
+    "date": null,
     "title": "BBS: slabs counted from the panels, and every value shows its source",
     "area": "Bar Bending Schedule",
     "summary": "Slab steel drawn on a framing plan (one bar per panel with its spacing) is now counted from each panel's size, the way a billing engineer does it. Every row says where its numbers came from: the drawing first, then Indian Standards (IS 456, SP 34) where the drawing is silent, and an assumption only where neither gives the value.",

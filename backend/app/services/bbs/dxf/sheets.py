@@ -59,8 +59,11 @@ def classify_content(texts: list[TextItem]) -> str:
     n_col = len(re.findall(r"\b(C|SC|SW)-?\d{1,3}[A-Z]?\b", s))
     n_slab = len(re.findall(r"\bS-?\d{1,2}[A-Z]?\b", s))
     n_callout = len(re.findall(r"\b\d{1,2}-\d{2}\b", s))
-    n_legs = len(re.findall(r"\(\d+L\)", s))
+    n_legs = len(re.findall(r"[\(\[]\s*\d+\s*-?\s*L\s*[\)\]]", s))      # (2L), [4-L]
+    n_sized = len(re.findall(r"\b[A-Z]{0,2}B-?\d{1,3}[A-Z]?\s*[\(\[]\s*\d{3}\s*X\s*\d{3}", s))   # B20[230X925]
     if n_legs > 5 and n_callout > 30 and n_beam > 10:
+        return "beam_detail"
+    if (n_legs >= 2 or re.search(r"\bTHRU\b|S\.F\.B", s)) and n_sized >= 2 and n_callout >= 6:   # small elevation sheet
         return "beam_detail"
     if "FLOOR" in s and n_col > 10 and n_callout > 20:
         return "column_schedule"

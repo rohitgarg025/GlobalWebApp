@@ -1,8 +1,9 @@
 """Member counts from plans, done in code (counting hundreds of labels is not a job for a picture).
 
 Beams: a framing plan labels a beam with its mark at one or both ends, and the two end labels
-of one beam are often offset sideways by up to ~1 m. Labels of a mark are grouped by
-orientation and grid line (perpendicular tolerance); each group holds ceil(n/2) beams.
+of one beam are often offset sideways by up to ~1 m; other consultants label every span.
+Labels of a mark are grouped by orientation and grid line; labels joined by continuous beam
+lines (no other mark between them) are one beam.
 This reproduced the site engineer's counts on the Westin 7th floor plan; it is still a
 heuristic, so every count is reported for confirmation and can be overridden in the request.
 
@@ -29,12 +30,57 @@ def norm_mark(prefix: str, num: str) -> str:
     return f"{prefix.upper()}{num.upper()}"
 
 
+BEAM_LAYER = re.compile(r"BEAM", re.I)
+
+
+def _beam_lines(idx: DxfIndex, region) -> tuple[list, list]:
+    """Axis-aligned segments on beam layers: (horizontal [(y, x0, x1)], vertical [(x, y0, y1)])."""
+    hor, ver = [], []
+    for e in idx.ents_in(*region, max_rel_size=1.01):
+        if not BEAM_LAYER.search(e.dxf.layer or ""):
+            continue
+        t = e.dxftype()
+        try:
+            if t == "LINE":
+                pts = [(e.dxf.start.x, e.dxf.start.y), (e.dxf.end.x, e.dxf.end.y)]
+            elif t == "LWPOLYLINE":
+                pts = [(q[0], q[1]) for q in e.get_points()]
+            else:
+                continue
+        except Exception:
+            continue
+        for (x0, y0), (x1, y1) in zip(pts, pts[1:]):
+            if abs(y1 - y0) < 2 and abs(x1 - x0) > 1:
+                hor.append((y0, min(x0, x1), max(x0, x1)))
+            elif abs(x1 - x0) < 2 and abs(y1 - y0) > 1:
+                ver.append((x0, min(y0, y1), max(y0, y1)))
+    return hor, ver
+
+
+def _covered(segs, axis: float, a: float, b: float, tol: float) -> float:
+    """Share of [a, b] covered by segments lying within tol of the axis."""
+    iv = sorted((max(s0, a), min(s1, b)) for c, s0, s1 in segs if abs(c - axis) < tol and s1 > a and s0 < b)
+    tot, end = 0.0, a
+    for s0, s1 in iv:
+        if s1 > end:
+            tot += s1 - max(s0, end)
+            end = s1
+    return tot / (b - a) if b > a else 1.0
+
+
 def beam_counts(idx: DxfIndex, region, axis_tol: float = 1500.0) -> dict[str, dict]:
+    """Beams per mark. Labels of a mark on one grid line are one beam while beam lines run
+    continuously between them and no other mark's label sits in between: consultants label a
+    beam at its ends (Westin) or on every span, often with each span's size (MG Hotel:
+    B19(575X200) .. B19(450X600) .. B19(450X850) on one line = one beam). Without beam lines
+    on the plan, the end-label rule (ceil(n/2) per line) is used."""
     labels = defaultdict(list)
     for t in idx.texts_in(*region):
         m = BEAM_MARK.match(t.text.strip())
         if m:
             labels[norm_mark(m.group(1), m.group(2))].append(t)
+    hor, ver = _beam_lines(idx, region)
+    every = [(mk, t) for mk, ts in labels.items() for t in ts]
     out = {}
     for mark, ts in labels.items():
         uniq = {}
@@ -51,8 +97,24 @@ def beam_counts(idx: DxfIndex, region, axis_tol: float = 1500.0) -> dict[str, di
                     break
             else:
                 groups.append([vertical, ax, [t]])
-        n = sum(max(1, math.ceil(len(g[2]) / 2)) for g in groups)
-        out[mark] = {"count": n, "labels": len(ts), "groups": [len(g[2]) for g in groups]}
+        n = 0
+        runs_of = []
+        for vertical, ax, g in groups:
+            segs = ver if vertical else hor
+            if not segs:
+                k = max(1, math.ceil(len(g) / 2))
+            else:
+                along = sorted((t.y if vertical else t.x) for t in g)
+                axis = sum((t.x if vertical else t.y) for t in g) / len(g)
+                k = 1
+                for a, b in zip(along, along[1:]):
+                    between = [o for mk, o in every if mk != mark and abs((o.x if vertical else o.y) - axis) < axis_tol
+                               and (45 < (o.rot % 180) < 135) == vertical and a < (o.y if vertical else o.x) < b]
+                    if between or _covered(segs, axis, a, b, axis_tol) < 0.6:
+                        k += 1
+            n += k
+            runs_of.append(k)
+        out[mark] = {"count": n, "labels": len(ts), "groups": [len(g[2]) for g in groups], "runs": runs_of}
     return out
 
 
