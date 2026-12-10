@@ -17,6 +17,8 @@ NOTATION (Indian practice)
 - "3-20" = 3 bars of 20 mm dia. A trailing "#", "Ø", "%%c" or a lone "0" text is the diameter symbol.
 - "2-25 +1-20" or a second line "+1-25" = additional bars at the same location (separate bar runs).
 - "8 (2L) @100 c/c" or "8Ø-2L-100" = 8 mm, 2-legged stirrups at 100 mm. "4L", "6L" = more legs.
+- "[4-L] 10# As per Sch." = 10 mm, 4-legged stirrups whose spacing is in a schedule: give ONE zone for the
+  span with dia 10, legs 4, spacing null and length null (do not invent a spacing; code computes it).
 - Stirrup legends map codes to stirrups, e.g. "C4  10 (2L)@175c/c". Zone dimensions along a beam
   are often written as the code plus length, e.g. "C1\\X1400" or "C1 1400" (code C1 for 1400 mm);
   a zone with only a code takes the rest of the span.

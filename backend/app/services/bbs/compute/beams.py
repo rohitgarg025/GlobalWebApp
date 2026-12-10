@@ -4,6 +4,7 @@ from __future__ import annotations
 import math
 import re
 
+from .. import is_code
 from ..conventions import Conventions
 from ..models import BBSMember, BBSRow, BeamLineExtract, ReviewItem, StirrupLegendEntry
 from .common import count_at_spacing, link, m, ring, straight_rows
@@ -31,7 +32,9 @@ def _leg(conv: Conventions, depth: float, d: int) -> float:
 
 
 def beam_members(lines: list[BeamLineExtract], legend: list[StirrupLegendEntry], counts: dict[str, int],
-                 conv: Conventions, hscale: float = 1.0, sheet_id: str = "") -> tuple[list[BBSMember], list[ReviewItem]]:
+                 conv: Conventions, hscale: float = 1.0, sheet_id: str = "",
+                 rule=None) -> tuple[list[BBSMember], list[ReviewItem]]:
+    """`rule`: the drawing's typical stirrup rule (dxf.rules.StirrupRule) for stirrups given without spacing."""
     leg = {_norm(e.code): e for e in legend}
     members, review = [], []
     for line in sorted(lines, key=lambda l: (-round(l.label_y / 1000), l.label_x)):
@@ -99,15 +102,30 @@ def beam_members(lines: list[BeamLineExtract], legend: list[StirrupLegendEntry],
         for sp in line.spans:
             clear = (sp.x_end - sp.x_start) * hscale
             zones = []
+            src, basis = "drawing", ""
+            raw = []
             for z in sp.stirrup_zones:
                 e = leg.get(_norm(z.code)) if z.code else None
-                d = z.dia or (e.dia if e else None)
-                legs_n = z.legs or (e.legs if e else None)
-                s = z.spacing_mm or (e.spacing_mm if e else None)
+                raw.append((z.code, z.length_mm, z.dia or (e.dia if e else None), z.legs or (e.legs if e else None),
+                            z.spacing_mm or (e.spacing_mm if e else None)))
+            # "[4-L] 10# As per Sch." with no schedule on the drawing: the drawing's typical stirrup
+            # rule, else IS 13920 (precedence drawing > IS > assumption)
+            if raw and all(s_ is None and d_ and l_ for _, _, d_, l_, s_ in raw):
+                _, _, d0, l0, _ = raw[0]
+                if rule is not None:
+                    zl, s_end, s_mid, basis = rule.end_zone_d * sp.depth_mm, rule.end_spacing, rule.mid_spacing, rule.basis
+                else:
+                    min_d = min((b.dia for b in line.bars), default=12)
+                    zl, s_end, s_mid, basis = is_code.beam_stirrup_rule(sp.depth_mm, min_d, conv.beam_cover_mm)
+                    src = "IS"
+                zl = min(zl, clear / 2)
+                raw = [(None, zl, d0, l0, s_end), (None, None, d0, l0, s_mid), (None, zl, d0, l0, s_end)] if clear > 2 * zl \
+                    else [(None, None, d0, l0, s_end)]
+            for z_code, z_len, d, legs_n, s in raw:
                 if not (d and legs_n and s):
-                    review.append(ReviewItem(element="beam", text=f"{sp.mark}: stirrup zone '{z.code}' not in legend - skipped", ref=sheet_id))
+                    review.append(ReviewItem(element="beam", text=f"{sp.mark}: stirrup zone '{z_code}' not in legend - skipped", ref=sheet_id))
                     continue
-                zones.append([z.code or f"{d}({legs_n}L)@{s}", d, legs_n, s, z.length_mm])
+                zones.append([z_code or f"{d}({legs_n}L)@{s}", d, legs_n, s, z_len])
             if not zones:
                 review.append(ReviewItem(element="beam", text=f"{sp.mark}: no stirrups read", ref=sheet_id))
                 continue
@@ -124,17 +142,17 @@ def beam_members(lines: list[BeamLineExtract], legend: list[StirrupLegendEntry],
                 tag = f"#{d} ({legs_n}L) @{s} c/c"
                 cut, f = ring(a, h, d, conv.beam_ring_hook_d, conv.beam_ring_bends, conv.bend_deduction_d)
                 rows.append(BBSRow(desc=f"Ring {code} {tag}", dim=f"{a:.0f}x{h:.0f}", nos_members=nos, nbar=n, dia=d,
-                                   cut_m=m(cut), cut_formula=f, remark=sp.mark))
+                                   cut_m=m(cut), cut_formula=f, remark=sp.mark, source=src, basis=basis))
                 inner = legs_n // 2 - 1
                 if inner > 0:
                     wi = a / (legs_n - 1) + conv.beam_inner_ring_extra_mm
                     cut, f = ring(wi, h, d, conv.beam_ring_hook_d, conv.beam_ring_bends, conv.bend_deduction_d)
                     rows.append(BBSRow(desc=f"Inner ring {code} {tag}", dim=f"{wi:.0f}x{h:.0f}", nos_members=nos, nos=inner, nbar=n,
-                                       dia=d, cut_m=m(cut), cut_formula=f, remark=sp.mark))
+                                       dia=d, cut_m=m(cut), cut_formula=f, remark=sp.mark, source=src, basis=basis))
                 if legs_n % 2:
                     cut, f = link(h, d, conv.beam_ring_hook_d, 2, conv.bend_deduction_d)
                     rows.append(BBSRow(desc=f"Link {code} {tag}", dim=f"{h:.0f}", nos_members=nos, nbar=n, dia=d,
-                                       cut_m=m(cut), cut_formula=f, remark=sp.mark))
+                                       cut_m=m(cut), cut_formula=f, remark=sp.mark, source=src, basis=basis))
         mem.rows = rows
         members.append(mem)
     return members, review

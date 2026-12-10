@@ -65,3 +65,14 @@ def bend_deduction(angle: float) -> tuple[float, str]:
 
 
 CRANK_FACTOR = 0.42      # SP 34: extra length of a 45 deg crank = 0.42 x crank height
+
+
+def beam_stirrup_rule(depth: float, min_long_dia: int = 12, cover: float = 25) -> tuple[float, int, int, str]:
+    """IS 13920:2016 cl 6.3.5 when the drawing gives no stirrup spacing: over 2d from each support
+    face, spacing <= min(d/4, 8 x smallest longitudinal bar, 100); elsewhere <= d/2.
+    d taken as D - cover - 25. Returns (end zone length mm, end spacing, middle spacing, basis)."""
+    d = depth - cover - 25
+    s_end = int(min(d / 4, 8 * min_long_dia, 100) // 25 * 25) or 75
+    s_mid = int(min(d / 2, 300) // 25 * 25)
+    return 2 * d, s_end, s_mid, (f"IS 13920 cl 6.3.5: @{s_end} over 2d = {2 * d:.0f} from each support, "
+                                 f"@{s_mid} elsewhere (d = {d:.0f})")

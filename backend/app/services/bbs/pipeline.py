@@ -16,6 +16,7 @@ from .compute.columns import column_members
 from .compute.slabs import slab_members
 from .compute.slab_panels import slab_panel_members
 from .dxf.panels import drawing_materials, read_slab_plan
+from .dxf.rules import stirrup_rule
 from .config import settings
 from .conventions import get_conventions
 from .dxf.index import DxfIndex, load_dxf
@@ -204,6 +205,7 @@ def run(paths: list[str], opt: JobOptions, out_dir: Path, progress: Progress | N
                                               + ", ".join(f"{k}={v}" for k, v in sorted(counts.items()))))
         counts.update({k.upper().replace("-", ""): v for k, v in opt.beam_counts.items()})
         bs = sel.get("beam_detail", [])
+        rules_cache: dict = {}
         if not bs:
             res.review.append(ReviewItem(element="beam", severity="info", text="No beam detail sheet selected"))
         for k, s in enumerate(bs):
@@ -214,7 +216,11 @@ def run(paths: list[str], opt: JobOptions, out_dir: Path, progress: Progress | N
             if abs(hs - 1) > 0.02:
                 res.review.append(ReviewItem(element="beam", severity="assumption", ref=s.id,
                                              text=f"Elevations not to scale horizontally: lengths scaled by {hs:.3f} from dimension values"))
-            mems, rv = beam_members(lines, notes.stirrup_legend, counts, conv, hs, s.id)
+            ixs = ix(s)
+            if id(ixs) not in rules_cache:
+                rules_cache[id(ixs)] = stirrup_rule(ixs)
+            rule = rules_cache[id(ixs)]
+            mems, rv = beam_members(lines, notes.stirrup_legend, counts, conv, hs, s.id, rule=rule)
             res.members += mems
             res.review += rv + [ReviewItem(element="beam", text=i, ref=s.id) for i in issues]
             for n_ in notes.other_relevant_notes:
