@@ -288,6 +288,10 @@ class BBSRow(BaseModel):
     cut_m: float
     cut_formula: Optional[str] = None     # Excel formula text (without '=') if it helps the reader
     remark: str = ""
+    # Where the row's numbers come from, weakest input wins: the drawing, else an Indian Standard,
+    # else an assumption. `basis` says which value and why (e.g. "IS 456 cl 26.4.2: cover 20").
+    source: Literal["drawing", "IS", "assumption"] = "drawing"
+    basis: str = ""
 
     def kg(self, conv) -> float:
         return self.nos_members * self.nos * self.nbar * self.cut_m * conv.unit_weight(self.dia)

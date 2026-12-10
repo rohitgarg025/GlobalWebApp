@@ -20,7 +20,8 @@ from ..models import BeamLineExtract, BeamRowExtract, SheetInfo, StirrupLegendEn
 from .tiling import CALLOUT, annotation_height, strip_chunks, tile_span
 
 log = logging.getLogger(__name__)
-MARK_LABEL = re.compile(r"^(B|RB|PB|TB|LB|CB)\s*-?\s*\d{1,3}[A-Z]?\b(\s*\(?\s*\d{2,4}\s*[Xx]\s*\d{2,4}\s*\)?)?$", re.I)
+# B12, B12A, B3(450X600), B3[450X600], B3 (450 x 600), LB8[230x775] ...
+MARK_LABEL = re.compile(r"^(B|RB|PB|TB|LB|CB|GB|FB|PLB)\s*-?\s*\d{1,3}[A-Z]?\b(\s*[\(\[]?\s*\d{2,4}\s*[Xx]\s*\d{2,4}\s*[\)\]]?)?$", re.I)
 MAX_IMAGES_PER_CALL = 4
 
 

@@ -1,6 +1,31 @@
 [
   {
     "date": null,
+    "title": "BBS: slabs counted from the panels, and every value shows its source",
+    "area": "Bar Bending Schedule",
+    "summary": "Slab steel drawn on a framing plan (one bar per panel with its spacing) is now counted from each panel's size, the way a billing engineer does it. Every row says where its numbers came from: the drawing first, then Indian Standards (IS 456, SP 34) where the drawing is silent, and an assumption only where neither gives the value.",
+    "sections": [
+      {
+        "heading": "What you do",
+        "points": [
+          "Upload the floor's framing plan with its slab steel; keep the Slab chip on.",
+          "In the Excel, rows coloured amber take a value from an Indian Standard, red from an assumption; the Basis column says which value. The Summary shows the steel by source.",
+          "Check the Review Items: slab types with no bars on the drawing (taken at IS 456 minimum steel), bars without a callout, and panels with no slab tag."
+        ]
+      },
+      {
+        "heading": "What changed",
+        "points": [
+          "Panels are found between beam lines; slab tags (S4 / 150) give each panel's type and thickness.",
+          "Bars: drawn lengths, cranks per SP 34, count = clear width / spacing + 1, alternate bars share the count; panels of the same type take that type's bars.",
+          "T/B meshes on sunk slabs, distribution bars at top under every top run, corner bars written as '3 NO. 16mm'.",
+          "Beam marks written with square brackets, e.g. B3[450X600], are read."
+        ]
+      }
+    ]
+  },
+  {
+    "date": null,
     "title": "BBS: any member on the drawing, and a Coverage sheet",
     "area": "Bar Bending Schedule",
     "summary": "The BBS now also takes off members that have no dedicated reader: pit and retaining walls, staircases, tanks, lintels, dowels and any other detail with bars. A new Coverage sheet in the Excel lists every bar callout on the drawing and whether it was taken off, so nothing is lost silently.",

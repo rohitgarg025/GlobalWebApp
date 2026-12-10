@@ -77,3 +77,29 @@ class CoverageTests(unittest.TestCase):
         hit, miss = match(cs, [(1500, 1200)])
         self.assertEqual([c.text for c in hit], ["16#@200"])
         self.assertEqual([c.text for c in miss], ["12#@150"])
+
+
+class CoverageProducedTests(unittest.TestCase):
+    def test_whole_sheet_reader_that_found_nothing_is_reported(self):
+        from types import SimpleNamespace
+        from unittest import mock
+        from app.services.bbs import coverage
+        sheet = SimpleNamespace(id="F1-S02", kind="beam_detail", title="BEAM DETAILS")
+        calls = [Callout("F1-S02", "2-20# Thru.", 10, 10, 100)]
+        with mock.patch.object(coverage, "bar_callouts", return_value=calls):
+            rows = coverage.build_coverage([sheet], {"F1-S02"}, {"F1": None}, {"beams"}, {}, produced=set())
+            self.assertEqual((rows[0]["matched"], len(rows[0]["missed"])), (0, 1))
+            self.assertIn("found nothing", rows[0]["note"])
+            rows = coverage.build_coverage([sheet], {"F1-S02"}, {"F1": None}, {"beams"}, {}, produced={"F1-S02"})
+            self.assertEqual(rows[0]["matched"], 1)
+
+
+class BeamMarkTests(unittest.TestCase):
+    def test_marks_with_sizes_in_any_brackets(self):
+        from app.services.bbs.dxf.plan_counts import BEAM_MARK
+        from app.services.bbs.extract.beams import MARK_LABEL
+        for t in ("B3[450X600]", "B19(450X600)", "LB8[230x775]", "B12A", "B3 (450 x 600)"):
+            self.assertTrue(MARK_LABEL.match(t), t)
+        for t in ("B19(450X600)", "B3[450X600]", "B12"):
+            self.assertTrue(BEAM_MARK.match(t), t)
+        self.assertEqual(BEAM_MARK.match("B19(450X600)").group(2), "19")

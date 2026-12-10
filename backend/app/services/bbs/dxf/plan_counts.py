@@ -15,7 +15,8 @@ from collections import defaultdict
 
 from .index import DxfIndex
 
-BEAM_MARK = re.compile(r"^\(?\s*(B|RB|PB|TB|LB|CB)\s*-?\s*(\d{1,3}[A-Z]?)\s*\)?$", re.I)
+# a mark alone, or with its size attached: B19(450X600), B3[450X600]
+BEAM_MARK = re.compile(r"^\(?\s*(B|RB|PB|TB|LB|CB|GB|FB|PLB)\s*-?\s*(\d{1,3}[A-Z]?)\s*\)?\s*(?:[\(\[]\s*\d{2,4}\s*[Xx]\s*\d{2,4}\s*[\)\]])?$", re.I)
 # C-12, SC3, SW-1 ... and grid-style marks used by some consultants: A-13, B-2, PA-10, PB-6.
 # Not F/S/B-beam prefixes that mean footings, slabs or beams on other plans (column layouts only).
 COL_MARK = re.compile(r"^(C|SC|SW|CW|P|A|B|PA|PB|PC|PD|CA|CB)\s*-?\s*(\d{1,3}[A-Z]?)$", re.I)

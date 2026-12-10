@@ -14,6 +14,8 @@ from pydantic import BaseModel, Field
 from .compute.beams import beam_members
 from .compute.columns import column_members
 from .compute.slabs import slab_members
+from .compute.slab_panels import slab_panel_members
+from .dxf.panels import drawing_materials, read_slab_plan
 from .config import settings
 from .conventions import get_conventions
 from .dxf.index import DxfIndex, load_dxf
@@ -222,7 +224,22 @@ def run(paths: list[str], opt: JobOptions, out_dir: Path, progress: Progress | N
     # ---------------- slabs
     if "slab" in opt.elements:
         ss = sel.get("slab_rf", [])
-        if not ss:
+        geo_done = set()
+        # slab steel drawn on a plan (one bar per panel and direction, called out): counted from the
+        # panel geometry, no Claude. Values: drawing > IS 456 > assumption.
+        for s in ss + [f for f in sel.get("framing_plan", []) if f not in ss]:
+            plan = read_slab_plan(ix(s), s.bbox)
+            if plan is None:
+                continue
+            progress(f"slab panels: {s.id} {s.title}", 0.5)
+            fck, fy, cov = drawing_materials(ix(s), s.bbox)
+            user_cover = opt.conventions.get("slab_cover_mm")
+            mems, rv = slab_panel_members(plan, conv, s.id, fck, fy, cov, user_cover)
+            res.members += mems
+            res.review += rv
+            geo_done.add(s.id)
+        ss = [s for s in ss if s.id not in geo_done]
+        if not ss and not geo_done:
             res.review.append(ReviewItem(element="slab", severity="info", text="No slab reinforcement sheet selected"))
         for k, s in enumerate(ss):
             progress(f"slab: {s.id} {s.title}", 0.5 + 0.2 * k / max(len(ss), 1))
@@ -275,7 +292,8 @@ def run(paths: list[str], opt: JobOptions, out_dir: Path, progress: Progress | N
 
     # ---------------- coverage: every bar callout taken off or listed
     els = set(opt.elements) | ({"others"} if "walls" in opt.elements else set())
-    res.coverage = build_coverage(sheets, {s.id for v in sel.values() for s in v}, indexes, els, anchors)
+    res.coverage = build_coverage(sheets, {s.id for v in sel.values() for s in v}, indexes, els, anchors,
+                                  produced={m_.sheet_id for m_ in res.members})
     missed = sum(len(r["missed"]) for r in res.coverage)
     if missed:
         res.review.append(ReviewItem(element="general", text=f"{missed} bar callout(s) on the drawing were not taken off - see the Coverage sheet"))

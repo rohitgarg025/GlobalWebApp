@@ -16,10 +16,12 @@ YEL = PatternFill("solid", fgColor="FFFF00")
 HDR = PatternFill("solid", fgColor="D9D9D9")
 SEC = PatternFill("solid", fgColor="DDEBF7")
 TOT = PatternFill("solid", fgColor="FCE4D6")
+SRC_FILL = {"IS": PatternFill("solid", fgColor="FFE699"), "assumption": PatternFill("solid", fgColor="F8CBAD")}
+SRC_NAME = {"drawing": "Drawing", "IS": "Indian Standard", "assumption": "Assumption"}
 DIAS = [8, 10, 12, 16, 20, 25, 32, 40]
 HEAD = ["S.No.", "Item", "Discription", "Dimensions", "Nos. of members", "Nos.", "Nos. of Bar", "Dia", "Cut Length",
         "8MM", "10MM", "12MM", "16MM", "20MM", "25MM", "32MM", "40MM", "TOTAL", "Remark"]
-WID = [6, 16, 36, 14, 9, 6, 8, 6, 10, 9, 9, 9, 9, 9, 9, 9, 9, 10, 44]
+WID = [6, 16, 36, 14, 9, 6, 8, 6, 10, 9, 9, 9, 9, 9, 9, 9, 9, 10, 44, 16, 60]
 SHEETS = [("beam", "Beam Steel", "BEAM - STEEL BAR BENDING SCHEDULE"),
           ("slab", "Slab Steel", "SLAB - STEEL BAR BENDING SCHEDULE"),
           ("column", "Column Steel", "COLUMN - STEEL BAR BENDING SCHEDULE"),
@@ -55,6 +57,7 @@ def write_xlsx(res: BBSResult, conv: Conventions, path: str, subtitle: str = "")
     wb.remove(wb.active)
     summ = wb.create_sheet("Summary")
     totals = {}
+    by_src: dict[str, float] = {}
     for element, name, head in SHEETS:
         mems = [m_ for m_ in res.members if m_.element == element]
         if not mems:
@@ -63,7 +66,7 @@ def write_xlsx(res: BBSResult, conv: Conventions, path: str, subtitle: str = "")
         for i, w in enumerate(WID, 1):
             ws.column_dimensions[get_column_letter(i)].width = w
         _title(ws, res.project, res.company, f"{head}{(' - ' + subtitle) if subtitle else ''}", 19)
-        for i, h in enumerate(HEAD, 1):
+        for i, h in enumerate(HEAD + ["Source", "Basis (drawing > IS > assumption)"], 1):
             _c(ws, 4, i, h, bold=True, fill=HDR, wrap=True)
         ws.row_dimensions[4].height = 27
         ws.freeze_panes = "A5"
@@ -93,6 +96,9 @@ def write_xlsx(res: BBSResult, conv: Conventions, path: str, subtitle: str = "")
                     _c(ws, r, 10 + k, f'=IF(H{r}={d},(E{r}*F{r}*G{r}*I{r}*{conv.unit_weight(d)}),"-")', fmt="0.00")
                 _c(ws, r, 18, f"=SUM(J{r}:Q{r})", fmt="0.00")
                 _c(ws, r, 19, row.remark, al="left")
+                _c(ws, r, 20, SRC_NAME[row.source], fill=SRC_FILL.get(row.source))
+                _c(ws, r, 21, row.basis, al="left", wrap=False)
+                by_src[row.source] = by_src.get(row.source, 0.0) + row.kg(conv)
                 r += 1
         ws.merge_cells(start_row=r, start_column=1, end_row=r, end_column=9)
         _c(ws, r, 1, f"Total {name} ( In KG)", bold=True, fill=TOT)
@@ -142,7 +148,22 @@ def write_xlsx(res: BBSResult, conv: Conventions, path: str, subtitle: str = "")
                 L = get_column_letter(j)
                 _c(s, r, j, f"={L}{gt}+{L}{r - 1}", bold=True, fill=TOT, fmt="0.000" if j == 11 else "#,##0")
             r += 1
-    notes = ["Prepared automatically from the DXF (drawing read by Claude, quantities computed by code).",
+    if by_src:
+        r += 1
+        _c(s, r, 1, "STEEL BY SOURCE OF VALUES", bold=True, fill=HDR, al="left")
+        _c(s, r, 10, "KG", bold=True, fill=HDR)
+        _c(s, r, 11, "%", bold=True, fill=HDR)
+        tot_src = sum(by_src.values()) or 1.0
+        for k_ in ("drawing", "IS", "assumption"):
+            r += 1
+            _c(s, r, 1, {"drawing": "Drawing", "IS": "Indian Standard (drawing silent)",
+                         "assumption": "Assumption (drawing and IS silent)"}[k_], al="left", fill=SRC_FILL.get(k_))
+            _c(s, r, 10, round(by_src.get(k_, 0.0), 1), fmt="#,##0")
+            _c(s, r, 11, round(100 * by_src.get(k_, 0.0) / tot_src, 1), fmt="0.0")
+        r += 1
+    notes = ["Order of precedence for every value: the drawing, then Indian Standards (IS 456, SP 34), then an assumption. "
+             "Rows taking any value from IS or an assumption are coloured and say which value on the right.",
+             "Prepared automatically from the DXF (drawing read by Claude, quantities computed by code).",
              f"Conventions: {conv.name}. Unit weights: " + ", ".join(f"{d}={conv.unit_weight(d)}" for d in DIAS[:7]) + " kg/m.",
              "Check every item on 'Review Items' before cutting. Sheets used are listed on 'Sheets'."]
     if res.usage:
