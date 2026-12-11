@@ -42,6 +42,22 @@ class Project(Base):
     created_by = Column(String)
 
 
+class ProjectMember(Base):
+    """A user's role on one project: owner | admin | editor | viewer.
+
+    A user sees only the projects they are a member of (global admins see all); what they
+    may do there also needs the module in their global role."""
+    __tablename__ = "project_members"
+    id = Column(Integer, primary_key=True)
+    project_id = Column(Integer, ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True)
+    user_id = Column(Integer, ForeignKey("auth_users.id", ondelete="CASCADE"), nullable=False, index=True)
+    role = Column(String, nullable=False, default="viewer")
+    created_at = Column(DateTime, default=datetime.utcnow)
+    created_by_id = Column(Integer, ForeignKey("auth_users.id"))
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    __table_args__ = (UniqueConstraint("project_id", "user_id"),)
+
+
 class QsActivity(Base):
     __tablename__ = "qs_activities"
     id = Column(Integer, primary_key=True)

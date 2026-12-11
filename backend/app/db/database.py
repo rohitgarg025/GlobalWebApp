@@ -76,6 +76,7 @@ _POST_BASELINE_TABLES = {
     "bbs_tasks", "bbs_members", "bbs_member_facts", "bbs_requirements", "bbs_runs", "bbs_bars",
     "bbs_corrections", "bbs_llm_calls",
     "pm_progress_entries", "pm_schedule_revisions", "pm_revision_activities",
+    "project_members",
 }
 
 
@@ -183,8 +184,6 @@ def _seed_roles() -> None:
         admin = db.query(AuthRole).filter(AuthRole.name == "admin").first()
         if not admin:
             db.add(AuthRole(name="admin", modules=json.dumps(ALL_MODULES), is_system=True))
-        else:
-            admin.modules = json.dumps(ALL_MODULES)
         db.commit()
     finally:
         db.close()

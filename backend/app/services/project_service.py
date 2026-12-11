@@ -13,6 +13,7 @@ from app.db.models import (
     PmHindrance,
     PmCodeCounter,
     Drawing,
+    ProjectMember,
 )
 
 
@@ -139,5 +140,6 @@ def delete_project(db: Session, project_id: int) -> None:
             "Project has related data. Archive it instead of deleting.",
         )
     db.query(PmCodeCounter).filter_by(project_id=project_id).delete()
+    db.query(ProjectMember).filter_by(project_id=project_id).delete()
     db.delete(proj)
     db.commit()

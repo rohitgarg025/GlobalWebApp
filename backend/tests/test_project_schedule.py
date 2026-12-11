@@ -15,7 +15,7 @@ from sqlalchemy.orm import sessionmaker
 
 import app.db.models  # noqa: F401 — registers models
 from app.db.database import Base, get_db
-from app.db.models import AuthUser, Project, QsFloor
+from app.db.models import AuthRole, AuthUser, Project, QsFloor
 from app.main_api import app
 from app.services.auth_deps import get_current_user, get_current_user_modules
 from app.services.modules import MODULE_PROJECT_SCHEDULE
@@ -31,6 +31,10 @@ class ScheduleTests(unittest.TestCase):
         engine = create_engine(f"sqlite:///{cls.tmp}/test.db", connect_args={"check_same_thread": False})
         Base.metadata.create_all(engine)
         cls.Session = sessionmaker(bind=engine, autoflush=False)
+        with cls.Session() as s:
+            # role 1 is the global admin role, so project access checks pass; the module is faked below
+            s.add(AuthRole(id=1, name="admin", modules="[]", is_system=True))
+            s.commit()
 
         def db():
             s = cls.Session()

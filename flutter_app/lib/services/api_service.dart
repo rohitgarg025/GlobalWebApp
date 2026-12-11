@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:typed_data';
+import 'package:flutter/foundation.dart' show kIsWeb, kReleaseMode;
 import 'package:http/http.dart' as http;
 import 'package:file_picker/file_picker.dart';
 
@@ -10,8 +11,20 @@ import 'auth_service.dart';
 class ApiService {
   static const String baseUrl = String.fromEnvironment(
     'API_URL',
-    defaultValue: 'http://127.0.0.1:8765',
+    defaultValue: kReleaseMode ? '' : 'http://127.0.0.1:8765',
   );
+
+  /// Fail fast instead of silently calling localhost from a release build.
+  /// Web release builds may use an empty API_URL for same-origin /api calls.
+  static void validateApiConfiguration() {
+    if (!kReleaseMode) return;
+    if (baseUrl.contains('localhost') || baseUrl.contains('127.0.0.1')) {
+      throw StateError('API_URL must not point to localhost in release builds.');
+    }
+    if (baseUrl.isEmpty && !kIsWeb) {
+      throw StateError('API_URL is required for non-web release builds.');
+    }
+  }
 
   /// Auth headers for every API call; signs the user out on a 401.
   static Map<String, String> get _auth => AuthService.authHeaders;

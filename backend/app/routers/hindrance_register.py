@@ -5,16 +5,20 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from app.db.database import get_db
-from app.db.models import AuthUser
+from app.db.models import AuthUser, PmHindrance
 from app.services import hindrance_service as svc
 from app.services import schedule_service as schedule_svc
 from app.services.auth_deps import require_module
 from app.services.modules import MODULE_HINDRANCE_REGISTER
+from app.services.project_access import project_guard, via
 
 router = APIRouter(
     prefix="/api/hindrance-register",
     tags=["hindrance-register"],
-    dependencies=[Depends(require_module(MODULE_HINDRANCE_REGISTER))],
+    dependencies=[
+        Depends(require_module(MODULE_HINDRANCE_REGISTER)),
+        Depends(project_guard(resolvers={"hindrance_id": via(PmHindrance)})),
+    ],
 )
 
 

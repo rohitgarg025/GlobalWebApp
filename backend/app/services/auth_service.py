@@ -1,48 +1,119 @@
 """Google ID-token verification, user provisioning and JWT session tokens."""
 
 import json
-import os
 import logging
 import secrets
 from datetime import datetime, timedelta, timezone
 
 import jwt
+from google.auth import exceptions as google_auth_exceptions
 from google.auth.transport import requests as google_requests
 from google.oauth2 import id_token as google_id_token
 from sqlalchemy.orm import Session
 
 from app.db.models import AuthRole, AuthUser
+from app.services.app_config import env, is_development, is_production
+from dotenv import load_dotenv
 
-GOOGLE_CLIENT_ID = os.getenv("GOOGLE_CLIENT_ID", "")
-# Random default keeps dev working out of the box; set AUTH_SECRET_KEY in
-# production or sessions are invalidated on every restart.
-AUTH_SECRET_KEY = os.getenv("AUTH_SECRET_KEY") or secrets.token_hex(32)
-if not os.getenv("AUTH_SECRET_KEY"):
-    logging.getLogger(__name__).warning(
-        "AUTH_SECRET_KEY is not set: using a random key, so every restart signs all users out. "
-        "Set it (Fly secret / AWS SSM /gbe/AUTH_SECRET_KEY) in production.")
-ADMIN_EMAILS = {
-    e.strip().lower()
-    for e in os.getenv("ADMIN_EMAILS", "rohitgarg025@gmail.com").split(",")
-    if e.strip()
-}
 TOKEN_TTL_DAYS = 7
 JWT_ALGORITHM = "HS256"
+_FALLBACK_SECRET: str | None = None
+_FALLBACK_SECRET_WARNED = False
 
+load_dotenv()
 
 class AuthError(Exception):
     """Raised for any authentication failure; routers map it to 401."""
 
 
+class AuthConfigError(Exception):
+    """Raised when required auth configuration is missing or invalid."""
+
+
+def google_client_id() -> str:
+    return env("GOOGLE_CLIENT_ID")
+
+
+def _load_admin_allowlist() -> set[str]:
+    try:
+        from app.config import admin_config
+    except Exception:
+        return set()
+    raw = getattr(admin_config, "ADMIN_EMAILS", set()) or set()
+    return {str(email).strip().lower() for email in raw if str(email).strip()}
+
+
+def admin_allowlist() -> set[str]:
+    return _load_admin_allowlist()
+
+
+def admin_emails() -> set[str]:
+    return admin_allowlist()
+
+
+def normalize_email(email: str | None) -> str:
+    return (email or "").strip().lower()
+
+
+def is_allowlisted(email: str | None) -> bool:
+    return normalize_email(email) in admin_allowlist()
+
+
+ACCESS_DENIED_CODE = "ACCESS_NOT_GRANTED"
+ACCESS_DENIED_MESSAGE = (
+    "Your Google account does not currently have access to Global Buildestate. "
+    "Please contact your administrator to request access."
+)
+
+
+class AccessDeniedError(Exception):
+    """Verified Google identity is not present in the admin allowlist."""
+
+
+def dev_login_email() -> str:
+    return (env("DEV_LOGIN_EMAIL") or "dev@local").lower()
+
+
+def dev_login_enabled() -> bool:
+    """Dev login is off unless explicitly enabled in a development environment."""
+    if env("DISABLE_DEV_LOGIN") == "1":
+        return False
+    if env("ENABLE_DEV_LOGIN") != "1":
+        return False
+    return is_development()
+
+
+def auth_secret_key() -> str:
+    key = env("AUTH_SECRET_KEY")
+    if key:
+        if is_production() and len(key) < 32:
+            raise AuthConfigError("AUTH_SECRET_KEY must be at least 32 characters in production.")
+        return key
+    if is_production():
+        raise AuthConfigError("AUTH_SECRET_KEY is required in production-like environments.")
+
+    global _FALLBACK_SECRET, _FALLBACK_SECRET_WARNED
+    if _FALLBACK_SECRET is None:
+        _FALLBACK_SECRET = secrets.token_hex(32)
+        if not _FALLBACK_SECRET_WARNED:
+            logging.getLogger(__name__).warning(
+                "AUTH_SECRET_KEY is not set: using a random development-only key, "
+                "so every restart signs all users out."
+            )
+            _FALLBACK_SECRET_WARNED = True
+    return _FALLBACK_SECRET
+
+
 def verify_google_token(id_token_str: str) -> dict:
     """Verify a Google ID token and return {email, name, picture}."""
-    if not GOOGLE_CLIENT_ID:
+    client_id = google_client_id()
+    if not client_id:
         raise AuthError("Server is missing GOOGLE_CLIENT_ID configuration.")
     try:
         info = google_id_token.verify_oauth2_token(
-            id_token_str, google_requests.Request(), audience=GOOGLE_CLIENT_ID
+            id_token_str, google_requests.Request(), audience=client_id
         )
-    except ValueError as e:
+    except (ValueError, google_auth_exceptions.GoogleAuthError) as e:
         raise AuthError(f"Invalid Google token: {e}")
     email = (info.get("email") or "").lower()
     if not email or not info.get("email_verified", False):
@@ -61,14 +132,26 @@ def get_role_modules(role: AuthRole) -> list:
         return []
 
 
+
 def login(db: Session, id_token_str: str) -> dict:
-    """Verify the Google token, find-or-create the user, return token + profile."""
+    """Verify the Google token, find-or-create the user, return token + profile.
+
+    Signup is open: any verified Google account gets an account on first sign-in, with the
+    guest role and no projects, until an admin adds them to projects. Emails in
+    admin_config.ADMIN_EMAILS are made global admins on their first sign-in."""
     profile = verify_google_token(id_token_str)
     user = provision_user(db, profile["email"], profile["name"], profile["picture"])
     return issue_session(db, user)
 
 
-def provision_user(db: Session, email: str, name: str = None, picture: str = None) -> AuthUser:
+def provision_user(
+    db: Session,
+    email: str,
+    name: str = None,
+    picture: str = None,
+    *,
+    bootstrap_admin: bool = True,
+) -> AuthUser:
     email = email.lower()
     user = db.query(AuthUser).filter(AuthUser.email == email).first()
 
@@ -76,12 +159,16 @@ def provision_user(db: Session, email: str, name: str = None, picture: str = Non
     guest_role = db.query(AuthRole).filter(AuthRole.name == "guest").first()
 
     if user is None:
-        role = admin_role if email in ADMIN_EMAILS else guest_role
+        admins = admin_emails()
+        role = (
+            admin_role
+            if bootstrap_admin and email in admins and admin_role is not None
+            else guest_role
+        )
+        if role is None:
+            raise AuthConfigError("Required auth role is missing.")
         user = AuthUser(email=email, role_id=role.id)
         db.add(user)
-    elif email in ADMIN_EMAILS:
-        # Bootstrap guarantee: configured admins can never be locked out
-        user.role_id = admin_role.id
 
     if name:
         user.display_name = name
@@ -104,28 +191,32 @@ def issue_session(db: Session, user: AuthUser) -> dict:
             "iat": now,
             "exp": now + timedelta(days=TOKEN_TTL_DAYS),
         },
-        AUTH_SECRET_KEY,
+        auth_secret_key(),
         algorithm=JWT_ALGORITHM,
     )
+    from app.services.project_access import user_projects
+
     return {
         "token": token,
-        "user": user_out(user, role, modules),
+        "user": user_out(user, role, modules, projects=user_projects(db, user)),
     }
 
 
 def decode_session_token(token: str) -> dict:
     try:
-        return jwt.decode(token, AUTH_SECRET_KEY, algorithms=[JWT_ALGORITHM])
+        return jwt.decode(token, auth_secret_key(), algorithms=[JWT_ALGORITHM])
     except jwt.ExpiredSignatureError:
         raise AuthError("Session expired. Please sign in again.")
     except jwt.InvalidTokenError:
         raise AuthError("Invalid session token.")
 
 
-def user_out(user: AuthUser, role: AuthRole, modules: list = None) -> dict:
+def user_out(user: AuthUser, role: AuthRole, modules: list = None, projects: list = None) -> dict:
+    """projects ([{id, name, role}]) is included only where the caller looked it up."""
     if modules is None:
         modules = get_role_modules(role)
     return {
+        "projects": projects,
         "id": user.id,
         "email": user.email,
         "name": user.display_name,

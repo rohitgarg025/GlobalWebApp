@@ -1,4 +1,3 @@
-import os
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -16,6 +15,7 @@ from app.routers.quantity_takeoff import router as takeoff_router
 from app.routers.bbs import router as bbs_router
 from app.routers.drawing_register import router as drawing_router
 from app.routers.release_notes import router as release_notes_router
+from app.services.app_config import resolve_allowed_origins, validate_production_config
 from app.services.auth_deps import require_module
 from app.services.modules import MODULE_REPORT_TRANSFORMER, MODULE_QUANTITY_SHEET
 from app.db.database import init_db
@@ -23,6 +23,7 @@ from app.db.database import init_db
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    validate_production_config()
     base = Path(__file__).parent.parent / "temp"
     (base / "outputs").mkdir(parents=True, exist_ok=True)
     init_db()
@@ -38,16 +39,14 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-# CORS — defaults to all origins for local dev; set ALLOWED_ORIGINS in production
-_origins_raw = os.getenv("ALLOWED_ORIGINS", "*")
-_origins = ["*"] if _origins_raw == "*" else [o.strip() for o in _origins_raw.split(",")]
-
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=_origins,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_origins=resolve_allowed_origins(),
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "Accept"],
+    allow_credentials=False,
 )
+
 
 @app.get("/api/health")
 async def health():

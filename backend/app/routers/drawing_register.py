@@ -8,13 +8,21 @@ from app.db.database import get_db
 from app.db.models import AuthUser
 from app.services import drawing_report
 from app.services import drawing_service as svc
+from app.db.models import Drawing, DrawingRevision
 from app.services.auth_deps import require_module
 from app.services.modules import MODULE_DRAWING_REGISTER, MODULE_DRAWING_REGISTER_DELETE
+from app.services.project_access import project_guard, via
 
 router = APIRouter(
     prefix="/api/drawing-register",
     tags=["drawing-register"],
-    dependencies=[Depends(require_module(MODULE_DRAWING_REGISTER))],
+    dependencies=[
+        Depends(require_module(MODULE_DRAWING_REGISTER)),
+        Depends(project_guard(resolvers={
+            "drawing_id": via(Drawing),
+            "revision_id": via(DrawingRevision, parent=("drawing_id", Drawing)),
+        })),
+    ],
 )
 
 _MEDIA = {"PDF": "application/pdf", "DWG": "application/acad"}

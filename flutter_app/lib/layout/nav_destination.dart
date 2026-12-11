@@ -13,6 +13,9 @@ class NavDestination {
   final String? requiredModule;
   final bool requiredAdmin;
 
+  /// Shown to global admins and to admins / owners of at least one project.
+  final bool requiredProjectAdmin;
+
   const NavDestination({
     required this.id,
     required this.label,
@@ -22,6 +25,7 @@ class NavDestination {
     this.enabled = true,
     this.requiredModule,
     this.requiredAdmin = false,
+    this.requiredProjectAdmin = false,
   }) : activeIcon = activeIcon ?? icon;
 }
 
@@ -37,13 +41,15 @@ class NavSection {
 List<NavSection> get appNavSections {
   final modules = AuthService.instance.modules;
   final isAdmin = AuthService.instance.isAdmin;
+  final managesProjects = AuthService.instance.managesAnyProject;
   return _allNavSections
       .map((s) => NavSection(
             title: s.title,
             destinations: s.destinations
                 .where((d) =>
                     (d.requiredModule == null || modules.contains(d.requiredModule)) &&
-                    (!d.requiredAdmin || isAdmin))
+                    (!d.requiredAdmin || isAdmin) &&
+                    (!d.requiredProjectAdmin || managesProjects))
                 .toList(),
           ))
       .where((s) => s.destinations.isNotEmpty)
@@ -133,7 +139,7 @@ final List<NavSection> _allNavSections = [
         label: 'Project Master',
         icon: Icons.apartment_outlined,
         activeIcon: Icons.apartment,
-        requiredAdmin: true,
+        requiredProjectAdmin: true,
       ),
       NavDestination(
         id: 'version_history',

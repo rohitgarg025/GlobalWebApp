@@ -7,6 +7,18 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'api_service.dart' show ApiService;
 
+/// A project the user may open, and their role on it (owner | admin | editor | viewer).
+class ProjectAccess {
+  final int id;
+  final String name;
+  final String role;
+
+  const ProjectAccess({required this.id, required this.name, required this.role});
+
+  factory ProjectAccess.fromJson(Map<String, dynamic> j) =>
+      ProjectAccess(id: j['id'] as int, name: j['name'] as String, role: j['role'] as String);
+}
+
 class AuthUser {
   final int id;
   final String email;
@@ -14,6 +26,7 @@ class AuthUser {
   final String? picture;
   final String role;
   final List<String> modules;
+  final List<ProjectAccess> projects;
 
   const AuthUser({
     required this.id,
@@ -22,6 +35,7 @@ class AuthUser {
     this.picture,
     required this.role,
     required this.modules,
+    this.projects = const [],
   });
 
   factory AuthUser.fromJson(Map<String, dynamic> j) => AuthUser(
@@ -31,6 +45,9 @@ class AuthUser {
         picture: j['picture'] as String?,
         role: j['role'] as String,
         modules: (j['modules'] as List).cast<String>(),
+        projects: ((j['projects'] as List?) ?? const [])
+            .map((e) => ProjectAccess.fromJson(e as Map<String, dynamic>))
+            .toList(),
       );
 }
 
@@ -46,22 +63,61 @@ class AuthService extends ChangeNotifier {
 
   bool _initialized = false;
   bool _signingIn = false;
+  bool _googleLoginInFlight = false;
   String? _token;
   AuthUser? _user;
   String? _error;
+  bool _accessDenied = false;
+  String? _accessDeniedMessage;
 
   bool get initialized => _initialized;
   bool get signingIn => _signingIn;
   bool get isAuthenticated => _token != null && _user != null;
   AuthUser? get user => _user;
   String? get error => _error;
+  bool get accessDenied => _accessDenied;
+  String? get accessDeniedMessage => _accessDeniedMessage;
   Set<String> get modules => _user?.modules.toSet() ?? {};
   bool get isAdmin => _user?.role == 'admin';
+
+  /// The projects the user may open (global admins: every active project, as owner).
+  List<ProjectAccess> get projects => _user?.projects ?? const [];
+
+  /// Signed in, but not yet added to any project (open signup lands here).
+  bool get hasNoProjects => !isAdmin && projects.isEmpty;
+
+  /// Admin or owner of at least one project: may manage that project's members and floors.
+  bool get managesAnyProject =>
+      isAdmin || projects.any((p) => p.role == 'admin' || p.role == 'owner');
 
   /// Static access for API clients.
   static Map<String, String> get authHeaders {
     final t = instance._token;
     return t == null ? {} : {'Authorization': 'Bearer $t'};
+  }
+
+  static const accessDeniedCode = 'ACCESS_NOT_GRANTED';
+
+  static bool isAccessDeniedResponse(http.Response res) {
+    if (res.statusCode != 403) return false;
+    try {
+      final body = jsonDecode(res.body);
+      final detail = body is Map ? body['detail'] : null;
+      return detail is Map && detail['code'] == accessDeniedCode;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static String? accessDeniedMessageFromResponse(http.Response res) {
+    try {
+      final body = jsonDecode(res.body);
+      final detail = body is Map ? body['detail'] : null;
+      if (detail is Map && detail['code'] == accessDeniedCode) {
+        return detail['message']?.toString();
+      }
+    } catch (_) {}
+    return null;
   }
 
   /// Restore a stored session and start listening for Google sign-in events
@@ -95,11 +151,25 @@ class AuthService extends ChangeNotifier {
     _initialized = true;
     notifyListeners();
 
+    // The web GIS button reports through onCurrentUserChanged, but a Google
+    // account can already be current before that listener observes a change.
+    // Check it explicitly so a persisted/reused Google session still reaches
+    // the backend allowlist check instead of silently staying on sign-in.
+    if (!isAuthenticated) {
+      final currentUser = _googleSignIn.currentUser;
+      if (currentUser != null) {
+        await _loginWithGoogleAccount(currentUser);
+      }
+    }
+
     // Non-web platforms can attempt silent sign-in; on web the GIS button flow
     // handles this via onCurrentUserChanged.
     if (!kIsWeb && !isAuthenticated) {
       try {
-        await _googleSignIn.signInSilently();
+        final account = await _googleSignIn.signInSilently();
+        if (account != null && !isAuthenticated) {
+          await _loginWithGoogleAccount(account);
+        }
       } catch (_) {}
     }
   }
@@ -150,8 +220,12 @@ class AuthService extends ChangeNotifier {
   }
 
   Future<void> _loginWithGoogleAccount(GoogleSignInAccount account) async {
+    if (_googleLoginInFlight) return;
+    _googleLoginInFlight = true;
     _signingIn = true;
     _error = null;
+    _accessDenied = false;
+    _accessDeniedMessage = null;
     notifyListeners();
     try {
       final auth = await account.authentication;
@@ -167,6 +241,15 @@ class AuthService extends ChangeNotifier {
           )
           .timeout(const Duration(seconds: 15));
       if (res.statusCode != 200) {
+        if (AuthService.isAccessDeniedResponse(res)) {
+          _accessDenied = true;
+          _accessDeniedMessage = AuthService.accessDeniedMessageFromResponse(res);
+          await _clearSession();
+          try {
+            await _googleSignIn.signOut();
+          } catch (_) {}
+          return;
+        }
         String detail = 'Sign-in was rejected by the server.';
         try {
           detail = (jsonDecode(res.body) as Map)['detail']?.toString() ?? detail;
@@ -182,6 +265,7 @@ class AuthService extends ChangeNotifier {
       _error = e.toString().replaceFirst('Exception: ', '');
       await _clearSession();
     } finally {
+      _googleLoginInFlight = false;
       _signingIn = false;
       notifyListeners();
     }
@@ -204,7 +288,22 @@ class AuthService extends ChangeNotifier {
     } catch (_) {}
   }
 
+  void clearAccessDenied() {
+    _accessDenied = false;
+    _accessDeniedMessage = null;
+    notifyListeners();
+  }
+
+  @visibleForTesting
+  void debugSetAccessDenied() {
+    _accessDenied = true;
+    _accessDeniedMessage = null;
+    notifyListeners();
+  }
+
   Future<void> signOut() async {
+    _accessDenied = false;
+    _accessDeniedMessage = null;
     await _clearSession();
     try {
       await _googleSignIn.signOut();

@@ -25,7 +25,7 @@ from sqlalchemy.orm import sessionmaker
 import app.db.models  # noqa: F401
 from app.db import database
 from app.db.database import Base, get_db
-from app.db.models import AuthUser, BbsMember, BbsRequirement, Drawing, DrawingRevision, Project
+from app.db.models import AuthRole, AuthUser, BbsMember, BbsRequirement, Drawing, DrawingRevision, Project
 from app.main_api import app
 from app.services.auth_deps import get_current_user, get_current_user_modules
 from app.services.bbs import convert, drawings, llm, service, tasks
@@ -109,6 +109,8 @@ class _Base(unittest.TestCase):
                 s.close()
 
         with cls.Session() as s:
+            # role 1 is the global admin role, so project access checks pass; the module is faked below
+            s.add(AuthRole(id=1, name="admin", modules="[]", is_system=True))
             s.add_all([Project(id=1, name="Tower A"), Project(id=2, name="Tower B")])
             s.add_all([BbsRequirement(member_type="beam", fact_type=f, required=True, typical_sheet_types_json=[],
                                       description=f)

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../services/auth_service.dart';
+import 'access_denied_screen.dart';
 import '../widgets/google_sign_in_button_stub.dart'
     if (dart.library.js_interop) '../widgets/google_sign_in_button_web.dart';
 
@@ -22,11 +23,13 @@ class _DevLoginButton extends StatelessWidget {
         ),
         onPressed: () => AuthService.instance.signInAsDevUser(),
         icon: const Icon(Icons.developer_mode_outlined, size: 18),
-        label: const Text('Skip — Enter as Dev / Admin', style: TextStyle(fontSize: 13)),
+        label: const Text('Dev login (local only)', style: TextStyle(fontSize: 13)),
       ),
     );
   }
 }
+
+const bool _kDevLoginEnabled = bool.fromEnvironment('ENABLE_DEV_LOGIN');
 
 const Color _kBrand = Color(0xFF0066CC);
 
@@ -35,7 +38,20 @@ class SignInScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: AuthService.instance,
+      builder: (context, _) => _buildContent(context),
+    );
+  }
+
+  Widget _buildContent(BuildContext context) {
     final auth = AuthService.instance;
+    if (auth.accessDenied) {
+      return AccessDeniedScreen(
+        onBack: auth.clearAccessDenied,
+        message: auth.accessDeniedMessage,
+      );
+    }
     return Scaffold(
       backgroundColor: const Color(0xFFF5F7FA),
       body: Center(
@@ -83,19 +99,21 @@ class SignInScreen extends StatelessWidget {
                   )
                 else ...[
                   buildGoogleSignInButton(),
-                  const SizedBox(height: 12),
-                  const Row(
-                    children: [
-                      Expanded(child: Divider()),
-                      Padding(
-                        padding: EdgeInsets.symmetric(horizontal: 12),
-                        child: Text('or', style: TextStyle(fontSize: 12, color: Colors.grey)),
-                      ),
-                      Expanded(child: Divider()),
-                    ],
-                  ),
-                  const SizedBox(height: 12),
-                  _DevLoginButton(),
+                  if (_kDevLoginEnabled) ...[
+                    const SizedBox(height: 12),
+                    const Row(
+                      children: [
+                        Expanded(child: Divider()),
+                        Padding(
+                          padding: EdgeInsets.symmetric(horizontal: 12),
+                          child: Text('or', style: TextStyle(fontSize: 12, color: Colors.grey)),
+                        ),
+                        Expanded(child: Divider()),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                    _DevLoginButton(),
+                  ],
                 ],
                 if (auth.error != null) ...[
                   const SizedBox(height: 20),

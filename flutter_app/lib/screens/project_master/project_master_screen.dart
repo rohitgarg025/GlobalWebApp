@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import '../../services/auth_service.dart';
 import '../../services/project_api.dart';
+import 'project_members_dialog.dart';
 
 const Color _kBrand = Color(0xFF0066CC);
 const Color _kError = Color(0xFFD32F2F);
@@ -18,6 +20,10 @@ class _ProjectMasterScreenState extends State<ProjectMasterScreen> {
   String? _error;
   bool _showArchived = false;
 
+  /// Global admins create, edit, archive and delete projects; project admins and owners
+  /// manage their own projects' members and floors.
+  bool get _isAdmin => AuthService.instance.isAdmin;
+
   @override
   void initState() {
     super.initState();
@@ -31,7 +37,8 @@ class _ProjectMasterScreenState extends State<ProjectMasterScreen> {
     });
     try {
       final projects = await ProjectApi.listProjects(includeArchived: _showArchived);
-      if (mounted) setState(() => _projects = projects);
+      // project admins see only the projects they manage
+      if (mounted) setState(() => _projects = _isAdmin ? projects : projects.where((p) => p.canManage).toList());
     } catch (e) {
       if (mounted) setState(() => _error = e.toString());
     } finally {
@@ -71,7 +78,7 @@ class _ProjectMasterScreenState extends State<ProjectMasterScreen> {
                 Text('Project Master',
                     style: TextStyle(
                         fontSize: 18, fontWeight: FontWeight.w700, color: Color(0xFF1A1A2E))),
-                Text('Create and manage projects used across all modules',
+                Text('Projects used across all modules, and who may open each one',
                     style: TextStyle(fontSize: 12, color: Colors.grey)),
               ],
             ),
@@ -85,18 +92,20 @@ class _ProjectMasterScreenState extends State<ProjectMasterScreen> {
                   _load();
                 },
               ),
-              const SizedBox(width: 12),
-              ElevatedButton.icon(
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: _kBrand,
-                  foregroundColor: Colors.white,
-                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+              if (_isAdmin) ...[
+                const SizedBox(width: 12),
+                ElevatedButton.icon(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: _kBrand,
+                    foregroundColor: Colors.white,
+                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                  ),
+                  onPressed: () => _showProjectDialog(null),
+                  icon: const Icon(Icons.add, size: 18),
+                  label: const Text('New Project', style: TextStyle(fontSize: 13)),
                 ),
-                onPressed: () => _showProjectDialog(null),
-                icon: const Icon(Icons.add, size: 18),
-                label: const Text('New Project', style: TextStyle(fontSize: 13)),
-              ),
+              ],
             ],
           ),
         ],
@@ -132,8 +141,9 @@ class _ProjectMasterScreenState extends State<ProjectMasterScreen> {
               style: TextStyle(color: Colors.grey.shade500, fontSize: 15),
             ),
             const SizedBox(height: 6),
-            Text('Click "New Project" to create the first one.',
-                style: TextStyle(color: Colors.grey.shade400, fontSize: 13)),
+            if (_isAdmin)
+              Text('Click "New Project" to create the first one.',
+                  style: TextStyle(color: Colors.grey.shade400, fontSize: 13)),
           ],
         ),
       );
@@ -155,7 +165,7 @@ class _ProjectMasterScreenState extends State<ProjectMasterScreen> {
             2: FlexColumnWidth(1.5),
             3: FlexColumnWidth(1.8),
             4: FixedColumnWidth(90),
-            5: FixedColumnWidth(160),
+            5: FixedColumnWidth(200),
           },
           children: [
             _tableHeader(['Project Name', 'Code', 'Location', 'Client', 'Status', 'Actions']),
@@ -226,29 +236,37 @@ class _ProjectMasterScreenState extends State<ProjectMasterScreen> {
           child: Row(
             children: [
               _IconBtn(
+                icon: Icons.group_outlined,
+                tooltip: 'Members',
+                onTap: () => _showMembersDialog(p),
+              ),
+              const SizedBox(width: 4),
+              _IconBtn(
                 icon: Icons.layers_outlined,
                 tooltip: 'Manage Floors',
                 onTap: () => _showFloorsDialog(p),
               ),
-              const SizedBox(width: 4),
-              _IconBtn(
-                icon: Icons.edit_outlined,
-                tooltip: 'Edit',
-                onTap: () => _showProjectDialog(p),
-              ),
-              const SizedBox(width: 4),
-              _IconBtn(
-                icon: isArchived ? Icons.unarchive_outlined : Icons.archive_outlined,
-                tooltip: isArchived ? 'Unarchive' : 'Archive',
-                onTap: () => _toggleArchive(p),
-              ),
-              const SizedBox(width: 4),
-              _IconBtn(
-                icon: Icons.delete_outline,
-                tooltip: 'Delete',
-                color: _kError,
-                onTap: () => _deleteProject(p),
-              ),
+              if (_isAdmin) ...[
+                const SizedBox(width: 4),
+                _IconBtn(
+                  icon: Icons.edit_outlined,
+                  tooltip: 'Edit',
+                  onTap: () => _showProjectDialog(p),
+                ),
+                const SizedBox(width: 4),
+                _IconBtn(
+                  icon: isArchived ? Icons.unarchive_outlined : Icons.archive_outlined,
+                  tooltip: isArchived ? 'Unarchive' : 'Archive',
+                  onTap: () => _toggleArchive(p),
+                ),
+                const SizedBox(width: 4),
+                _IconBtn(
+                  icon: Icons.delete_outline,
+                  tooltip: 'Delete',
+                  color: _kError,
+                  onTap: () => _deleteProject(p),
+                ),
+              ],
             ],
           ),
         ),
@@ -264,6 +282,12 @@ class _ProjectMasterScreenState extends State<ProjectMasterScreen> {
         onSaved: _load,
       ),
     );
+  }
+
+  Future<void> _showMembersDialog(Project p) async {
+    await showDialog(context: context, builder: (_) => ProjectMembersDialog(project: p));
+    // the user may have changed what they themselves can see
+    await AuthService.instance.refreshProfile();
   }
 
   void _showFloorsDialog(Project p) {

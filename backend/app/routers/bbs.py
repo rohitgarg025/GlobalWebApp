@@ -13,16 +13,26 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from app.db.database import get_db
-from app.db.models import AuthUser
+from app.db.models import AuthUser, BbsDrawing, BbsMember, BbsMemberFact, BbsRun
 from app.services import project_service
 from app.services.auth_deps import require_module
+from app.services.project_access import project_guard, via
 from app.services.bbs import attention, drawings, xlsx
 from app.services.bbs import service as svc
 from app.services.bbs.calc import SHAPES
 from app.services.bbs.calc.members import GEOMETRY, ROLE_LABEL, ROLES
 from app.services.modules import MODULE_BBS, MODULE_BBS_APPROVE
 
-router = APIRouter(prefix="/api/bbs", tags=["bbs"], dependencies=[Depends(require_module(MODULE_BBS))])
+router = APIRouter(prefix="/api/bbs", tags=["bbs"], dependencies=[
+    Depends(require_module(MODULE_BBS)),
+    # the project behind each route; the bbs-xlsx POSTs may write a draft run, so they need editor
+    Depends(project_guard(resolvers={
+        "drawing_id": via(BbsDrawing),
+        "run_id": via(BbsRun),
+        "member_id": via(BbsMember),
+        "fact_id": via(BbsMemberFact, parent=("member_id", BbsMember)),
+    })),
+])
 _user = require_module(MODULE_BBS)
 _approver = require_module(MODULE_BBS_APPROVE)
 XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"

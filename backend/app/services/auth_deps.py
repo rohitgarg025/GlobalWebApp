@@ -17,7 +17,12 @@ def get_current_user(request: Request, db: Session = Depends(get_db)) -> AuthUse
     except auth_service.AuthError as e:
         raise HTTPException(status_code=401, detail=str(e))
 
-    user = db.query(AuthUser).filter(AuthUser.id == int(claims["sub"])).first()
+    try:
+        user_id = int(claims.get("sub"))
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=401, detail="Invalid session token.")
+
+    user = db.query(AuthUser).filter(AuthUser.id == user_id).first()
     if user is None:
         raise HTTPException(status_code=401, detail="User no longer exists.")
     return user

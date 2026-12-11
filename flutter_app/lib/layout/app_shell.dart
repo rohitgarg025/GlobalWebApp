@@ -65,7 +65,7 @@ class _AppShellState extends State<AppShell> {
         if (!_hasModule('user_management')) break;
         return const UserManagementScreen();
       case 'project_master':
-        if (!AuthService.instance.isAdmin) break;
+        if (!AuthService.instance.managesAnyProject) break;
         return const ProjectMasterScreen();
       case 'version_history':
         if (!AuthService.instance.isAdmin) break;

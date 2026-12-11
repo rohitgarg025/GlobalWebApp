@@ -4,9 +4,22 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from app.db.database import get_db
+from app.db.models import AuthUser, Project, QsFloor
 from app.services import quantity_sheet_service as svc
+from app.services.auth_deps import get_current_user
+from app.services.project_access import ADMIN, accessible_project_ids, filter_rows, project_guard, via
 
-router = APIRouter(prefix="/api/quantity-sheet", tags=["quantity-sheet"])
+# The quantity_sheet module is required where main_api includes this router.
+router = APIRouter(
+    prefix="/api/quantity-sheet",
+    tags=["quantity-sheet"],
+    dependencies=[Depends(project_guard(
+        resolvers={"floor_id": via(QsFloor)},
+        query_project_id=True,  # /overruns and /baseline-history take ?project_id=
+        # floors are part of the project's set-up: project admins, as on /api/projects
+        overrides={"create_floor": ADMIN, "delete_floor": ADMIN, "reorder_floors": ADMIN},
+    ))],
+)
 
 
 # ─── Pydantic schemas ────────────────────────────────────────────────────────
@@ -44,8 +57,8 @@ class SubmitRequest(BaseModel):
 # ─── Projects ────────────────────────────────────────────────────────────────
 
 @router.get("/projects")
-def list_projects(db: Session = Depends(get_db)):
-    return svc.list_projects(db)
+def list_projects(db: Session = Depends(get_db), user: AuthUser = Depends(get_current_user)):
+    return filter_rows(svc.list_projects(db), accessible_project_ids(db, user))
 
 
 # ─── Floors ──────────────────────────────────────────────────────────────────
@@ -115,8 +128,15 @@ def submit_entries(project_id: int, body: SubmitRequest, db: Session = Depends(g
 def get_overruns(
     project_id: int | None = Query(None),
     db: Session = Depends(get_db),
+    user: AuthUser = Depends(get_current_user),
 ):
-    return svc.get_overruns(db, project_id)
+    rows = svc.get_overruns(db, project_id)
+    allowed = accessible_project_ids(db, user)
+    if project_id is not None or allowed is None:
+        return rows  # one project, already checked by the guard; or a global admin
+    # rows name their project; keep those of the user's projects
+    names = {n for (n,) in db.query(Project.name).filter(Project.id.in_(allowed)).all()}
+    return [r for r in rows if r["project"] in names]
 
 
 # ─── Cross-project comparison ─────────────────────────────────────────────────
@@ -126,8 +146,14 @@ def get_comparison(
     activity_id: int = Query(...),
     month: str = Query(..., description="YYYY-MM"),
     db: Session = Depends(get_db),
+    user: AuthUser = Depends(get_current_user),
 ):
-    return svc.get_comparison(db, activity_id, month)
+    result = svc.get_comparison(db, activity_id, month)
+    allowed = accessible_project_ids(db, user)
+    if allowed is not None:
+        names = {n for (n,) in db.query(Project.name).filter(Project.id.in_(allowed)).all()}
+        result["projects"] = [p for p in result["projects"] if p["project"] in names]
+    return result
 
 
 # ─── Baseline history ─────────────────────────────────────────────────────────

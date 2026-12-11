@@ -17,6 +17,7 @@ import app.db.models  # noqa: F401 — registers models
 from app.db.database import Base, get_db
 from app.db.models import (
     AuthRole, AuthUser, BbsCorrection, BbsDrawing, BbsMember, BbsMemberFact, BbsRequirement, Project,
+    ProjectMember,
 )
 from app.main_api import app
 from app.services.auth_deps import get_current_user, get_current_user_modules
@@ -51,6 +52,9 @@ class BbsApiTests(unittest.TestCase):
             s.add_all([AuthUser(id=1, email="admin@example.com", display_name="Admin A", role_id=1),
                        AuthUser(id=2, email="eng@example.com", display_name="Engineer E", role_id=2)])
             s.add_all([Project(id=1, name="Tower A", code="TA"), Project(id=2, name="Old", status="archived")])
+            s.flush()
+            # the engineer edits both projects (the admin passes as a global admin)
+            s.add_all([ProjectMember(project_id=p, user_id=2, role="editor") for p in (1, 2)])
             s.add_all([BbsRequirement(member_type=m, fact_type=f, required=True, typical_sheet_types_json=[],
                                       description=f) for m, f in REQS])
             s.add_all([BbsDrawing(id=1, project_id=1, filename="GF-beams.dwg", sha256="a", status="done",

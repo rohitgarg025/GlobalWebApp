@@ -1,7 +1,50 @@
 import 'package:flutter/material.dart';
 import '../layout/nav_destination.dart';
+import '../services/auth_service.dart';
 
 const Color _kBrand = Color(0xFF0066CC);
+
+/// Shown after open signup until a project admin adds the user to a project.
+class _NoProjectsNotice extends StatelessWidget {
+  const _NoProjectsNotice();
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: const Color(0xFFFFF8E1),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: const Color(0xFFFFE082)),
+      ),
+      child: Row(
+        children: [
+          const Icon(Icons.lock_outline, color: Color(0xFF8D6E00)),
+          const SizedBox(width: 12),
+          const Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text("You haven't been added to any projects yet",
+                    style: TextStyle(fontWeight: FontWeight.w700, color: Color(0xFF5D4600))),
+                SizedBox(height: 4),
+                Text(
+                  'Ask a project admin to add you. Project data appears here once you have a role on a project.',
+                  style: TextStyle(fontSize: 13, color: Color(0xFF5D4600)),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 12),
+          OutlinedButton(
+            onPressed: () => AuthService.instance.refreshProfile(),
+            child: const Text('Check again'),
+          ),
+        ],
+      ),
+    );
+  }
+}
 
 class DashboardScreen extends StatelessWidget {
   final ValueChanged<String> onNavigate;
@@ -20,6 +63,10 @@ class DashboardScreen extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               _buildWelcomeBanner(compact: constraints.maxWidth < 480),
+              if (AuthService.instance.hasNoProjects) ...[
+                const SizedBox(height: 16),
+                const _NoProjectsNotice(),
+              ],
               SizedBox(height: gap),
               _buildSectionTitle('Active Modules'),
               const SizedBox(height: 16),

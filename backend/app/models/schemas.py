@@ -39,6 +39,12 @@ class GoogleLoginRequest(BaseModel):
     id_token: str
 
 
+class ProjectAccessOut(BaseModel):
+    id: int
+    name: str
+    role: str  # owner | admin | editor | viewer
+
+
 class AuthUserOut(BaseModel):
     id: int
     email: str
@@ -47,6 +53,8 @@ class AuthUserOut(BaseModel):
     role: str
     modules: List[str]
     last_login_at: Optional[str] = None
+    # [{id, name, role}]: the projects the user may open, with their project role
+    projects: Optional[List[ProjectAccessOut]] = None
 
 
 class LoginResponse(BaseModel):

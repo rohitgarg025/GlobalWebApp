@@ -56,3 +56,6 @@ backend/temp/*
 # Claude Code: keep only the shared launch config
 .claude/*
 !.claude/launch.json
+
+# Private admin allowlist (use admin_config.example.py as template)
+backend/app/config/admin_config.py

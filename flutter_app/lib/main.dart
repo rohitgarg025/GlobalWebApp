@@ -1,9 +1,11 @@
 import 'package:flutter/material.dart';
 import 'layout/app_shell.dart';
 import 'screens/sign_in_screen.dart';
+import 'services/api_service.dart';
 import 'services/auth_service.dart';
 
 void main() {
+  ApiService.validateApiConfiguration();
   AuthService.instance.init();
   runApp(const GlobalBuildestateApp());
 }
