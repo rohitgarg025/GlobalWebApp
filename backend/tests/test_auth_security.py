@@ -187,6 +187,15 @@ class AuthSecurityTests(unittest.TestCase):
             self.assertTrue(auth_service.is_allowlisted("  User@Example.COM  "))
             self.assertFalse(auth_service.is_allowlisted("other@example.com"))
 
+    def test_admin_allowlist_reads_admin_emails_env(self):
+        with patch.dict(os.environ, {"ADMIN_EMAILS": " A@Example.com, b@example.com ;c@example.com,, "}):
+            self.assertEqual(
+                auth_service.admin_allowlist(),
+                {"a@example.com", "b@example.com", "c@example.com"},
+            )
+        with patch.dict(os.environ, {"ADMIN_EMAILS": ""}):
+            self.assertEqual(auth_service.admin_allowlist(), set())
+
     # rate limiting ----------------------------------------------------------
 
     def test_rate_limiter_blocks_after_limit(self):
@@ -244,6 +253,55 @@ class AuthSecurityTests(unittest.TestCase):
         self.as_user(self.admin, ALL_MODULES)
         res = self.client.put("/api/users/1/role", json={"role_id": 2})
         self.assertEqual(res.status_code, 422)
+
+    # ADMIN_EMAILS users always stay admin --------------------------------
+
+    def test_admin_emails_user_role_cannot_be_changed(self):
+        self.as_user(self.admin, ALL_MODULES)
+        with patch.dict(os.environ, {"ADMIN_EMAILS": "guest@example.com"}):
+            res = self.client.put("/api/users/2/role", json={"role_id": 3})
+            self.assertEqual(res.status_code, 422, res.text)
+            self.assertIn("ADMIN_EMAILS", res.json()["detail"])
+            # assigning admin itself is still allowed
+            ok = self.client.put("/api/users/2/role", json={"role_id": 1})
+            self.assertEqual(ok.status_code, 200, ok.text)
+            self.assertTrue(ok.json()["admin_locked"])
+
+    def test_role_can_change_once_removed_from_admin_emails(self):
+        self.as_user(self.admin, ALL_MODULES)
+        with self.Session() as s:
+            s.query(AuthUser).filter(AuthUser.id == 2).update({"role_id": 1})
+            s.commit()
+        with patch.dict(os.environ, {"ADMIN_EMAILS": "someone-else@example.com"}):
+            res = self.client.put("/api/users/2/role", json={"role_id": 3})
+        self.assertEqual(res.status_code, 200, res.text)
+        self.assertEqual(res.json()["role"], "user_admin")
+        self.assertFalse(res.json()["admin_locked"])
+
+    def test_admin_emails_user_is_made_admin_again_on_sign_in(self):
+        with patch(
+            "app.services.auth_service.verify_google_token",
+            return_value={"email": "guest@example.com", "name": "Guest", "picture": None},
+        ), patch.dict(os.environ, {"ADMIN_EMAILS": "guest@example.com"}):
+            res = self.client.post("/api/auth/google", json={"id_token": "token"})
+        self.assertEqual(res.status_code, 200, res.text)
+        self.assertEqual(res.json()["user"]["role"], "admin")
+
+    def test_sync_env_admins_promotes_existing_users(self):
+        with patch.dict(os.environ, {"ADMIN_EMAILS": "Guest@Example.com"}), self.Session() as s:
+            self.assertEqual(auth_service.sync_env_admins(s), 1)
+            self.assertEqual(s.get(AuthUser, 2).role_id, 1)
+            self.assertEqual(auth_service.sync_env_admins(s), 0)
+
+    def test_ensure_env_admin_restores_admin_role(self):
+        with patch.dict(os.environ, {"ADMIN_EMAILS": "guest@example.com"}), self.Session() as s:
+            user = s.get(AuthUser, 2)
+            self.assertTrue(auth_service.ensure_env_admin(s, user))
+            self.assertEqual(user.role_id, 1)
+        with patch.dict(os.environ, {"ADMIN_EMAILS": ""}), self.Session() as s:
+            s.query(AuthUser).filter(AuthUser.id == 2).update({"role_id": 2})
+            s.commit()
+            self.assertFalse(auth_service.ensure_env_admin(s, s.get(AuthUser, 2)))
 
 
 if __name__ == "__main__":

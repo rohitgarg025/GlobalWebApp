@@ -51,6 +51,8 @@ class AuthUserOut(BaseModel):
     name: Optional[str] = None
     picture: Optional[str] = None
     role: str
+    # True while the email is in ADMIN_EMAILS: the user is always admin and the role can't be changed
+    admin_locked: bool = False
     modules: List[str]
     last_login_at: Optional[str] = None
     # [{id, name, role}]: the projects the user may open, with their project role

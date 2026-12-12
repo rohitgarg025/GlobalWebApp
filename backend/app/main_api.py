@@ -27,6 +27,10 @@ async def lifespan(app: FastAPI):
     base = Path(__file__).parent.parent / "temp"
     (base / "outputs").mkdir(parents=True, exist_ok=True)
     init_db()
+    from app.db.database import SessionLocal
+    from app.services.auth_service import sync_env_admins
+    with SessionLocal() as db:
+        sync_env_admins(db)
     from app.services.bbs.tasks import recover_interrupted
     recover_interrupted()
     yield

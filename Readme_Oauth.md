@@ -14,7 +14,7 @@ turns a Google identity into an app session, and how every later API request is 
 | Auth service | `backend/app/services/auth_service.py` | Verifies the Google ID token, provisions the user, issues/decodes the JWT |
 | Auth dependencies | `backend/app/services/auth_deps.py` | `get_current_user`, `require_module`, `require_admin` |
 | Project access | `backend/app/services/project_access.py` | Per-project roles (`owner` / `admin` / `editor` / `viewer`) |
-| Admin allowlist | `backend/app/config/admin_config.py` (git-ignored) | `ADMIN_EMAILS` — emails made global admins on first sign-in |
+| Admin allowlist | backend env `ADMIN_EMAILS` (`backend/.env` locally) | Comma-separated emails that are always global admins (their role can't be changed while listed) |
 
 The app uses the **OpenID Connect ID token** from Google only to prove identity. It does not call
 Google APIs on the user's behalf and does not store Google access or refresh tokens. After login,
@@ -55,6 +55,8 @@ sequenceDiagram
         B->>DB: Find user by email (lowercased)
         alt first sign-in
             B->>DB: Create user<br/>role = admin if email in ADMIN_EMAILS, else guest
+        else existing user, email in ADMIN_EMAILS
+            B->>DB: Set role = admin (always, even if changed earlier)
         end
         B->>DB: Update display_name, picture_url, last_login_at
         B->>B: Sign app JWT { sub: user.id, email, iat, exp: +7 days }<br/>with AUTH_SECRET_KEY (HS256)
@@ -95,7 +97,10 @@ flowchart TD
     U -- No --> N{Email in<br/>ADMIN_EMAILS?}
     N -- Yes --> NA[Create user as admin]
     N -- No --> NG[Create user as guest<br/>no projects]
-    U -- Yes --> UP[Update profile + last_login_at]
+    U -- Yes --> EA{Email in<br/>ADMIN_EMAILS?}
+    EA -- Yes --> FA[Force role = admin]
+    EA -- No --> UP[Update profile + last_login_at]
+    FA --> UP
     NA --> J
     NG --> J
     UP --> J[Issue app JWT, 7 days]
@@ -110,6 +115,8 @@ flowchart TD
 
 Every protected endpoint runs FastAPI dependencies that decode the app JWT and re-read the user
 and role from the database on each request, so role changes by an admin take effect immediately.
+`get_current_user` also calls `ensure_env_admin()`: a user whose email is in `ADMIN_EMAILS` but
+whose stored role is not `admin` is set back to `admin` before the request continues.
 
 ![API request authorization flowchart](docs/oauth/3-api-authorization.png)
 
@@ -125,7 +132,9 @@ flowchart LR
     DEC -- invalid --> E401c[401 Invalid session token]
     DEC -- ok --> USR{User with id = sub<br/>exists in DB?}
     USR -- No --> E401d[401 User no longer exists]
-    USR -- Yes --> GU[get_current_user ✔]
+    USR -- Yes --> EA{Email in ADMIN_EMAILS<br/>and role ≠ admin?}
+    EA -- Yes --> FIX[Set role = admin] --> GU
+    EA -- No --> GU[get_current_user ✔]
     GU --> M{require_module?<br/>module in role.modules}
     GU --> AD{require_admin?<br/>role == admin}
     GU --> PR{require_project_role?<br/>project role ≥ min_role}
@@ -174,6 +183,35 @@ only when **all** of these hold:
 The email comes from `DEV_LOGIN_EMAIL` (default `dev@local`), the user is never bootstrapped as
 admin, and the endpoint is rate limited to 5 requests / 60s.
 
+## 6. Permanent admins (`ADMIN_EMAILS`)
+
+`ADMIN_EMAILS` is a comma-separated list (semicolons also work; case and spaces are ignored) read
+**only from the backend environment**. There is no `.py` config file any more.
+
+| Where | How to set it |
+|---|---|
+| Local | `ADMIN_EMAILS=a@example.com,b@example.com` in `backend/.env` (loaded by `load_dotenv()`) |
+| AWS | SSM parameter `/gbe/ADMIN_EMAILS`; `run.sh` turns every `/gbe/*` parameter into a container env var |
+| Fly | `fly secrets set ADMIN_EMAILS=... -a globalbuildestatewebapp-backend` |
+
+A listed email is **always** a global admin:
+
+1. **Backend start-up**: `sync_env_admins()` (called from the `lifespan` hook in
+   `backend/app/main_api.py`) promotes every existing user in the list to `admin`.
+2. **Every sign-in**: `provision_user()` creates a new listed user as `admin`, and sets an existing
+   listed user back to `admin`.
+3. **Every request**: `get_current_user` calls `ensure_env_admin()` (see section 3).
+4. **Role changes are refused**: `PUT /api/users/{id}/role` returns `422` for any role other than
+   `admin` while the email is listed. User records carry `admin_locked: true`, and the User
+   Management screen disables the role dropdown with a lock icon and tooltip.
+
+To give a listed user another role, **remove the email from `ADMIN_EMAILS` and restart the
+backend** (on AWS redeploy or restart the container; on Fly `fly secrets set` restarts it). The user
+stays `admin` until an admin changes their role on the User Management screen, which is then allowed.
+
+Dev login never bootstraps admin (`bootstrap_admin=False`), but `ensure_env_admin()` still applies
+on requests if the dev email is in the list.
+
 ## Configuration
 
 | Variable / file | Where | Purpose |
@@ -181,13 +219,14 @@ admin, and the endpoint is rate limited to 5 requests / 60s.
 | `GOOGLE_CLIENT_ID` | backend env | Expected `aud` of Google ID tokens; login fails with 401 if missing |
 | `google-signin-client_id` | `flutter_app/web/index.html` | OAuth client used by the web GIS button (must match `GOOGLE_CLIENT_ID`) |
 | `AUTH_SECRET_KEY` | backend env | HS256 signing key for app JWTs. Required (≥ 32 chars) in production. In development a random key is generated if unset, so every restart signs everyone out |
-| `ADMIN_EMAILS` | `backend/app/config/admin_config.py` | Emails that become global admins on first sign-in (copy from `admin_config.example.py`; never commit) |
+| `ADMIN_EMAILS` | backend env | Comma-separated emails that are always global admins; their role can't be changed while listed (see section 6) |
 | `ENABLE_DEV_LOGIN`, `DISABLE_DEV_LOGIN`, `DEV_LOGIN_EMAIL` | backend env | Dev-login switches (see above) |
 
 ## Roles and access after login
 
 - **Global role** (`auth_roles`): `admin` or `guest` at sign-up; the role's `modules` list
-  decides which app modules the user can open (`require_module`).
+  decides which app modules the user can open (`require_module`). Admins can change other users'
+  roles on the User Management screen, except their own and those of `ADMIN_EMAILS` users.
 - **Project role** (`project_members`): `owner` › `admin` › `editor` › `viewer`. Global admins
   are treated as `owner` of every project. New guests have no projects until an admin adds them
   (the app shows the "no projects" state: `AuthService.hasNoProjects`).
@@ -197,6 +236,5 @@ admin, and the endpoint is rate limited to 5 requests / 60s.
 - Sign-up is currently **open**: any Google account with a verified email gets a `guest` account
   on first sign-in. The `AccessDeniedError` / `ACCESS_NOT_GRANTED` (HTTP 403) path exists in the
   router and the Flutter client, but `auth_service.login()` does not raise it today, so the
-  allowlist only decides who becomes admin, not who can sign in. `backend/app/config/README.md`
-  describes `ADMIN_EMAILS` as granting entry, which no longer matches the code.
+  allowlist only decides who is admin, not who can sign in.
 - See `OAUTH_IMPLEMENTATION_AUDIT.md` for the security audit of this implementation.

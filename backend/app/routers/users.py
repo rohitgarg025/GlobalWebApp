@@ -62,6 +62,13 @@ async def assign_role(
     if user.id == current.id:
         raise HTTPException(status_code=422, detail="You cannot change your own role.")
 
+    if auth_service.is_allowlisted(user.email) and role.name != "admin":
+        raise HTTPException(
+            status_code=422,
+            detail=f"{user.email} is in ADMIN_EMAILS and must stay admin. "
+            "Remove it from ADMIN_EMAILS (and restart the backend) to change its role.",
+        )
+
     user.role_id = role.id
     db.commit()
     db.refresh(user)

@@ -35,12 +35,12 @@ def google_client_id() -> str:
 
 
 def _load_admin_allowlist() -> set[str]:
-    try:
-        from app.config import admin_config
-    except Exception:
-        return set()
-    raw = getattr(admin_config, "ADMIN_EMAILS", set()) or set()
-    return {str(email).strip().lower() for email in raw if str(email).strip()}
+    """Emails made global admins on first sign-in, from the ADMIN_EMAILS env var.
+
+    Comma- (or semicolon-) separated; set in backend/.env locally, in SSM
+    /gbe/ADMIN_EMAILS on AWS and with `fly secrets set` on Fly."""
+    raw = env("ADMIN_EMAILS").replace(";", ",")
+    return {email.strip().lower() for email in raw.split(",") if email.strip()}
 
 
 def admin_allowlist() -> set[str]:
@@ -138,7 +138,7 @@ def login(db: Session, id_token_str: str) -> dict:
 
     Signup is open: any verified Google account gets an account on first sign-in, with the
     guest role and no projects, until an admin adds them to projects. Emails in
-    admin_config.ADMIN_EMAILS are made global admins on their first sign-in."""
+    the ADMIN_EMAILS env var are made global admins on their first sign-in."""
     profile = verify_google_token(id_token_str)
     user = provision_user(db, profile["email"], profile["name"], profile["picture"])
     return issue_session(db, user)
@@ -169,6 +169,9 @@ def provision_user(
             raise AuthConfigError("Required auth role is missing.")
         user = AuthUser(email=email, role_id=role.id)
         db.add(user)
+    elif bootstrap_admin and email in admin_emails() and admin_role is not None:
+        # ADMIN_EMAILS users are always admin, even if their role was changed earlier.
+        user.role_id = admin_role.id
 
     if name:
         user.display_name = name
@@ -178,6 +181,41 @@ def provision_user(
     db.commit()
     db.refresh(user)
     return user
+
+
+def ensure_env_admin(db: Session, user: AuthUser) -> bool:
+    """Give an ADMIN_EMAILS user the admin role if they lack it. Returns True if changed."""
+    if not is_allowlisted(user.email):
+        return False
+    admin_role = db.query(AuthRole).filter(AuthRole.name == "admin").first()
+    if admin_role is None or user.role_id == admin_role.id:
+        return False
+    user.role_id = admin_role.id
+    db.commit()
+    db.refresh(user)
+    return True
+
+
+def sync_env_admins(db: Session) -> int:
+    """Make every existing user listed in ADMIN_EMAILS an admin. Returns how many changed."""
+    admins = admin_allowlist()
+    admin_role = db.query(AuthRole).filter(AuthRole.name == "admin").first()
+    if not admins or admin_role is None:
+        return 0
+    users = (
+        db.query(AuthUser)
+        .filter(AuthUser.role_id != admin_role.id)
+        .all()
+    )
+    changed = 0
+    for user in users:
+        if normalize_email(user.email) in admins:
+            user.role_id = admin_role.id
+            changed += 1
+    if changed:
+        db.commit()
+        logging.getLogger(__name__).info("ADMIN_EMAILS: promoted %d existing user(s) to admin", changed)
+    return changed
 
 
 def issue_session(db: Session, user: AuthUser) -> dict:
@@ -222,6 +260,7 @@ def user_out(user: AuthUser, role: AuthRole, modules: list = None, projects: lis
         "name": user.display_name,
         "picture": user.picture_url,
         "role": role.name,
+        "admin_locked": is_allowlisted(user.email),
         "modules": modules,
         "last_login_at": user.last_login_at.isoformat() if user.last_login_at else None,
     }

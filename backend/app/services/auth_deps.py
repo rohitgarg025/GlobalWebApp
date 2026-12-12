@@ -25,6 +25,8 @@ def get_current_user(request: Request, db: Session = Depends(get_db)) -> AuthUse
     user = db.query(AuthUser).filter(AuthUser.id == user_id).first()
     if user is None:
         raise HTTPException(status_code=401, detail="User no longer exists.")
+    # ADMIN_EMAILS users are always admin, whatever the database says
+    auth_service.ensure_env_admin(db, user)
     return user
 
 

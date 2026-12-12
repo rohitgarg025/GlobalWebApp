@@ -14,6 +14,9 @@ class ManagedUser {
   final List<String> modules;
   final String? lastLoginAt;
 
+  /// True while the email is in the backend's ADMIN_EMAILS: always admin, role can't be changed.
+  final bool adminLocked;
+
   const ManagedUser({
     required this.id,
     required this.email,
@@ -22,6 +25,7 @@ class ManagedUser {
     required this.role,
     required this.modules,
     this.lastLoginAt,
+    this.adminLocked = false,
   });
 
   factory ManagedUser.fromJson(Map<String, dynamic> j) => ManagedUser(
@@ -32,6 +36,7 @@ class ManagedUser {
         role: j['role'] as String,
         modules: (j['modules'] as List).cast<String>(),
         lastLoginAt: j['last_login_at'] as String?,
+        adminLocked: j['admin_locked'] as bool? ?? false,
       );
 }
 
