@@ -75,6 +75,7 @@ _POST_BASELINE_TABLES = {
     "bbs_jobs",  # 0010 (replaces the legacy bbs_jobs table of the baseline)
     "pm_progress_entries", "pm_schedule_revisions", "pm_revision_activities",
     "mpr_reports",
+    "contract_jobs",  # 0011
 }
 
 
