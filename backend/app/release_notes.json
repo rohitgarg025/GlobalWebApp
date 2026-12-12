@@ -1,6 +1,31 @@
 [
   {
     "date": null,
+    "title": "Contract Management: key terms of a contract, work order or PO as Excel",
+    "area": "Contract Management",
+    "summary": "Upload a contract, work order or purchase order (PDF, Word or a phone photo) and get an Excel file of its 24 key terms, such as contract value, completion period, payment terms, retention, PBG, liquidated damages and basic rates, each with the sentence it was taken from and the page.",
+    "sections": [
+      {
+        "heading": "What you do",
+        "points": [
+          "Open Contract Management in the sidebar and upload the document. It works for any project; no project needs to be chosen.",
+          "Choose who reads it: Claude (fast; the document is sent to Anthropic's Claude API) or Private AI (stays on our own server).",
+          "When it finishes, the Excel file downloads by itself and you are asked whether the document is a Tender or a Potential project.",
+          "Your runs are listed in a table with a Type column. Sort by any column, or show only Tenders or only Potential projects. You can change the type from the table.",
+          "Check every row marked 'Please check' against the quote and page in the Excel file before you rely on it. The file opens in Files, Numbers or Excel on an iPhone."
+        ]
+      },
+      {
+        "heading": "For admins",
+        "points": [
+          "Give roles the 'Contract Management (AI)' module in User Management.",
+          "Claude uses the server's ANTHROPIC_API_KEY (the same key as BBS). Private AI needs CONTRACTS_RAG_URL set to the private AI server; until then it shows as not available."
+        ]
+      }
+    ]
+  },
+  {
+    "date": null,
     "title": "BBS: continuous beams counted once, stirrups 'as per schedule' from the drawing's rule",
     "area": "Bar Bending Schedule",
     "summary": "Beams labelled on every span are now counted once per continuous beam, not once per label. Stirrups written 'As per Sch.' take the drawing's typical stirrup rule (e.g. @100 for 2D at supports, @200 elsewhere); if the drawing has no rule, IS 13920.",

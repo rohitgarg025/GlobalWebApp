@@ -316,3 +316,21 @@ class BbsJob(Base):
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
 
+# ─── Contract extractor (contract / work order / PO → key fields as Excel) ─────────────
+
+class ContractJob(Base):
+    """One contract extraction: a document uploaded by a user and read by Claude or the private AI
+    (`engine` = claude | rag). Not tied to a project. Files live in CONTRACTS_DIR/jobs/<id>/."""
+    __tablename__ = "contract_jobs"
+    id = Column(String, primary_key=True)
+    engine = Column(String, nullable=False)                      # claude | rag
+    file_name = Column(String, nullable=False)
+    status = Column(String, nullable=False, default="queued")   # queued | running | done | failed
+    progress = Column(Float, nullable=False, default=0.0)
+    message = Column(Text)
+    result = Column(Json)       # {model, pages, fields, timings}
+    category = Column(String, index=True)   # tender | potential_project | None (not decided yet)
+    error = Column(Text)
+    created_by = Column(String, index=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
