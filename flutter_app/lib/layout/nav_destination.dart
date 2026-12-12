@@ -116,6 +116,14 @@ final List<NavSection> _allNavSections = [
         activeIcon: Icons.straighten,
         requiredModule: 'bbs',
       ),
+      NavDestination(
+        id: 'contract_extractor',
+        label: 'Contract Management',
+        icon: Icons.fact_check_outlined,
+        activeIcon: Icons.fact_check,
+        badge: 'AI',
+        requiredModule: 'contract_extractor',
+      ),
     ],
   ),
   const NavSection(

@@ -12,6 +12,7 @@ import '../screens/hindrance_register/hindrance_register_screen.dart';
 import '../screens/drawing_register/drawing_register_screen.dart';
 import '../screens/quantity_takeoff/takeoff_screen.dart';
 import '../screens/bbs/bbs_screen.dart';
+import '../screens/contract_extractor/contract_extractor_screen.dart';
 import '../screens/version_history/version_history_screen.dart';
 import '../services/auth_service.dart';
 
@@ -61,6 +62,9 @@ class _AppShellState extends State<AppShell> {
       case 'bbs':
         if (!_hasModule('bbs')) break;
         return const BbsScreen();
+      case 'contract_extractor':
+        if (!_hasModule('contract_extractor')) break;
+        return const ContractExtractorScreen();
       case 'user_management':
         if (!_hasModule('user_management')) break;
         return const UserManagementScreen();

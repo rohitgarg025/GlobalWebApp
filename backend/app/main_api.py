@@ -14,6 +14,7 @@ from app.routers.project_schedule import router as schedule_router
 from app.routers.hindrance_register import router as hindrance_router
 from app.routers.quantity_takeoff import router as takeoff_router
 from app.routers.bbs import router as bbs_router
+from app.routers.contract_extractor import router as contracts_router
 from app.routers.drawing_register import router as drawing_router
 from app.routers.release_notes import router as release_notes_router
 from app.services.auth_deps import require_module
@@ -28,6 +29,8 @@ async def lifespan(app: FastAPI):
     init_db()
     from app.services.bbs.jobs import recover_interrupted
     recover_interrupted()
+    from app.services.contracts.jobs import recover_interrupted as recover_contracts
+    recover_contracts()
     yield
 
 
@@ -64,5 +67,6 @@ app.include_router(schedule_router)
 app.include_router(hindrance_router)
 app.include_router(takeoff_router)
 app.include_router(bbs_router)
+app.include_router(contracts_router)
 app.include_router(drawing_router)
 app.include_router(release_notes_router)
