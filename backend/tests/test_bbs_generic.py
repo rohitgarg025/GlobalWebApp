@@ -8,7 +8,8 @@ import unittest
 from app.services.bbs.compute.generic import generic_members
 from app.services.bbs.compute.shapes import bar_count, cut_length
 from app.services.bbs.conventions import get_conventions
-from app.services.bbs.dxf.details import BAR_RX, Callout, match
+from app.services.bbs.dxf.details import Callout, match
+from app.services.bbs.dxf.notation import is_bar_text
 from app.services.bbs.models import GenericBarSet
 
 SITE = get_conventions("gbpl_site")
@@ -68,9 +69,9 @@ class GenericComputeTests(unittest.TestCase):
 class CoverageTests(unittest.TestCase):
     def test_callout_patterns(self):
         for t in ("16#@200c/c", "12@200C/C", "3-25", "8# RINGS @100", "10#@200mm c/c", "2-20#"):
-            self.assertTrue(BAR_RX.search(t), t)
+            self.assertTrue(is_bar_text(t), t)
         for t in ("SECTION Z-Z", "SBC=35 MT/Sq.M", "RAHUL SHARMA"):
-            self.assertFalse(BAR_RX.search(t), t)
+            self.assertFalse(is_bar_text(t), t)
 
     def test_match(self):
         cs = [Callout("S1", "16#@200", 1000, 1000, 100), Callout("S1", "12#@150", 90000, 1000, 100)]

@@ -17,8 +17,8 @@ from shapely.geometry import Point, Polygon
 from shapely.ops import unary_union
 
 from .index import DxfIndex, clean_text
+from .notation import spaced
 
-DIA_AT = re.compile(r"(\d{1,2})\s*(?:#|Ø|φ|%%[cC]|mm|MM|Ø)?\s*@\s*(\d{2,3})")
 OUTLINE_LAYER = re.compile(r"FOOT|RAFT|FDN|FOUND|MAT\b", re.I)
 NOT_OUTLINE_LAYER = re.compile(r"TITLE|BORDER|FRAME|KHAS|PLOT|BOUND|SITE|GRID|DIM|TEXT|HATCH|ARROW|LEGEND", re.I)
 PIT_LAYER = re.compile(r"PIT|SUMP|RCC.?WALL|LIFT|TANK|OPENING|CUT.?OUT", re.I)
@@ -218,18 +218,17 @@ def mesh_legend(idx: DxfIndex, box) -> dict[tuple[str, str], tuple[int, int, str
             continue
         d = re.search(r"[\"'\s]([XY])[\"'\s]*\s*DIR", u + " ").group(1).lower()
         part = "pit" if re.search(r"PIT|SUMP|TANK", u) else "raft"
-        row = [v for v in texts if v is not t and abs(v.y - t.y) < 1.2 * max(t.height, v.height) and v.x > t.x and DIA_AT.search(v.text)]
+        row = [v for v in texts if v is not t and abs(v.y - t.y) < 1.2 * max(t.height, v.height) and v.x > t.x and spaced(v.text)]
         if not row:
-            m = DIA_AT.search(t.text)
-            if not m:
+            if not spaced(t.text):
                 continue
             val = t.text
         else:
             val = min(row, key=lambda v: v.x - t.x).text
-        m = DIA_AT.search(val)
+        dia, sp = spaced(val)[0]
         top, bot = "TOP" in u, bool(re.search(r"BOT", u))
         layers = "both" if (top and bot) or "THRU" in (u + val.upper()) and not (top ^ bot) else ("top" if top else "bottom")
-        out.setdefault((part, d), (int(m.group(1)), int(m.group(2)), layers))
+        out.setdefault((part, d), (dia, sp, layers))
     return out
 
 
@@ -243,7 +242,7 @@ def code_table(idx: DxfIndex, box) -> dict[str, list[tuple[int, int]]]:
         for r in texts:
             if r.y >= hdr.y or hdr.y - r.y > 40 * h or abs(r.x - hdr.x) > 40 * h:
                 continue
-            bars = [(int(a), int(b)) for a, b in DIA_AT.findall(r.text)]
+            bars = spaced(r.text)
             if not bars:
                 continue
             left = [t for t in texts if abs(t.y - r.y) < 0.8 * max(r.height, h * 0.6) and r.x - 15 * h < t.x < r.x
@@ -260,7 +259,7 @@ def code_table_points(idx: DxfIndex, box) -> list[tuple[float, float]]:
     pts = []
     for hdr in [t for t in texts if t.text.strip().upper() in ("CODE", "CODES", "MARK")]:
         h = hdr.height or 200
-        pts += [(r.x, r.y) for r in texts if r.y < hdr.y and hdr.y - r.y <= 40 * h and abs(r.x - hdr.x) <= 40 * h and DIA_AT.search(r.text)]
+        pts += [(r.x, r.y) for r in texts if r.y < hdr.y and hdr.y - r.y <= 40 * h and abs(r.x - hdr.x) <= 40 * h and spaced(r.text)]
     return pts
 
 

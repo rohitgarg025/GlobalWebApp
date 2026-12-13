@@ -6,11 +6,7 @@ from __future__ import annotations
 import math, re
 from dataclasses import dataclass, field
 
-SPEC_AT = re.compile(r"(?:(\d+)\s*L\s*-?\s*)?#\s*(\d{1,2})\s*@\s*(\d{2,3})", re.I)        # #12@300, 6L-#10@100
-SPEC_AT2 = re.compile(r"(?:(\d+)\s*L\s*-\s*)?(?<![\d#])(\d{1,2})\s*(?:#|mm|Ø)?\s*@\s*(\d{2,3})\s*C", re.I)  # 10@100C/C, 6L-10@100C/C
-SPEC_N = re.compile(r"(\d{1,3})\s*#\s*(\d{1,2})\b")                                       # 5#10
-SPEC_NDASH = re.compile(r"(\d{1,3})\s*-\s*(\d{1,2})\s*#")                                 # 2-16#
-DIAS = {6, 8, 10, 12, 16, 20, 25, 28, 32, 36, 40}
+from .notation import parse  # one tokenizer for every reader (NT1)
 
 
 def clean(t: str) -> str:
@@ -22,19 +18,15 @@ def clean(t: str) -> str:
 
 
 def parse_spec(t: str):
-    """-> dict(dia, spacing | count, legs, face) or None."""
-    u = t.upper()
-    face = "top" if re.search(r"\bTOP\b", u) else ("bottom" if re.search(r"BOT", u) else None)
-    bw = bool(re.search(r"\bB/?W\b|BOTH WAY", u))
-    m = SPEC_AT.search(u)
-    if m and int(m.group(2)) in DIAS:
-        return dict(dia=int(m.group(2)), spacing=int(m.group(3)), legs=int(m.group(1) or 2), face=face, bw=bw)
-    m = SPEC_AT2.search(u)
-    if m and int(m.group(2)) in DIAS:
-        return dict(dia=int(m.group(2)), spacing=int(m.group(3)), legs=int(m.group(1) or 2), face=face, bw=bw)
-    m = SPEC_N.search(u)
-    if m and int(m.group(2)) in DIAS:
-        return dict(dia=int(m.group(2)), count=int(m.group(1)), face=face, bw=bw)
+    """-> dict(dia, spacing | count, legs, face, bw) or None: the dimension-bar view of notation.parse.
+    A spacing spec wins over a count spec; rings without legs written are 2-legged."""
+    n = parse(t)
+    sp = next((s for s in n.specs if s.spacing), None)
+    if sp:
+        return dict(dia=sp.dia, spacing=sp.spacing, legs=sp.legs or 2, face=n.face, bw=n.both_ways)
+    ct = next((s for s in n.specs if s.count), None)
+    if ct:
+        return dict(dia=ct.dia, count=ct.count, face=n.face, bw=n.both_ways)
     return None
 
 

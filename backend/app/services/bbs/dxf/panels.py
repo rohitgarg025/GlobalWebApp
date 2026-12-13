@@ -19,12 +19,11 @@ from shapely.geometry import LineString, Point, Polygon
 from shapely.ops import unary_union
 
 from .index import DxfIndex
+from .notation import count_note, spaced
 
 SUPPORT_LAYER = re.compile(r"BEAM|COL|WALL|SHEAR", re.I)
 SLAB_BAR_LAYER = re.compile(r"SLAB\s*[_\- ]?\s*(STL|STEEL|BAR|REINF|R\.?F)|SLABSTL", re.I)
-CALLOUT = re.compile(r"(\d{1,2})\s*(?:#|Ø|φ|%%[cC]|mm|MM|T|Y)\s*@\s*(\d{2,3})")
 TAG = re.compile(r"^\s*(S\d{1,2}[A-Z]?)\s*(?:/\s*(\d{3}))?\s*$", re.I)
-COUNT_NOTE = re.compile(r"(\d+)\s*NO'?S?\.?\s*(?:OF\s*)?(\d{1,2})\s*(?:mm|#|Ø)", re.I)
 
 GAP = 150.0              # beam / column lines closer than 2*GAP are taken as touching
 MIN_PANEL_AREA = 1.5e6   # mm2
@@ -227,15 +226,15 @@ def _pair_callouts(idx: DxfIndex, box, bars: list[Bar]) -> list[tuple[str, float
                and not SUPPORT_LAYER.search(e.dxf.layer or "") and (p := _pts(e)) and len(p) == 2]
     texts = idx.texts_in(*box)
     tbs = [(t.x, t.y) for t in texts if t.text.strip().upper() in ("T/B", "T & B", "T&B", "TOP & BOTTOM")]
-    callouts = [t for t in texts if CALLOUT.search(t.text)]
+    callouts = [t for t in texts if spaced(t.text)]
     unpaired, pending = [], []
 
     def assign(t, mine):
-        m = CALLOUT.search(t.text)
+        dia, spacing = spaced(t.text)[0]
         h = t.height or 150
         tb = any(math.dist(q, (t.x, t.y)) < 8 * h for q in tbs) or bool(re.search(r"T\s*[/&]\s*B", t.text, re.I))
         for b in mine:
-            b.dia, b.spacing, b.callout, b.tb, b.mates = int(m.group(1)), int(m.group(2)), t.text.strip(), tb, mine
+            b.dia, b.spacing, b.callout, b.tb, b.mates = dia, spacing, t.text.strip(), tb, mine
 
     for t in callouts:
         h = t.height or 150
@@ -259,12 +258,12 @@ def _pair_callouts(idx: DxfIndex, box, bars: list[Bar]) -> list[tuple[str, float
         else:
             unpaired.append((t.text.strip(), t.x, t.y))
     for t in texts:                               # "3 NO. 16mm" next to diagonal (trimmer / corner) bars
-        m = COUNT_NOTE.search(t.text)
-        if m:
+        cn = count_note(t.text)
+        if cn:
             diag = [b for b in bars if b.dir == "D" and b.dia is None and b.geom.distance(Point(t.x, t.y)) < 25 * (t.height or 150)]
             for b in diag:
-                b.dia, b.callout, b.mates = int(m.group(2)), t.text.strip(), diag
-                b.count = 1 if len(diag) == int(m.group(1)) else int(m.group(1))
+                b.dia, b.callout, b.mates = cn[1], t.text.strip(), diag
+                b.count = 1 if len(diag) == cn[0] else cn[0]
     return unpaired
 
 

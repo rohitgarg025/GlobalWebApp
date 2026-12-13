@@ -26,7 +26,7 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 
 from ..dxf.index import DxfIndex, clean_text
-from ..dxf.notation import Callout, bar_runs, stirrup
+from ..dxf.notation import Callout, bar_runs, parse, stirrup
 from ..models import BeamBar, BeamLineExtract, BeamSpan, StirrupZone
 
 DEFAULT_ROLES = {
@@ -315,6 +315,9 @@ def _read_one(g, chain, bx, ents, texts, role_of, hscale, cover, lh) -> ReadBeam
         if not _inside((t.x, t.y), bx):
             continue
         c = bar_runs(clean_text(t.text))
+        bad = parse(clean_text(t.text)).issues
+        if bad:
+            notes.append(f"'{clean_text(t.text)}' not taken off: " + "; ".join(bad))
         if c and t.x > x_hi:
             notes.append(f"'{c.text}' starts past the beam's end (x={t.x:.0f}): belongs to the next part - not taken off")
             continue

@@ -11,6 +11,7 @@ import re
 
 from ..conventions import Conventions
 from ..dxf.dimbars import associate, bar_counts, clean, collect, parse_spec
+from ..dxf.notation import beam_callout, parse
 from ..dxf.paperspace import floor_sets
 from ..models import BBSMember, BBSRow, ReviewItem
 
@@ -117,7 +118,6 @@ def drop_members(caps, conv: Conventions, sheet_id: str) -> list[BBSMember]:
 
 # ------------------------------------------------------------------ beams (elevations, read by code)
 LABEL = re.compile(r"^(?:S\.?B|B|SB|LB|RB)\s*-?\s*(\d{1,3}[A-Z]{0,2})\s*[\(\[\{]\s*(\d{2,4})\s*X\s*(?:(\d{2,4})|AS\s*/?\s*SECTION)\s*[\)\]\}]?$", re.I)
-CALL = re.compile(r"^\+?\s*(\d{1,2}\s*-\s*\d{1,2}(?:\s*\+\s*\d{1,2}\s*-\s*\d{1,2})*)\s*#\s*(CONT|EXT)", re.I)
 
 
 def beam_members_code(msp, box, conv: Conventions, sheet_id: str) -> tuple[list[BBSMember], list[str]]:
@@ -146,7 +146,9 @@ def beam_members_code(msp, box, conv: Conventions, sheet_id: str) -> tuple[list[
         except Exception:
             continue
         zones.append(dict(x0=min(a[0], b2[0]), x1=max(a[0], b2[0]), y=p.y, w=w, sp=sp, text=t))
-    calls = [(x, y, s) for x, y, s in T if CALL.match(s.strip())]
+    calls = [(x, y, s) for x, y, s in T if beam_callout(s)]
+    # bar notation with a diameter that is not a bar size (NT3) goes to Review Items
+    bad_notes = [f"callout '{s}' not read: {msg}" for _x, _y, s in T for msg in parse(s).issues]
     steel = []
     for e in msp:
         if e.dxftype() in ("LWPOLYLINE", "LINE") and re.search(r"STEEL|EXT", e.dxf.layer or "", re.I) and not re.search(r"TEXT|DIM", e.dxf.layer or "", re.I):
@@ -162,7 +164,7 @@ def beam_members_code(msp, box, conv: Conventions, sheet_id: str) -> tuple[list[
                 R["z"].append(z); R["x0"] = min(R["x0"], z["x0"]); R["x1"] = max(R["x1"], z["x1"]); break
         else:
             rows_.append(dict(y=z["y"], x0=z["x0"], x1=z["x1"], z=[z]))
-    out, issues, used = [], [], set()
+    out, issues, used = [], list(bad_notes), set()
     c = conv.beam_cover_mm
     for R in rows_:
         labs = [L for L in labels if R["x0"] - 1500 <= L["x"] <= R["x1"] + 1500 and 0 < R["y"] - L["y"] < 2500]
@@ -186,12 +188,11 @@ def beam_members_code(msp, box, conv: Conventions, sheet_id: str) -> tuple[list[
         ybeam = R["y"] + 300 + D * 1.2
         xs = sorted(L["x"] for L in labs)
         for x, y, s in [(x, y, s) for x, y, s in calls if R["x0"] - 800 <= x <= R["x1"] + 800 and R["y"] - 2500 < y < R["y"] + 2800 + 3 * D]:
-            mm = CALL.match(s.strip()); kind = mm.group(2).upper()
+            spec, kind = beam_callout(s)
             face = "Top" if y > ybeam else "Bottom"
             lab = min(labs, key=lambda L: abs(L["x"] - x))
-            spec = [(int(a), int(d)) for a, d in re.findall(r"(\d{1,2})\s*-\s*(\d{1,2})", mm.group(1))]
             if kind == "CONT":
-                key = (lab["mark"], face, mm.group(1).replace(" ", ""))
+                key = (lab["mark"], face, "+".join(f"{a}-{d}" for a, d in spec))
                 if key in seen:
                     continue
                 seen.add(key)
