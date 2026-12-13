@@ -92,6 +92,26 @@ def layer_rows(area, edge, direction: str, d: int, s: float, layers: str, legs: 
     return mesh_rows(bar_pieces(area, edge, direction, s, c, leg, skipped), layers, d, s, direction, conv, part_prefix)
 
 
+def grid_angle(poly) -> float:
+    """The direction the raft is laid out on (RF8): the length-weighted commonest edge direction, in
+    degrees, folded into (-45, 45]. 0 for a raft on the drawing's X / Y."""
+    import math
+    from collections import Counter
+    rings = [poly.exterior] if poly.geom_type == "Polygon" else [g.exterior for g in poly.geoms]
+    bins: Counter = Counter()
+    for ring in rings:
+        pts = list(ring.coords)
+        for (x0, y0), (x1, y1) in zip(pts, pts[1:]):
+            L = math.hypot(x1 - x0, y1 - y0)
+            if L > 1:
+                a = math.degrees(math.atan2(y1 - y0, x1 - x0)) % 90
+                bins[round(a * 2) / 2 % 90] += L
+    if not bins:
+        return 0.0
+    a = bins.most_common(1)[0][0]
+    return a - 90 if a > 45 else a
+
+
 def raft_members(outline, pits: list, mesh: dict, conv: Conventions, depth: float | None,
                  sheet_id: str = "") -> tuple[list[BBSMember], list[ReviewItem]]:
     """mesh: {(part, dir): (dia, spacing, layers)} with part 'raft'/'pit', dir 'x'/'y'."""
@@ -102,6 +122,14 @@ def raft_members(outline, pits: list, mesh: dict, conv: Conventions, depth: floa
     c = conv.foundation_cover_mm
     legs = {f: edge_leg(conv, depth, review if f == "bottom" else None, f) for f in ("bottom", "top")}
     leg_text = f"{legs['bottom']:.0f} mm" if legs["bottom"] == legs["top"] else f"{legs['bottom']:.0f} mm bottom / {legs['top']:.0f} mm top"
+    ang = grid_angle(outline)
+    if abs(ang) >= 1.0:            # RF8: a turned grid - cut the mesh along the raft's own X / Y
+        from shapely import affinity
+        org = outline.centroid
+        outline = affinity.rotate(outline, -ang, origin=org)
+        pits = [affinity.rotate(p, -ang, origin=org) for p in pits]
+        review.append(ReviewItem(element="raft", severity="assumption", ref=sheet_id,
+                                 text=f"Raft laid out on a grid turned {ang:.1f} deg: mesh X / Y taken along the raft's own edges"))
     area = outline
     for p in pits:
         area = area.difference(p)

@@ -290,3 +290,24 @@ class OutlineByContentTests(unittest.TestCase):
             self.assertEqual(len(geo.footings), 1)
             self.assertTrue(any("1 footing" in n for n in geo.notes))
             self.assertTrue(any("2 separate outlines" in n for n in geo.notes))
+
+
+class RotatedRaftTests(unittest.TestCase):
+    def test_mesh_follows_a_turned_grid(self):
+        """RF8: a 20 x 10 m raft turned 35 deg takes the same mesh as the same raft on X / Y."""
+        from shapely import affinity
+        from shapely.geometry import box
+        from app.services.bbs.compute.raft import grid_angle, raft_members
+        from app.services.bbs.conventions import get_conventions
+        conv = get_conventions("is_code_default")
+        mesh = {("raft", "x"): (16, 200, "both"), ("raft", "y"): (16, 200, "both")}
+        flat = box(0, 0, 20000, 10000)
+        turned = affinity.rotate(flat, 35, origin=(0, 0))
+        self.assertAlmostEqual(grid_angle(turned), 35.0, delta=0.5)
+        self.assertEqual(grid_angle(flat), 0.0)
+        kg = []
+        for g in (flat, turned):
+            mems, rv = raft_members(g, [], mesh, conv, 600, "S1")
+            kg.append(sum(r.kg(conv) for m in mems for r in m.rows))
+        self.assertAlmostEqual(kg[1], kg[0], delta=0.01 * kg[0])
+        self.assertTrue(any("turned 35.0 deg" in r.text for r in rv))
