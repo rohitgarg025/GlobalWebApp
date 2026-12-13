@@ -105,9 +105,9 @@ There are 68 changes, grouped by the stage of the job they belong to.
 | SH6 | Find sheet frames first and split by frames, not by gaps. Split a sheet with several plans into plan regions before reading. | DEN, BITS | A11, A12 | Partly done (4801e85, 1df8d2f): framed sheets taken out before islands; plans on one sheet found as regions (dxf/regions.py) and beam labels grouped per region |
 | SH7 | One plan split over two sheets whose viewports overlap by 3.4–8.3 m: merge into one region and take each entity once. Watch for match lines. | JWC | A13 | Done (364338c): parts with a part suffix and overlapping views merge into one sheet over the union box (pipeline._merge_split_plans); JWC 8th floor: 5 pairs, overlaps 3.4–8.3 m |
 | SH8 | Stale copies in model space that are on no sheet: ignore them and list them on Review Items. | JAG, JWC | A4 | Done (4801e85): model-space drawing in no viewport is listed on Review Items and not read |
-| SH9 | A whole plan stored as one block insert (713 entities): explode the block's geometry, not just its text. | JWC | A15 | To do |
-| SH10 | Architectural background in structural sheets: ignore architectural layers, and require a member mark next to any size. | JAG | A8 | To do |
-| SH11 | Clamp arrowhead size in scaled blocks when rendering for Claude. | BITS | A10 | To do |
+| SH9 | A whole plan stored as one block insert (713 entities): explode the block's geometry, not just its text. | JWC | A15 | Done (a07c6a2): inserts of `explode_min` (100) entities or more are indexed entity by entity (dxf/index.py); JWC B-1 R4: 5 inserts, entities 828 → 2467, dims 643 → 815. Model-space drawing stored in blocks outside every viewport now shows on Review Items (JWC GF column schedule and beam details, Haveli R-1 architect's plans) |
+| SH10 | Architectural background in structural sheets: ignore architectural layers, and require a member mark next to any size. | JAG | A8 | Done (a07c6a2): `ARCH_LAYERS` / `KEEP_LAYERS` in dxf/index.py (cut-outs, shafts, openings kept), overridable per call; the ignored layers are listed on Review Items; code readers already need a mark, and the Claude prompt now says so (JAG 1st floor: SS_FURNITURE 945, GLASS 72, …) |
+| SH11 | Clamp arrowhead size in scaled blocks when rendering for Claude. | BITS | A10 | Done (6b4faa1): symbol blocks (≤ 20 entities) drawn at most 3 text heights, about the insertion point (dxf/render.py `_clamp_symbols`); not yet checked on BITS drawings |
 
 ### 3. Bar notation
 
