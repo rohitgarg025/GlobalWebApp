@@ -30,8 +30,11 @@ from .models import BBSResult, ReviewItem
 
 
 def run(floors: list[str], columns: str | None, storeys: list, preset: str, out: str, project: str = "",
-        beams: list[str] | None = None, slabs: list[str] | None = None) -> BBSResult:
+        beams: list[str] | None = None, slabs: list[str] | None = None, rafts: list[str] | None = None,
+        overrides: dict | None = None) -> BBSResult:
     conv = get_conventions(preset)
+    if overrides:
+        conv = conv.model_copy(update=overrides)
     res = BBSResult(project=project, conventions=conv.name)
     work = Path(out).parent
     for spec in floors:
@@ -82,6 +85,15 @@ def run(floors: list[str], columns: str | None, storeys: list, preset: str, out:
             mems, rv = two_way_members(idx, sh.bbox, plan, conv, sid, cov)
         else:
             mems, rv = slab_panel_members(plan, conv, sid, fck, fy, cov)
+        res.members += mems
+        res.review += rv
+    for spec in rafts or []:         # RF6: raft drawn one sheet per face and direction; FILE[:AREA_M2]
+        from .dxf.index import load_dxf
+        from .extract.raft_faces import face_rafts
+        from .pipeline import file_sheets
+        path, _, area = spec.partition(":")
+        idx = load_dxf(ensure_dxf(path, work))
+        mems, rv, _ = face_rafts(idx, file_sheets(idx), conv, pick_area_m2=float(area) if area else None)
         res.members += mems
         res.review += rv
     write_xlsx(res, conv, out)

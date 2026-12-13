@@ -67,7 +67,23 @@ def run_foundations(sel, ix, llm, opt, conv: Conventions, res: BBSResult, out_di
         geo = O.raft_outline(ix(ms), ms.bbox, conv.raft_min_area_m2)
         rv += [ReviewItem(element="raft", severity="assumption", text=t, ref=ms.id) for t in geo.notes]
 
-    if "raft" in els:
+    face_sheets = sel.get("raft_face", [])
+    if "raft" in els and face_sheets:     # RF6: one sheet per face and direction, read by code
+        from .extract.raft_faces import face_rafts
+        by_file: dict[int, list] = {}
+        for s in face_sheets:           # sheets of one file share one index
+            by_file.setdefault(id(ix(s)), []).append(s)
+        for ss in by_file.values():
+            progress(f"raft faces: {', '.join(s.id for s in ss)}", 0.82)
+            mems, r, info = face_rafts(ix(ss[0]), ss, conv, depth)
+            res.members += mems
+            rv += r
+            for sid, inf in info.items():
+                rv.append(ReviewItem(element="raft", severity="info", ref=sid,
+                                     text=f"{inf['face']} {inf['dir'].upper()} sheet read by code: {inf.get('zones', 0)} extra zones from "
+                                          f"{inf.get('dims', 0)} distribution dimensions and {inf.get('callouts', 0)} callouts "
+                                          f"({inf.get('callouts_unused', 0)} callouts unused); rafts {inf['rafts']} m2"))
+    if "raft" in els and not face_sheets:
         if not ms:
             rv.append(ReviewItem(element="raft", severity="info", text="No raft plan found - raft not taken off"))
         else:
@@ -150,7 +166,7 @@ def run_foundations(sel, ix, llm, opt, conv: Conventions, res: BBSResult, out_di
         plan = (sel.get("foundation_layout") or mesh_sheets or [None])[0]
         counts = footing_counts(ix(plan), plan.bbox) if plan else {}
         counts.update({k.upper().replace("-", ""): v for k, v in getattr(opt, "footing_counts", {}).items()})
-        fs = sel.get("footing_detail", [])
+        fs = sel.get("footing_detail", []) + [x for x in face_sheets if re.search(r"FOOTING\s*(SCHEDULE|DETAIL)", x.title or "", re.I)]
         entries = []
         if fs:
             progress(f"footings: {len(fs)} sheet(s)", 0.9)

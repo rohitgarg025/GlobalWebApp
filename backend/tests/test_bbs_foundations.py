@@ -349,3 +349,70 @@ class RotatedRaftTests(unittest.TestCase):
             kg.append(sum(r.kg(conv) for m in mems for r in m.rows))
         self.assertAlmostEqual(kg[1], kg[0], delta=0.01 * kg[0])
         self.assertTrue(any("turned 35.0 deg" in r.text for r in rv))
+
+
+class RaftFaceSheetTests(unittest.TestCase):
+    def _sheet(self, d):
+        doc = ezdxf.new()
+        msp = doc.modelspace()
+        msp.add_lwpolyline([(0, 0), (30000, 0), (30000, 20000), (0, 20000)], close=True, dxfattribs={"layer": "RAFT"})
+        for i in range(3):
+            msp.add_text(f"C{i + 1}", height=250).set_placement((5000 + 8000 * i, 15000))
+        msp.add_text("PROVIDE 16%%127@200%%128", height=250).set_placement((12000, -1500))
+        msp.add_text("@BTM IN X DIRN.", height=250).set_placement((12000, -1000))
+        # one extra zone: the bar, its callout under it, the distribution dimension across it
+        msp.add_lwpolyline([(5000, 8150), (5200, 8000), (11000, 8000), (11200, 8150)], dxfattribs={"layer": "STEEL"})
+        msp.add_text("20%%127@150%%128(2ND)", height=200).set_placement((7500, 7500))
+        dim = msp.add_linear_dim(base=(8000, 8000), p1=(8100, 6500), p2=(8100, 9500), angle=90,
+                                 dxfattribs={"layer": "STEEL DIRRECTION"})
+        dim.render()
+        # a bar with no callout near it is reported, not guessed
+        msp.add_lwpolyline([(20000, 4000), (26000, 4000)], dxfattribs={"layer": "STEEL"})
+        msp.add_linear_dim(base=(23000, 4000), p1=(23100, 3000), p2=(23100, 5000), angle=90,
+                           dxfattribs={"layer": "STEEL DIRRECTION"}).render()
+        path = str(Path(d) / "f.dxf")
+        doc.saveas(path)
+        return path
+
+    def test_title_gives_face_and_direction(self):
+        from app.services.bbs.dxf.sheets import classify_title
+        from app.services.bbs.extract.raft_faces import face_of_title
+        self.assertEqual(face_of_title("BOTTOM REINFORCEMENT DETAILS- Y DIRECTION AND FOOTING SCHEDULE"), ("bottom", "y"))
+        self.assertEqual(face_of_title("TOP REINFORCEMENT DETAILS -X DIRECTION 1:150"), ("top", "x"))
+        self.assertEqual(classify_title("TOP REINFORCEMENT DETAILS -Y DIRECTION 1:150 AUG 2026"), "raft_face")
+        self.assertNotEqual(classify_title("SEVENTH FLOOR SLAB TOP REINFORCEMENT X DIRECTION"), "raft_face")
+        # SH5: BITS column bar placing sheets and COM3's ring / core detail sheets belong to the column schedule
+        self.assertEqual(classify_title("COLUMN BAR PLACING (PART-1) 1:100 AUG 2026"), "column_schedule")
+        self.assertEqual(classify_title("CORE DETAIL"), "column_schedule")
+        self.assertEqual(classify_title("BEAM RING DETAIL"), "beam_detail")
+
+    def test_face_sheet_read_by_code(self):
+        """RF6: the mesh note goes to the raft; the zone is bar + callout + distribution dimension."""
+        from app.services.bbs.extract.raft_faces import face_rafts
+        from app.services.bbs.models import SheetInfo
+        conv = get_conventions("is_code_default")
+        with tempfile.TemporaryDirectory() as d:
+            idx = load_dxf(self._sheet(d))
+            sh = SheetInfo(id="P04", bbox=(-15000, -10000, 50000, 35000), title="BOTTOM REINFORCEMENT DETAILS- X DIRECTION")
+            mems, rv, info = face_rafts(idx, [sh], conv, depth=1000)
+        mesh = [m for m in mems if m.description == "Raft through mesh"]
+        self.assertEqual(len(mesh), 1)
+        self.assertTrue(all("Bottom" in r.desc and "(Hz)" in r.desc for r in mesh[0].rows if r.desc != "Lap"))
+        self.assertTrue(all(r.dia == 16 for r in mesh[0].rows))
+        ext = [r for m in mems if m.description != "Raft through mesh" for r in m.rows]
+        self.assertEqual([(r.nbar, r.dia, r.cut_m) for r in ext], [(21, 20, 6.2)])
+        self.assertIn("LAYER 2", [m.item for m in mems if m.description != "Raft through mesh"][0])
+        self.assertTrue(any("no callout near it" in r.text for r in rv))
+        self.assertEqual(info["P04"]["zones"], 1)
+
+    def test_bars_at_a_void_get_legs(self):
+        conv = get_conventions("is_code_default")
+        raft, void = box(0, 0, 30000, 20000), box(10000, 5000, 20000, 15000)
+        mesh = {("raft", "x"): (16, 200, "bottom")}
+        on, _ = raft_members(raft, [], mesh, conv, 1000, voids=[void], directions=("x",))
+        off, _ = raft_members(raft, [], mesh, conv.model_copy(update={"raft_void_legs": False}), 1000, voids=[void], directions=("x",))
+        run = lambda m: sum(r.nbar * r.cut_m for r in m[0].rows)
+        n_cut = int(10000 // 200) + 1                       # bars cut by the void, each with 2 more legs
+        self.assertAlmostEqual(run(on) - run(off), 2 * n_cut * conv.raft_edge_leg_mm / 1000 if conv.raft_edge_leg == "fixed"
+                               else 2 * n_cut * (1000 - 2 * conv.foundation_cover_mm) / 1000, delta=2.0)
+        self.assertFalse(any("Vert" in r.desc for r in on[0].rows))

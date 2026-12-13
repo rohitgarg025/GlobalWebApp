@@ -119,6 +119,7 @@ class Conventions(BaseModel):
     raft_edge_leg_top_mm: float = 0
     chairs_by_depth: list[ChairRule] = Field(default_factory=list)   # foundation chairs per depth zone
     raft_depth_mm: float = 0                   # 0 = read from the drawing
+    raft_void_legs: bool = True                # bars ending at a void through the raft get the edge legs (RF3)
     foundation_ld_d: float = 50                # development length in d for bent pedestal bars
     pedestal_end_extra_d: float = 10           # + this many d at each end of a pedestal main bar ("Ld + 10d")
     pedestal_run_deduct_mm: float = 100        # main bar flat run = zone side - this

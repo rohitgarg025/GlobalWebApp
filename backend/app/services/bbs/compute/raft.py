@@ -113,9 +113,11 @@ def grid_angle(poly) -> float:
 
 
 def raft_members(outline, pits: list, mesh: dict, conv: Conventions, depth: float | None,
-                 sheet_id: str = "", voids: list | None = None) -> tuple[list[BBSMember], list[ReviewItem]]:
+                 sheet_id: str = "", voids: list | None = None,
+                 directions: tuple[str, ...] = ("x", "y")) -> tuple[list[BBSMember], list[ReviewItem]]:
     """voids: openings through the raft - deducted from the mesh, no pit mesh of their own.
-    mesh: {(part, dir): (dia, spacing, layers)} with part 'raft'/'pit', dir 'x'/'y'."""
+    mesh: {(part, dir): (dia, spacing, layers)} with part 'raft'/'pit', dir 'x'/'y'.
+    directions: the mesh directions to take off (a sheet per face and direction carries one, RF6)."""
     review: list[ReviewItem] = []
     members: list[BBSMember] = []
     if outline is None:
@@ -135,15 +137,19 @@ def raft_members(outline, pits: list, mesh: dict, conv: Conventions, depth: floa
     area = outline
     for p in list(pits) + list(voids or []):
         area = area.difference(p)
+    edge = outline           # bars get legs where they meet this boundary
+    if voids and conv.raft_void_legs:     # an opening through the raft is a raft edge: legs there too
+        for p in voids:
+            edge = edge.difference(p)
     rows: list[BBSRow] = []
-    for direction in ("x", "y"):
+    for direction in directions:
         spec = mesh.get(("raft", direction))
         if not spec:
             review.append(ReviewItem(element="raft", text=f"Raft through mesh in {direction.upper()} not found in the legend", ref=sheet_id))
             continue
         d, s, layers = spec
         skipped: list[float] = []
-        rows += layer_rows(area, outline, direction, d, s, layers, legs, conv, skipped=skipped)
+        rows += layer_rows(area, edge, direction, d, s, layers, legs, conv, skipped=skipped)
         if skipped:
             review.append(ReviewItem(element="raft", severity="assumption", ref=sheet_id,
                                      text=f"{len(skipped)} {direction.upper()} bar pieces shorter than {MIN_PIECE_MM} mm "
@@ -151,7 +157,7 @@ def raft_members(outline, pits: list, mesh: dict, conv: Conventions, depth: floa
     b = outline.bounds
     members.append(BBSMember(element="raft", item="RAFT", description="Raft through mesh",
                              dims=f"{(b[2] - b[0]) / 1000:.2f} x {(b[3] - b[1]) / 1000:.2f} m, {area.area / 1e6:.0f} m2",
-                             remark=f"edge legs {leg_text}; {len(pits)} pit(s), {len(voids or [])} void(s) left out", sheet_id=sheet_id, rows=rows))
+                             remark=f"edge legs {leg_text}{' (also at voids)' if voids and conv.raft_void_legs else ''}; {len(pits)} pit(s), {len(voids or [])} void(s) left out", sheet_id=sheet_id, rows=rows))
     review.append(ReviewItem(element="raft", severity="assumption", ref=sheet_id,
                              text=f"Raft mesh cut from the plan outline ({outline.area / 1e6:.0f} m2, less {len(pits)} lift pit(s)); "
                                   f"bars end at {c:.0f} mm cover, with {leg_text} legs at the raft edge"))
@@ -160,14 +166,15 @@ def raft_members(outline, pits: list, mesh: dict, conv: Conventions, depth: floa
         pr: list[BBSRow] = []
         pb = p.bounds
         dims = f"{pb[2] - pb[0]:.0f}x{pb[3] - pb[1]:.0f}"
-        for direction in ("x", "y"):
+        for direction in directions:
             spec = mesh.get(("pit", direction))
             if not spec:
                 continue
             d, s, layers = spec
             pr += layer_rows(p, p, direction, d, s, layers, legs, conv, "Pit ")
         if not pr:
-            review.append(ReviewItem(element="raft", text=f"Lift pit {dims}: its mesh is not in the legend - not taken off", ref=sheet_id))
+            if directions == ("x", "y") or any(k[0] == "pit" for k in mesh):
+                review.append(ReviewItem(element="raft", text=f"Lift pit {dims}: its mesh is not in the legend - not taken off", ref=sheet_id))
             continue
         members.append(BBSMember(element="raft", item=f"LIFT PIT {k}", description="Lift pit base mesh", dims=dims,
                                  sheet_id=sheet_id, rows=pr))

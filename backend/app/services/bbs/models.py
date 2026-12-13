@@ -24,7 +24,7 @@ class SheetInfo(BaseModel):
     kind: Literal["beam_detail", "slab_rf", "column_schedule", "framing_plan", "column_layout",
                   "raft_mesh", "raft_bottom_extra", "raft_top_extra", "raft_section", "pedestal_detail",
                   "footing_detail", "foundation_layout", "wall_detail", "slab_bottom_extra", "slab_top_extra",
-                  "other"] = "other"
+                  "raft_face", "other"] = "other"
     kind_source: str = "keywords"
     superseded_by: Optional[str] = None         # id of a later revision of the same drawing
     n_entities: int = 0

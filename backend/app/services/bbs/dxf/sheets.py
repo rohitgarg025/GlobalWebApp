@@ -38,7 +38,9 @@ KIND_RULES = [
     ("beam_detail", [r"BEAM", r"DETAIL|REINF|ELEVATION|SCHEDULE"]),
     ("column_layout", [r"COLUMN|COL\.", r"LAYOUT|CENTRE\s*LINE|CENTER\s*LINE|LOCATION"]),
     ("column_layout", [r"CENT(RE|ER)\s*LINE\s*(PLAN|LAYOUT|DRAWING)"]),
-    ("column_schedule", [r"COLUMN|COL\.|SHEAR\s*WALL", r"SCHEDULE|DETAIL|REINF"]),
+    ("column_schedule", [r"COLUMN|COL\.|SHEAR\s*WALL", r"SCHEDULE|DETAIL|REINF|BAR\s*PLACING"]),
+    # ring and core panels issued as their own sheets of a column schedule set (COM3 S-03 / S-04)
+    ("column_schedule", [r"^\s*(COLUMN\s*)?(RING|CORE)\s*DETAILS?\b"]),
     ("wall_detail", [r"LIFT\s*PIT|\bPIT\b|SUMP|\bSTP\b|RETAINING|\bWALLS?\b|TANK", r"DETAIL|SECTION|REINF|SCHEDULE"]),
     ("footing_detail", [r"FOOTING|FTG|PILE\s*CAP|FOUNDATION", r"DETAIL|SCHEDULE|REINF|SECTION"]),
     ("foundation_layout", [r"FOOTING|FOUNDATION|FTG", r"LAYOUT|PLAN|G\.?\s?A\b|GENERAL\s*ARRANGEMENT"]),
@@ -50,6 +52,9 @@ def classify_title(title: str) -> str:
     t = title.upper()
     if re.search(r"STRENGTHEN|JACKET|RETROFIT|MICRO\s*CONCRETE", t):
         return "other"
+    # RF6: a raft drawn one sheet per face and direction ("BOTTOM REINFORCEMENT DETAILS- X DIRECTION")
+    if re.search(r"\b(TOP|BOTT?OM|BTM)\b.*?\bREINF\w*\.?.*?\b[XY]\s*[-\s]?\s*DIR", t) and not re.search(r"SLAB|FLOOR|ROOF|BEAM", t):
+        return "raft_face"
     for kind, pats in KIND_RULES:
         if all(re.search(p, t) for p in pats):
             return kind
