@@ -1,0 +1,304 @@
+# BBS module: consolidated changes for accurate, generic BBS from DXF
+
+Dec 12, 2026 · Global Buildestate Projects Pvt Ltd, GlobalWebApp (`backend/app/services/bbs`)
+
+> **For Claude Code.** Work through "Order of work" one phase at a time, and run every benchmark after each change. A phase is finished only when its gate passes. When you finish an item, change its **Status** cell (To do → Done) and say which commit closed it.
+>
+> **Files you will need** are in `BBS_for_Claude_Code_all_projects.zip`, next to this file:
+> - `commercial3/bbs_code_readers_on_6fd3b63.patch`: apply it first with `git apply` on `main` @ 6fd3b63 (phase 1). All 171 tests pass after applying it. It adds `dxf/convert.py`, `dxf/paperspace.py`, `dxf/dimbars.py`, `compute/flat_slab.py`, `extract/column_schedule.py`, `site_bbs.py`, `code_run.py`, the preset `gbpl_c3_site` and `tests/test_bbs_code_readers.py`.
+> - `radisson/`: the Radisson prototype readers to port: `json_loader.py`, `extract_beams.py`, `compute_beams.py`, `slab_panels2.py`, `compute_slabs.py`, `radisson_ref_*.json`
+> - `bits/`: the benchmarks `bits_site_partD.json` and `bits_site_RA02.json`
+> - `commercial3/`: the benchmark `c3_site_benchmark.json` (site BBS per element and dia) and an example `storeys.json` for `code_run.py`
+>
+> Keep drawings and site workbooks out of the repo.
+
+## Purpose and evidence
+
+The BBS module becomes generic and accurate by doing three things.
+
+- **Code reads every drawing convention seen so far.** Those conventions come from 4 consultants and 6 projects.
+- **Every project-specific number lives in a preset.** Laps, covers, legs, chairs and unit weights are presets, not code.
+- **Every change is measured** against site BBS workbooks that were checked against steel received.
+
+This doc merges everything learned from BITS, JAG, DEN, JWC, Radisson and Commercial-3 into one change list for Claude Code. It replaces the separate project notes. Code checked: `main` @ 6fd3b63 (the BBS module is unchanged since 39f9e70) plus the Commercial-3 patch (not merged yet).
+
+| Tag | Project | Consultant | What we have | Site BBS | Drawings vs site today |
+| --- | --- | --- | --- | --- | --- |
+| COM3 | Commercial-3, Jagatpura (3 basements + 14 floors, flat slabs) | Vijaytech | 49 DWGs: whole building | 2,658 t, 2.1 % from steel received | typical floors −5.7 %, columns −13.7 %, footings −25 %, basements −31 % |
+| RAD | Radisson Collection, Kukas | SG Structures | 3 DWGs: beams and slabs of 2 roofs | beams, slabs, footings | Haveli beams +1.9 % / +9.6 %; Palace beams +12.3 % (+3.4 % if the site's count of B6 is right); Palace slabs −2.3 %; Haveli slabs −11 to −13 % |
+| BITS | BITS Pilani Academic Block | Mahimtura | raft and footings (6 sheets), general notes GN1–GN3 | RA-02, 324 t | Part D reference ready (50.8 t) |
+| JWC | Jagatpura World Centre | Vijaytech | framing plans, flat slabs, beams | none | read for edge cases only |
+| JAG | BST Hostel, Jagatpura | Vijaytech | raft, columns G+14, cores, beams | none | read for edge cases only |
+| DEN | Geetanjali Dental College | SG Structures | columns, raft, footings | none | read for edge cases only |
+
+Each item below names the projects it was seen in. **Seen with 2 or more consultants → a general fix in code.** Seen with one consultant → still a general fix when it is a drawing habit, but its values go in that project's preset. Never hard-code a project, a layer name or a number.
+
+## Design principles
+
+Generic comes from separating how a drawing is read (code) from what a project's numbers are (presets). Accuracy comes from benchmarks that are run after every change.
+
+1. **Code reads, Claude fills gaps.**
+   - When a convention is geometry plus text (dimension zones, schedule tables, layer-named bars), a code reader does it, exactly and the same on every run.
+   - Claude classifies sheets that code can't place, turns notes and typical details into preset values, and reads drawings with no known convention.
+   - Every Claude answer is marked and goes to Review Items.
+2. **Conventions are detectors, not projects.** Each reader states what it needs to see (for example, a dimension with a bar spec whose line crosses dotted bars). It runs wherever that holds, and reports when it doesn't.
+3. **Values live in presets.** Lap, cover, legs, bend deduction, chairs, ring pitch and unit weights are preset fields, per element. One preset holds what the drawings say ("as designed"); another holds site practice. Showing the gap between them is useful in itself.
+4. **Layer names are roles.** Readers ask for roles (bar, extra bar, leader, beam edge, column, drop). A per-project map turns layer names into roles, and the job reports what matched each role.
+5. **Fail loudly.**
+   - An empty conversion, a reader that found nothing, or an outline much smaller than the plan stops the job or becomes a Review Item.
+   - Never return a BBS with zero steel for an element, or a silent wrong one.
+6. **Every number has a source.** Each row carries what it came from (drawing, preset, assumption, Claude) and its basis ("zone 5000 / 90 + 1").
+7. **Site BBS is input and check.** Import it, audit it for its own mistakes, and turn it into a benchmark per element and per dia.
+8. **Benchmarks gate every change.** No change goes in that moves an existing benchmark outside its target.
+
+## Target pipeline
+
+The job runs six stages. Each change below belongs to one of them, and its ID prefix names the stage.
+
+```
+1 · Input and identity (IN)        DWG → DXF, sheet identity, floors matched by TOC level, revisions asked
+        ↓
+2 · Sheets and plan regions (SH)   ◄┄┄ Claude, as fallback: classifies sheets code can't place
+        ↓
+3 · Bar notation (NT)
+        ↓
+4 · Element readers, code first    ◄┄┄ Claude, as fallback: rows code can't settle (every answer flagged)
+    Foundations RF · Slabs SL · Beams BM · Columns CL · Counts PC
+        ↓
+5 · Compute with the preset        ◄── Preset + layer-role map (values per project; Claude may turn notes into preset values)
+        ↓
+6 · Output and checks              ◄─► Site BBS upload: audit its mistakes, benchmark each element
+    BBS workbook, Review Items, Coverage; source + basis on every row;
+    per-part comparison with the site BBS when one is uploaded
+```
+
+Claude enters only at the ┄ links. The preset and layer-role map feed every reader and the compute stage, and the site BBS closes the loop as an audit and a benchmark.
+
+## Changes by stage
+
+There are 68 changes, grouped by the stage of the job they belong to.
+
+- **Status:** "In patch" means the Commercial-3 patch already has it, though it is not wired into the web job yet. The patch is merged on `claude/kind-hawking-gmksrc` in aa28323.
+- **Was:** the old reference (A1 to I6 from the edge-case list, R1 to R16 from the Radisson notes).
+- **Seen in:** the projects where the case appeared, which is also where its tests come from.
+
+### 1. Input and file identity
+
+| ID | Change | Seen in | Was | Status |
+| --- | --- | --- | --- | --- |
+| IN1 | Accept DWG. Convert with LibreDWG `dwg2dxf` 0.15 or later, run as a separate program (GPLv3). An empty or near-empty result stops the job with "export as DXF". | RAD, COM3 | H1, R1 | In patch |
+| IN2 | Fallback when the DXF loses its ENTITIES section: read `dwgread -O JSON` (model space = `entmode == 2`). | RAD | R1 | To do |
+| IN3 | Sheet identity = title + level (TOC) + drawing number. Never the file name ("whatsup", "Latest", "R4"). The same drawing number can sit on several sheets. | JWC, JAG, RAD | A9, A14, R12 | To do |
+| IN4 | Two uploads with the same identity: show both with their revision and date, and ask which is current. Never merge them. | JWC | A14 | To do |
+| IN5 | Floor naming: "Nth floor framing plan" is the site's "(N−1)th floor roof". Match floors by TOC level, and ask when unsure. | COM3 | I2 | To do |
+| IN6 | A shuttering or GA plan with no bars: use it for member counts and sizes only, and name the reinforcement drawing that is missing. | RAD | H10, R16 | To do |
+
+### 2. Sheets and plan regions
+
+| ID | Change | Seen in | Was | Status |
+| --- | --- | --- | --- | --- |
+| SH1 | Read paper-space layouts (title blocks, notes, blocks in paper space), and keep the model-space path for files drawn there. | BITS, JAG, JWC, COM3 | A1, A7 | Partly in patch |
+| SH2 | Viewport → model box includes `view_target_point`, twist and clipping. Lengths come from model units and dimensions, never the viewport scale (1:90 to 1:148 on one layout). | BITS, JAG, JWC, COM3 | A2, A3 | Partly in patch |
+| SH3 | Several sheets in one layout, in any order: match each viewport to its title block by geometry. | JWC, COM3 | A5 | Partly in patch |
+| SH4 | Broader title-block anchors (`DRAWING TITLE :`, `SHEET TITLE:`, `DRG.<TAB>NO.`, `SHEET NO.:`), with tabs and spaces normalised. Two templates can appear in one project. | all | A6 | To do |
+| SH5 | Classify each sheet or viewport by content, then title, then drawing number. A sheet can have several kinds. Titles are copied wrongly (COM3: two "bottom extra" titles, no "top"). | BITS, JWC, COM3 | A16 | Partly in patch |
+| SH6 | Find sheet frames first and split by frames, not by gaps. Split a sheet with several plans into plan regions before reading. | DEN, BITS | A11, A12 | To do |
+| SH7 | One plan split over two sheets whose viewports overlap by 3.4–8.3 m: merge into one region and take each entity once. Watch for match lines. | JWC | A13 | To do |
+| SH8 | Stale copies in model space that are on no sheet: ignore them and list them on Review Items. | JAG, JWC | A4 | To do |
+| SH9 | A whole plan stored as one block insert (713 entities): explode the block's geometry, not just its text. | JWC | A15 | To do |
+| SH10 | Architectural background in structural sheets: ignore architectural layers, and require a member mark next to any size. | JAG | A8 | To do |
+| SH11 | Clamp arrowhead size in scaled blocks when rendering for Claude. | BITS | A10 | To do |
+
+### 3. Bar notation
+
+One tokenizer is shared by every reader. It returns count, dia, spacing, legs, faces, face (top or bottom), both-ways and role. Its unit tests use real strings from all six projects.
+
+| ID | Change | Seen in | Was | Status |
+| --- | --- | --- | --- | --- |
+| NT1 | One tokenizer for every form: `16#@200`, `#12@150`, `4#20`, `2-12#`, `2-20`, `T12@150`, `16T@150`, `10mm#@150c/c`, `10@125`, `#25@100C/C`, `5#10 Ext. at Equal Spacing`. | all | B2, R5 | Partly in patch |
+| NT2 | Font glyph codes (`16%%127@150%%128`, raw `\x7f` / `\x80`) mapped first. Today they make the reader see dia 27. | BITS | B1 | To do |
+| NT3 | Dia whitelist {6, 8, 10, 12, 16, 20, 25, 28, 32, 36, 40}. Anything else (`3-21# Cont.`) goes to Review Items. | BITS, JAG | B3 | Partly in patch |
+| NT4 | Several specs in one callout become separate bar runs: `2-25+2-20# Cont.`, `4-25#+4-20#`, `+1-16+1-12# Extra`, `32#@200+25#@200c/c`. | JAG, DEN, JWC, RAD, COM3 | B4 | Partly in patch |
+| NT5 | Specs written as dimension text overrides: strip MTEXT codes. The measurement is the distribution width (zones, rings) or the bar length. Count them on the Coverage sheet. | JAG, JWC, COM3 | B5, I1 | In patch |
+| NT6 | Legs, faces and pins in the bar model: `6L-10@100C/C`, `4L-#10@100`, `2X4-10# S.F.R`, `2-12# SIDE FACE BAR`, `#10 shear pin`. | JWC, RAD, COM3 | B8 | Partly in patch |
+| NT7 | Layer-numbered bars: `(2ND)`, `(3RD)`, `(4TH) LAYER`. | BITS | B6 | To do |
+| NT8 | `#` meaning "number" (`BASEMENT #2 T.O.C.LVL.`) is never read as a bar: a bar needs a count, a spacing or bar context. | JWC | B7 | To do |
+| NT9 | Orphan ATTDEF entities in model space are text (slab tags `S1` with an empty value): index them, using the tag when the value is empty. | RAD | H7, R10 | To do |
+| NT10 | Member marks in every form: `()`, `[]` and `{}` sizes, `AA` suffixes, `PB`, `S.B-`, `SB-`, `B-12AA(900XAS/SECTION)`, `%%U` and ✳ stripped. | JAG, JWC, RAD, COM3 | D7 | Partly in patch |
+
+### 4. Element readers: rafts and footings
+
+| ID | Change | Seen in | Was | Status |
+| --- | --- | --- | --- | --- |
+| RF1 | Pick outlines by what they contain, not by size. Flag an outline much smaller than the plan. Today DEN's 105 m² footing is taken as a 3,550 m² raft, and BITS reads only the largest of 3 rafts. | BITS, DEN | C2 | To do |
+| RF2 | Raft and footings in one layout: classify each shape as raft, footing or combined footing. | BITS, JAG, DEN | C7 | To do |
+| RF3 | Voids drawn as loose lines: polygonize them. X + `VOID` = an opening, deducted from the area. | BITS | C3 | To do |
+| RF4 | One "local depth over a polygon" model for raft thickenings (`D=1200`), pedestals (`P.D=1050`) and slab drops (`D-450`). | BITS, JAG, DEN, JWC, COM3 | C4 | Partly in patch |
+| RF5 | Through mesh from plan notes and spec dimensions (`B/W AT BOTTOM`, `MAIN REINF. AT TOP & BOTTOM`, `#25@200 B/W AT TOP & BOTT.`), not only legend rows. | all | C8 | Partly in patch |
+| RF6 | One sheet per face and direction (bottom X, bottom Y, top X, top Y): read face and direction, then combine into one element. | BITS, JWC | C9 | To do |
+| RF7 | Extra-bar extensions: use the dimension when given, else `Ld` for ends marked `Ld`. | BITS, JAG, DEN, JWC | C5 | Partly in patch |
+| RF8 | Rotated grids (about 35°): cut mesh along the local grid direction, not drawing X / Y. | JAG | C1 | To do |
+| RF9 | Separate bottom and top edge legs (site: 300 fixed bottom, D − 2c top). Top bars step down into deeper zones by `D_zone − c − D_raft + 300`. | BITS | – | Partly done (5638c5a): legs per face; step-down to do |
+| RF10 | Chairs as a table by depth (depth → dia, height, number per m²) over each zone's net area. | BITS | – | To do |
+| RF11 | Combined footings: add edge legs, lift pits, stitching slabs and column starters. COM3 footings are 25 % under without them. | COM3 | – | To do |
+| RF12 | Pour parts: let the user draw a part boundary or upload a key plan, so the job compares like with like (site BBS sheets are split by pour). | BITS | – | To do |
+
+### 4. Element readers: slabs
+
+| ID | Change | Seen in | Was | Status |
+| --- | --- | --- | --- | --- |
+| SL1 | Flat slab = main mesh (both ways) + bottom and top extra zones + drops. A spec dimension measures the width, and the dotted bars its line crosses give the lengths. A bar seen through two zones is counted once, with the larger count. | JWC, COM3 | C10, I1 | In patch |
+| SL2 | Drops: an outline plus `D-xxx` text. Where the outline is loose lines, use the commonest size of that depth (flagged). Read drop bottom bars and shear pins from the typical shear-pin section instead of preset values (COM3 is about 3 t per floor under here). | JWC, COM3 | C4, I3 | Partly in patch |
+| SL3 | Projections and cantilever strips as their own members: the site takes 3–10 t per floor. | COM3 | – | To do |
+| SL4 | Two-way slabs on beam grids: read the slab tags, then find panel spans by casting rays from each tag to beam, wall and column edges. Flag panels that are not closed or not rectangular. | RAD | H7, R10 | To do |
+| SL5 | Slab bar style as preset fields: alternate straight and cranked bars, crank extension 0.25L, binders 8@200. Group panels of the same mark and size, and report the count against the site's ("S5 × 62, 61 on site"). | RAD | H8, R10 | To do |
+| SL6 | Each panel's spec pair (short / long span), with any conflict against the slab schedule sent to Review Items (S5: 8 mm on the drawing, 10 mm on site). | RAD | R10 | To do |
+
+### 4. Element readers: beams
+
+| ID | Change | Seen in | Was | Status |
+| --- | --- | --- | --- | --- |
+| BM1 | A code-first beam elevation reader, with Claude only for rows it can't settle:\<br>• beam extent from the chain of stirrup or ring-zone dimensions\<br>• bars from layer roles, where a segment counts as horizontal when \|dx\| > 2\|dy\|\<br>• callouts linked to bars through leader lines\<br>• supports from column and wall lines | RAD, COM3, JWC | H2, R2 | Partly in patch |
+| BM2 | One mark, several sections (600×825 / 600×600; 230×600 + 450×600 6L): keep a list of sections per beam, each with its own rings. When two callouts share one drawn bar, count `n − n_other` over the larger one's section. | RAD | H4, R4 | To do |
+| BM3 | Multi-leg rings: report each inner ring as its own row. The inner-ring width is a preset rule (equal bays, or the site's fixed sizes: 4L = 425×550 + 145×550). | RAD, COM3 | R7 | Partly in patch |
+| BM4 | Side-face bars counted per face. A preset sets them to include or report only (sites often leave them out). | RAD, JWC | R8 | To do |
+| BM5 | Stirrups "As per Sch.": read the schedule when it is uploaded. Otherwise use the preset fallback (10 mm, 100 c/c over 2D, 200 in the middle), with every ring row flagged. | RAD, DEN | D4, R6 | To do |
+| BM6 | Two different elevations under one mark: a Review Item with both weights and the one used. | RAD | H5 | To do |
+| BM7 | No dimensions on an elevation: fall back to model units, and note it. | JAG | C6 | To do |
+
+### 4. Element readers: columns and walls
+
+| ID | Change | Seen in | Was | Status |
+| --- | --- | --- | --- | --- |
+| CL1 | Three column-schedule styles. A text table (SIZE / REINF. / RINGS per band) is read by code; sketch plus labels (DEN) and Westin's style go to the existing reader. | JAG, DEN, COM3 | D1 | Partly in patch |
+| CL2 | Floor bands (single or grouped), and marks grouped in one header (`CA-2/CA-8/…`) split and checked against the plans. | JAG, DEN | D2, D3 | Partly in patch |
+| CL3 | Ring sets measured from the ring-detail panels (`R- (900X900) FOR 28 # BAR`: the rings and links inside the section). The panel finder read 8 of 19 panels: find sections by their bar dots and shape. | COM3 | I4 | Partly in patch |
+| CL4 | Core and shear walls ("AS/PLAN"): vertical bars as scheduled, plus wall-end rings and links read from the core detail, not estimated. | COM3, JAG | I4 | Partly in patch |
+| CL5 | Storey heights from the TOC levels on the framing plans, never constants. Ask for a missing level. | COM3 | – | To do |
+| CL6 | Starters into footings: L-leg (300) and laps staggered in groups. | BITS | – | To do |
+| CL7 | Transposed schedules, and cells off the header grid flagged. | BITS | D5, D6 | To do |
+| CL8 | Tie spacing given by reference ("As per Detail 'A'"): follow the reference, or a Review Item if it is missing. | DEN | D4 | To do |
+
+### 4. Member counts from plans
+
+| ID | Change | Seen in | Was | Status |
+| --- | --- | --- | --- | --- |
+| PC1 | The plan counter accepts every mark form in NT10. Today JWC beam counts are 0. | JAG, JWC, RAD, COM3 | D7 | Partly in patch |
+| PC2 | Marks written on every span: group collinear labels of one mark into one beam, with the tolerance taken from the text height (about 3h). | RAD | H6, R9 | To do |
+| PC3 | Count only inside the plan region, and list every counted member's grid location. Site counts disagree often (PB5, B13, B6, B7). | RAD | R9 | To do |
+
+### 4. Elements with no reader yet (largest first)
+
+COM3 has 232 t in sheets with no reader yet (walls, tanks, shaft, terrace columns), plus podium and ramp steel inside the basement sheets. Most of these need a section reader: walls and tanks are drawn as sections with notes, not as plan zones.
+
+| ID | Element | Seen in | Site tonnes | Status |
+| --- | --- | --- | --- | --- |
+| NR1 | Retaining walls and their footings | COM3 | 91 t | To do |
+| NR2 | STP and UG tank (walls, base, top) | COM3, DEN | 45 t | To do |
+| NR3 | Staircases (flights, landings, landing beams) | COM3 | about 2 t per floor | To do |
+| NR4 | Podium and ramp slabs and beams | COM3 | B1 is 80 t short | To do |
+| NR5 | Lift pits, shafts, overhead tanks, mumty | COM3, BITS | shaft 11.5 t, OHWT 2.9 t | To do |
+
+## Presets and rule values
+
+Every rule that differed between projects goes in a preset field, set per element. Even one consultant changes values between projects: Vijaytech rounds Ld up on JAG and to the nearest on JWC. So each project's notes are read once and confirmed, never copied from another project's preset.
+
+| Field (per element) | `gbpl_site` (today) | `bits_site` | `radisson_site` | `gbpl_c3_site` (in patch) | Note |
+| --- | --- | --- | --- | --- | --- |
+| Steel, concrete grade | per project | Fe550D, raft M40 (RFI) | Fe550D, M25 | Fe550, M35 | per member, from notes |
+| Lap / Ld (× d) | column 36, beam 46, raft 50, footing 44 | 40 | 54 | 44 | default `is_code.ld_d()` with configurable rounding; use Ldc for compression laps when given |
+| Which bars are lapped | all | all | all | columns: 12 / 16 mm only | site practice, checked against steel received |
+| Cover: raft or footing | 50 | 50 (GN1 says 75) | – | 50 | separate faces |
+| Cover: beam | – | 40 bottom and sides, 25 top | 25 | 25 |  |
+| Cover: column / slab | 40 / 20 | 40 / 20 | – / – | 40 / 20 bottom, 15 top |  |
+| Raft edge leg | 415 fixed | bottom 300 fixed, top D − 2c | – | – | split into bottom and top |
+| Beam end leg | – | – | D/2 + 50 | – | new option |
+| Bend deduction per 90° | 2d | raft 1d, column 2d | 2d | 2d | per element |
+| Ring hooks | – | 10d each | 10d each, ring deduction 6 × 2d | 10d each |  |
+| Ring / stirrup spacing when not drawn | – | Z1 100, Z2 200, 750 zones | 100 over 2D at each end, 200 in the middle | 100 per storey | always flagged |
+| Chairs | 0.65 / m², 12 mm × 1360 | 1 / m² per depth zone, 12 mm in 600, 16 mm deeper | – | 2.3 kg / m² of slab | a table by depth |
+| Unit weight 10 / 12 / 25 / 32 mm (kg/m) | 0.62 / 0.89 / 3.85 / 6.32 | 0.617 / 0.888 / 3.86 / 6.32 | 0.617 / 0.888 / 3.85 / 6.31 | 0.62 / 0.89 / 3.85 / 6.32 | per preset, not one global table |
+| Side-face bars | – | – | site leaves out | – | include or report only |
+| Slab bar style | – | – | alternate straight / cranked, crank 0.25L, binders 8@200 | flat slab: drop bottom #12@100, pins #10@200 | from the typical details |
+| Bar count | – | ROUNDUP((W − 2c) / s) + 1 | rounded up | W / s + 1 | rounding rule per preset |
+| Wastage | 3 % | 0 | 0 | 0 | on the Summary sheet |
+
+Keep two presets per project where the site differs from the drawings: "as designed" (from the general notes) and "site". BITS shows why: cover 75 on GN1 against 50 on site.
+
+## Site BBS, audit and benchmarks
+
+A change is accepted only when every benchmark stays within its target: within 3 % per element and dia, and within 2 % per member mark where nothing is flagged.
+
+**Site BBS as an upload.** `site_bbs.py` (in the patch) reads GBPL-format workbooks. Extend it to the Radisson and BITS layouts, whose header rows and columns differ. Then:
+
+- show the per-element and per-part difference beside the BBS
+- show the audit
+- write a benchmark file
+
+**Audit checks.** These are the site's own mistakes found so far. Each must be caught before a site sheet is used as the truth.
+
+| Check | Found in | Effect |
+| --- | --- | --- |
+| Rows don't add up to the sheet's own total | COM3 7th floor roof (rows 122.3 t, total 91.1 t); COM3 5th floor (total row double, 185.6 t); COM3 3rd floor rework | up to 31 t |
+| A sheet copied from another | RAD Haveli Part-2 slab = Part-1 (68 of 68 rows) | 13.6 t |
+| Blank or wrong cut length | RAD B25 thru bars 636 mm; B21 given B18's length (2,960 vs 4,540) | about 0.5 t |
+| One member entered twice, or under the wrong mark | RAD second "PB9" is PB10; COM3 grid-strip blocks repeated with identical rows | to check |
+| Fractional bar counts | RAD, COM3 B3 and 5th floor | small |
+| Members on the drawing but not taken off | RAD Palace B7A, B19–B31 (24.9 t); Palace slabs S3, S6, S7 | large |
+| Member counts that differ from the plan | RAD PB5, B13, B6, B7 / B7A | 2–3 t |
+| Claimed vs received | COM3 2,657.7 t claimed, 2,713.4 t received | 55.7 t, 53 t of it 12 mm |
+
+**Benchmarks.** Each one is re-run after every change. Scores are tonnes per element and dia, plus per member mark (an extension to `benchmark.py`, so that offsetting errors show).
+
+| Benchmark | Elements | Reference | Today (code readers) |
+| --- | --- | --- | --- |
+| Westin, Sky Port | existing | in repo | baseline |
+| BITS Part D | raft, 1,267.5 m², one 425 m² cutout | site RA-02, 50.84 t | to score |
+| RAD Haveli LG roof | beams + slabs | drawing-checked reference (site errors removed) | beams Part-1 +1.9 % vs site |
+| RAD Palace GF roof | beams + slabs | drawing-checked reference | slabs −2.3 % vs site |
+| RAD beam marks | nos and kg per mark | `radisson_ref_beam_marks.json` | B2, B19, B30, B3 / B4 within 1 % |
+| COM3 typical floors (13) | flat slabs, drops, beams | site sheets, checked against receipts | −5.7 % (individual floors +2 % to −10.5 %) |
+| COM3 columns (16 storeys) | columns, cores | site sheets less staircases | −13.7 % |
+| COM3 basements, footings | slabs, combined footings | site sheets | −31 %, −25 % |
+
+Site sheets are split by pour part and floor name, not by drawing. The benchmark needs that mapping as an input (RF12, IN5), or it compares unlike things.
+
+## Order of work
+
+The work runs in five phases, and a phase ends only when its benchmark gate passes. Baseline comes first so that every later change is measured.
+
+| Phase | Work | Gate (the phase ends only when this passes) | Status |
+| --- | --- | --- | --- |
+| 1 · Baseline | Merge the COM3 patch; add preset fields per element; site BBS import for all layouts; score benchmarks per mark | Scores recorded for BITS, RAD, COM3, Westin, Sky Port | Code done (aa28323, 5638c5a). Gate not run: needs the drawings, site workbooks and a `bench_all` manifest |
+| 2 · Input and sheets (IN, SH) | DWG, identity, paper space, frames, regions, split plans; code readers wired into the web job | Every sheet of the six projects classified; none silently dropped | To do |
+| 3 · Notation and counts (NT, PC) | One tokenizer with unit tests from all six projects; plan counts with the grid location of every member | Plan counts equal the drawing's on RAD and COM3 | To do |
+| 4 · Element readers (SL, BM, CL, RF) | Slabs and beams first (most tonnage), then columns, cores and foundations | COM3 floors and RAD roofs within 3 % per dia; BITS Part D within 2 % | To do |
+| 5 · Section readers (NR) | Retaining walls, tanks, stairs, podium and ramp, lift pits and shafts | COM3 whole building within 3 % of the site BBS | To do |
+
+Phase 1 detail (5638c5a):
+- Preset fields per element: every row of "Presets and rule values" is a field. Wired into compute: bend deduction per element, beam end leg D/2 + 50, raft edge legs per face, Ld rounding. The others are declared for the phase-4 readers. New presets `bits_site`, `bits_designed` (GN1 cover 75), `radisson_site`.
+- Site BBS import: columns are found by header words, with GBPL offsets as fallback. Two-row headers are joined and metres are scaled. Tested on synthetic Radisson-style sheets only, so it still needs checking on the real Radisson and BITS workbooks.
+- Per-mark scoring: `benchmark.py --marks`, and `bench_all.py` re-runs every benchmark and records the scores with the commit.
+
+Within phase 4, slabs and beams go first because they carry most of the tonnage on every project with a site BBS (COM3 typical floors are 1,104 t of 2,658 t). Re-run every benchmark after each change, not only the one being worked on.
+
+## Still needed from site
+
+These inputs would close the biggest remaining gaps. The most valuable one is a section-drawn element with a site BBS (walls, tanks or stairs), because no reader exists for those yet.
+
+- [ ] **COM3:**
+  - retaining-wall, STP / UG tank and staircase drawings, checked against their site sheets
+  - which of the two "Ground floor roof" sets is the GF roof and which is the 1st floor roof
+  - why columns above 16 mm have no laps (couplers?)
+- [ ] **RAD:**
+  - stirrup schedule ST-SLD-DRH-00
+  - Haveli GF roof beam details and slab reinforcement (only the shuttering plan came)
+  - footing drawings for the 173 t footing BBS
+  - answers on the PB5, B13, B6 and B7 counts, which B6B elevation applies, and whether S5 is 8 or 10 mm
+- [ ] **BITS:**
+  - column drawings `10382/AC/COL/01-05, /07`
+  - chair heights in deep zones
+  - raft cover (50 or 75)
+  - the Part A boundary
+- [ ] **JWC:** a site BBS (beams and flat slabs by the same consultant as COM3, so it would test whether the readers carry over), plus B-1 beam details and which B-1 issue is current.
+- [ ] **DEN:** general notes `ST/RA/GC/00` and any site BBS.
