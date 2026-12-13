@@ -23,7 +23,9 @@ files, outside the repository. Relative paths are taken from the manifest's fold
 kind "code_run" runs the code readers (code_run.py) on the drawings; kind "workbook" scores a BBS made
 by the web job (readers that use Claude). "map" adds to or replaces the site file's own sheet map. An
 element counts as within target when its total and every dia with more than min_dia_t tonnes are within
-target_pct. A benchmark whose files are missing is reported as skipped, never as passed."""
+target_pct. A benchmark whose files are missing is reported as skipped, never as passed.
+"mark_waivers" {mark: reason} names marks whose reference is known to be wrong: they are listed with the
+reason, and the benchmark is judged on the rest ("pass (waivers)"), never silently."""
 from __future__ import annotations
 
 import argparse
@@ -84,8 +86,21 @@ def run_one(b: dict, base: Path, out_dir: Path) -> dict:
                table=score(run, site))
     if b.get("marks"):
         ref = load_mark_ref(json.loads(Path(p(b["marks"])).read_text()), b.get("marks_set"), b.get("marks_sheets"))
-        text, summ = score_marks(workbook_marks(wbk, b.get("marks_sheets")), ref, b.get("mark_tol_pct", 2.0))
+        text, summ = score_marks(workbook_marks(wbk, b.get("marks_sheets")), ref, b.get("mark_tol_pct", 2.0),
+                                 b.get("mark_waivers"))
         rec.update(marks=summ, marks_table=text)
+        if summ["waived"]:
+            # the reference is wrong on these marks: judge the rest. The element passes when its total less the
+            # waived marks (on both sides) is within target and every other mark is within its tolerance;
+            # per-dia figures are not judged, the reference has no dia split per mark
+            wr = sum(v["ref_kg"] for v in summ["waived"].values()) / 1000
+            wg = sum(v["run_kg"] for v in summ["waived"].values()) / 1000
+            adj = {}
+            for name, e in els.items():
+                ss, rr = e["site"] - wr, e["run"] - wg
+                adj[name] = round((rr / ss - 1) * 100, 1) if ss > 0 else None
+            ok = all(v is not None and abs(v) <= tgt for v in adj.values()) and not summ["outside"] and not summ["missing"]
+            rec.update(adjusted_pct=adj, status="pass (waivers)" if ok else "fail")
     return rec
 
 
@@ -111,10 +126,15 @@ def main(argv=None) -> int:
             r = dict(name=b["name"], status="error", error=f"{type(e).__name__}: {e}")
         results.append(r)
         line = f"{r['status'].upper():8} {r['name']}"
-        if r["status"] in ("pass", "fail"):
+        if "elements" in r:
             line += "  " + ", ".join(f"{k} {v['pct']:+.1f}%" for k, v in r["elements"].items() if v["pct"] is not None)
+            if r.get("adjusted_pct"):
+                line += " (" + ", ".join(f"{k} {v:+.1f}%" for k, v in r["adjusted_pct"].items() if v is not None) \
+                    + " without waived marks)"
             if "marks" in r:
                 line += f"  | marks within: {r['marks']['within']}, outside: {r['marks']['outside']}"
+                if r["marks"].get("waived"):
+                    line += f", waived: {', '.join(r['marks']['waived'])}"
         elif r["status"] == "skipped":
             line += f"  (missing: {', '.join(r['missing'])})"
         else:
@@ -129,8 +149,9 @@ def main(argv=None) -> int:
         with open(a.record, "a", encoding="utf-8") as f:
             for r in results:
                 f.write(json.dumps(dict(at=stamp, commit=_git_commit(), **{k: v for k, v in r.items() if not k.endswith("table")})) + "\n")
-    bad = [r for r in results if r["status"] != "pass"]
-    print(f"{len(results) - len(bad)} of {len(results)} benchmarks pass")
+    bad = [r for r in results if not r["status"].startswith("pass")]
+    waived = sum(1 for r in results if r["status"] == "pass (waivers)")
+    print(f"{len(results) - len(bad)} of {len(results)} benchmarks pass" + (f" ({waived} with waived marks)" if waived else ""))
     return 1 if bad else 0
 
 

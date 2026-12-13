@@ -119,11 +119,14 @@ def load_mark_ref(data: dict, select: str | None = None, sheets: list[str] | Non
             for k, v in data.items() if isinstance(v, dict)}
 
 
-def score_marks(run: dict[str, dict], ref: dict[str, dict], tol_pct: float = 2.0) -> tuple[str, dict]:
-    """Table per mark and a summary {within, outside, missing, extra, worst}. A mark is within when its
-    count matches and its kg is within tol_pct of the reference."""
+def score_marks(run: dict[str, dict], ref: dict[str, dict], tol_pct: float = 2.0,
+                waivers: dict[str, str] | None = None) -> tuple[str, dict]:
+    """Table per mark and a summary {within, outside, missing, extra, worst, waived}. A mark is within when
+    its count matches and its kg is within tol_pct of the reference. `waivers` {mark: reason}: marks whose
+    reference is known to be wrong; shown with the reason and kept out of within / outside."""
+    waivers = {mark_key(k): v for k, v in (waivers or {}).items()}
     lines = [f"{'mark':12}{'nos ref':>8}{'nos run':>8}{'kg ref':>10}{'kg run':>10}{'diff %':>8}  "]
-    summ = dict(within=0, outside=0, missing=[], extra=[], worst=[])
+    summ = dict(within=0, outside=0, missing=[], extra=[], worst=[], waived={})
     for k in sorted(set(ref) | set(run), key=lambda x: (len(x), x)):
         r, g = ref.get(k), run.get(k)
         if r is None:
@@ -135,6 +138,10 @@ def score_marks(run: dict[str, dict], ref: dict[str, dict], tol_pct: float = 2.0
             lines.append(f"{k:12}{r['nos']:8g}{'-':>8}{r['kg']:10.1f}{'-':>10}{'':>8}  not in the run")
             continue
         pct = (g["kg"] / r["kg"] - 1) * 100 if r["kg"] else 0.0
+        if k in waivers:
+            summ["waived"][k] = dict(ref_kg=r["kg"], run_kg=g["kg"], reason=waivers[k])
+            lines.append(f"{k:12}{r['nos']:8g}{g['nos']:8g}{r['kg']:10.1f}{g['kg']:10.1f}{pct:8.1f}  waived: {waivers[k]}")
+            continue
         ok = abs(pct) <= tol_pct and g["nos"] == r["nos"]
         summ["within" if ok else "outside"] += 1
         if not ok:
@@ -143,7 +150,8 @@ def score_marks(run: dict[str, dict], ref: dict[str, dict], tol_pct: float = 2.0
         lines.append(f"{k:12}{r['nos']:8g}{g['nos']:8g}{r['kg']:10.1f}{g['kg']:10.1f}{pct:8.1f}{flag}")
     summ["worst"].sort(key=lambda t: -abs(t[1]))
     lines.append(f"marks within {tol_pct:g} %: {summ['within']}, outside: {summ['outside']}, "
-                 f"missing from run: {len(summ['missing'])}, not in reference: {len(summ['extra'])}")
+                 f"missing from run: {len(summ['missing'])}, not in reference: {len(summ['extra'])}"
+                 + (f", waived: {len(summ['waived'])}" if summ["waived"] else ""))
     return "\n".join(lines), summ
 
 

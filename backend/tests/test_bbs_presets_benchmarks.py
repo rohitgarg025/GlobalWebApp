@@ -170,6 +170,11 @@ class BenchmarkTest(unittest.TestCase):
             self.assertEqual(summ["outside"], 1)            # PB5 counted 2 against 4
             self.assertEqual(summ["missing"], ["B7A"])
             self.assertIn("count differs", text)
+            # a mark whose reference is known to be wrong is listed with the reason, not scored
+            text, summ = score_marks(run, ref, waivers={"PB5": "plan shows 2"})
+            self.assertEqual((summ["within"], summ["outside"]), (1, 0))
+            self.assertEqual(summ["waived"]["PB5"]["reason"], "plan shows 2")
+            self.assertIn("waived: plan shows 2", text)
 
     def test_bench_all_scores_records_and_skips(self):
         with tempfile.TemporaryDirectory() as d:
