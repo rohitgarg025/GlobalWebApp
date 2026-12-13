@@ -82,3 +82,17 @@ class ColumnTableTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ScheduleVsLayoutTest(unittest.TestCase):
+    def test_zero_padding_and_unscheduled_marks(self):
+        from app.services.bbs.compute.columns import column_members
+        from app.services.bbs.conventions import get_conventions
+        from app.services.bbs.models import BarGroup, ColumnEntryExtract
+        e = ColumnEntryExtract(marks=["C01", "C-02"], shape="rectangular", b_mm=300, d_mm=600,
+                               bars=[BarGroup(count=8, dia=16)], bars_along_b=None, bars_along_d=None,
+                               tie_legend_id=None, tie_text="8@150", band_label="GF", confidence="high", issues=[])
+        mems, rv = column_members([(e, "S1")], [], {"C1": 3, "C2": 2, "SW5": 1}, get_conventions())
+        self.assertEqual(mems[0].rows[0].nos_members, 5)
+        self.assertFalse(any("no layout count" in r.text or "not found" in r.text for r in rv))
+        self.assertTrue(any("in no schedule entry" in r.text and "SW5" in r.text for r in rv))

@@ -10,7 +10,8 @@ from .common import count_at_spacing, link, m, ring
 
 
 def _norm(mk: str) -> str:
-    return re.sub(r"[\s\-]", "", mk.upper())
+    """Compare marks as written but blind to spacing, hyphens and zero padding: C-01 = C01 = C1."""
+    return re.sub(r"(?<![0-9])0+(?=[0-9])", "", re.sub(r"[\s\-]", "", mk.upper()))
 
 
 def faces(total: int, b: float, d: float) -> tuple[int, int]:
@@ -44,6 +45,11 @@ def column_members(entries: list[tuple[ColumnEntryExtract, str]], legend: dict[s
         review.append(ReviewItem(element="column", ref=sheet_id,
                                  text=f"A {e.b_mm}x{e.d_mm} {e.shape} entry ({e.band_label or 'no band'}) was read without a mark - not taken off"))
     entries = [(e, sid) for e, sid in entries if e.marks]
+    counts = {_norm(k): v for k, v in counts.items()}
+    scheduled = {_norm(x) for e, _ in entries for x in e.marks}
+    off_sched = sorted(k for k, v in counts.items() if v and k not in scheduled)
+    if counts and off_sched:
+        review.append(ReviewItem(element="column", text=f"On the layout plan but in no schedule entry (not taken off): {off_sched}"))
     for e, sheet_id in sorted(entries, key=lambda t: (re.sub(r"\d.*", "", t[0].marks[0]), int(re.sub(r"\D", "", t[0].marks[0]) or 0))):
         marks = [_norm(x) for x in e.marks]
         item = "/".join(marks)
