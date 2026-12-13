@@ -6,7 +6,8 @@ from pathlib import Path
 import ezdxf
 
 from app.services.bbs.dxf.index import load_dxf
-from app.services.bbs.extract.column_table import band_range, pick_band, read_text_table, table_entries
+from app.services.bbs.extract.column_table import band_range, detail_ref, pick_band, read_text_table, resolve_detail_ties, table_entries
+from app.services.bbs.models import ColumnEntryExtract
 from app.services.bbs.models import SheetInfo
 
 BANDS = [("FOOTING FLOOR", "GROUND FLOOR"), ("GROUND FLOOR", "FIRST FLOOR"), ("FIRST FLOOR", "SECOND FLOOR")]
@@ -96,3 +97,28 @@ class ScheduleVsLayoutTest(unittest.TestCase):
         self.assertEqual(mems[0].rows[0].nos_members, 5)
         self.assertFalse(any("no layout count" in r.text or "not found" in r.text for r in rv))
         self.assertTrue(any("in no schedule entry" in r.text and "SW5" in r.text for r in rv))
+
+
+class DetailTiesTest(unittest.TestCase):
+    def test_ties_by_detail_reference(self):
+        """CL8: a schedule cell saying 'As Per Detail "A"' takes the spacings written on Detail A."""
+        self.assertEqual(detail_ref('As Per Detail "A"'), "A")
+        self.assertIsNone(detail_ref("8@150C/C"))
+        with tempfile.TemporaryDirectory() as d:
+            p = str(Path(d) / "t.dxf")
+            doc = ezdxf.new(); msp = doc.modelspace()
+            _t(msp, 'TYPICAL DETAIL"A" OF RING', 0, 0)
+            _t(msp, "8mm#@ 100 C/C", 500, 4000); _t(msp, "8mm#@ 100 C/C", 500, 12000)
+            _t(msp, "8mm#@200 C/C", -1500, 8000)
+            _t(msp, "10#@150 C/C", 60000, 8000)                     # another detail, out of reach
+            doc.saveas(p)
+            idx = load_dxf(p)
+            mk = lambda txt: ColumnEntryExtract(marks=["C1"], shape="rectangular", b_mm=300, d_mm=600, bars=[], bars_along_b=None,  # noqa: E731
+                                                bars_along_d=None, tie_legend_id=None, tie_text=txt, band_label="", confidence="high", issues=[])
+            ents = [(mk('As Per Detail "A"'), "f-S1"), (mk("8@150"), "f-S1"), (mk('As per detail "B"'), "f-S1")]
+            legend = {}
+            notes = resolve_detail_ties(ents, legend, idx, [(-5000, -5000, 5000, 20000)])
+            lg = legend["DETAILA"]
+            self.assertEqual((lg.end_zone_dia, lg.end_zone_spacing_mm, lg.mid_zone_spacing_mm), (8, 100, 200))
+            self.assertEqual([e.tie_legend_id for e, _ in ents], ["DETAILA", None, None])
+            self.assertTrue(any('detail "B"' in n and "not taken off" in n for n in notes))

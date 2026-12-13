@@ -32,7 +32,7 @@ from .coverage import build_coverage
 from .foundation_run import run_foundations
 from .extract.beam_set import read_sheet as code_beam_sheet
 from .extract.beams import extract_beam_sheet, find_rows
-from .extract.column_table import table_entries
+from .extract.column_table import resolve_detail_ties, table_entries
 from .extract.columns import extract_column_sheets
 from .extract.notes import read_notes
 from .extract.slabs import extract_slab_sheet
@@ -582,6 +582,10 @@ def _columns_multi(cs, indexes, llm, opt):
         legend.update(lg)
         bands |= set(b)
         issues += i
+    # CL8: ties given as "as per detail X" take that detail's spacings, read from the same file
+    for fid, ss in by_file.items():
+        mine = [x for x in entries if isinstance(x, tuple) and str(x[1]).split("-")[0] == fid]
+        issues += resolve_detail_ties(mine, legend, indexes[fid], [s.bbox for s in ss])
     return entries, legend, sorted(bands), issues
 
 

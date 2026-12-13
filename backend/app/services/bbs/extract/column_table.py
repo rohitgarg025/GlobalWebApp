@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from ..dxf.index import DxfIndex
 from ..dxf.notation import parse
 from ..dxf.plan_counts import COL_MARK
-from ..models import BarGroup, ColumnEntryExtract
+from ..models import BarGroup, ColumnEntryExtract, TieLegendEntry
 
 SIZE = re.compile(r"^\s*(\d{3,4})\s*[X*×]\s*(\d{3,4})\s*$", re.I)
 ORD = ["GROUND", "FIRST", "SECOND", "THIRD", "FOURTH", "FIFTH", "SIXTH", "SEVENTH", "EIGHTH", "NINTH", "TENTH",
@@ -188,3 +188,60 @@ def table_entries(idx: DxfIndex, sheets, band: str) -> tuple[list, list[str], li
                                            bars_along_b=None, bars_along_d=None, tie_legend_id=None, tie_text=c.rings,
                                            band_label=c.band, confidence="high", issues=[]), sh.id))
     return (out, notes, sorted(seen), ids) if ids else None
+
+
+# CL8: tie spacing given by reference ("As Per Detail "A"") -> read the referenced detail on the drawing
+PER_DETAIL = re.compile(r"PER\s*DET(?:AIL)?\.?\s*[\"'\u201c\u201d]?\s*([A-Z0-9]{1,3})\b", re.I)
+DETAIL_TITLE = re.compile(r"DETAIL\s*[\"'\u201c\u201d]?\s*([A-Z0-9]{1,3})[\"'\u201c\u201d]?\s.*\b(RINGS?|TIES?|LINKS?|STIRRUPS?)\b", re.I)
+TIE_SPEC = re.compile(r"(\d{1,2})\s*(?:mm)?\s*[#\u00d8\u03c6]?\s*@\s*(\d{2,3})", re.I)
+DETAIL_REACH_MM = (12000, 30000)     # a detail's notes lie within this (across, above) of its title
+
+
+def detail_ref(text: str | None) -> str | None:
+    m = PER_DETAIL.search(text or "")
+    return m.group(1).upper() if m else None
+
+
+def detail_ties(idx: DxfIndex, ref: str, boxes) -> tuple[TieLegendEntry | None, str]:
+    """The tie spacings of 'DETAIL "A" OF RING SPACING' drawn on the sheet: every d@s note in reach of the
+    title; the closest spacing is the end (confining) zone, the widest the middle. The title inside
+    the given sheet boxes is preferred, then the nearest one anywhere in the file."""
+    titles = [t for t in idx.texts if (m := DETAIL_TITLE.search(t.text)) and m.group(1).upper() == ref]
+    if not titles:
+        return None, f'detail "{ref}" referred to for ties is not on the drawing: ties not taken off'
+    inside = [t for t in titles if any(b[0] <= t.x <= b[2] and b[1] <= t.y <= b[3] for b in boxes)]
+    cx = sum((b[0] + b[2]) / 2 for b in boxes) / max(len(boxes), 1)
+    cy = sum((b[1] + b[3]) / 2 for b in boxes) / max(len(boxes), 1)
+    t = min(inside or titles, key=lambda t: (t.x - cx) ** 2 + (t.y - cy) ** 2)
+    ax, up = DETAIL_REACH_MM
+    specs = [(int(m.group(1)), int(m.group(2))) for u in idx.texts_in(t.x - ax, t.y - 1000, t.x + ax, t.y + up)
+             if (m := TIE_SPEC.search(u.text))]
+    if not specs:
+        return None, f'detail "{ref}" at ({t.x:.0f}, {t.y:.0f}) carries no d@s note: ties not taken off'
+    dia = max({d for d, _ in specs}, key=[d for d, _ in specs].count)
+    end, mid = min(s for _, s in specs), max(s for _, s in specs)
+    return (TieLegendEntry(legend_id=f"DETAIL{ref}", end_zone_dia=dia, end_zone_spacing_mm=end, mid_zone_dia=dia,
+                           mid_zone_spacing_mm=mid, inner_dia=None, inner_spacing_mm=None,
+                           description=f'Detail "{ref}" ({t.text.strip()[:40]}): {dia}@{end} ends, {dia}@{mid} middle'),
+            f'ties "as per detail {ref}" read from the detail at ({t.x:.0f}, {t.y:.0f}): {dia}@{end} end zones, {dia}@{mid} middle')
+
+
+def resolve_detail_ties(entries, legend: dict, idx: DxfIndex, boxes) -> list[str]:
+    """Point every entry whose ties are given by a detail reference at that detail's legend entry."""
+    notes, done = [], {}
+    for e in entries:
+        e = e[0] if isinstance(e, tuple) else e
+        if e.tie_legend_id and re.sub(r"\s", "", e.tie_legend_id) in legend:
+            continue
+        ref = detail_ref(e.tie_text) or detail_ref(e.tie_legend_id)
+        if not ref:
+            continue
+        if ref not in done:
+            lg, note = detail_ties(idx, ref, boxes)
+            done[ref] = lg
+            notes.append(note)
+            if lg:
+                legend[lg.legend_id] = lg
+        if done[ref]:
+            e.tie_legend_id = done[ref].legend_id
+    return notes
