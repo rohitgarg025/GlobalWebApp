@@ -31,7 +31,7 @@ from .models import BBSResult, ReviewItem
 
 def run(floors: list[str], columns: str | None, storeys: list, preset: str, out: str, project: str = "",
         beams: list[str] | None = None, slabs: list[str] | None = None, rafts: list[str] | None = None,
-        overrides: dict | None = None) -> BBSResult:
+        overrides: dict | None = None, raft_layouts: list[str] | None = None) -> BBSResult:
     conv = get_conventions(preset)
     if overrides:
         conv = conv.model_copy(update=overrides)
@@ -93,7 +93,11 @@ def run(floors: list[str], columns: str | None, storeys: list, preset: str, out:
         from .pipeline import file_sheets
         path, _, area = spec.partition(":")
         idx = load_dxf(ensure_dxf(path, work))
-        mems, rv, _ = face_rafts(idx, file_sheets(idx), conv, pick_area_m2=float(area) if area else None)
+        srcs = []
+        for f in raft_layouts or []:          # other files that may hold the raft depth layout
+            ix_ = load_dxf(ensure_dxf(f, work))
+            srcs += [(ix_, s_) for s_ in file_sheets(ix_)]
+        mems, rv, _ = face_rafts(idx, file_sheets(idx), conv, pick_area_m2=float(area) if area else None, depth_sources=srcs)
         res.members += mems
         res.review += rv
     write_xlsx(res, conv, out)
@@ -108,13 +112,14 @@ def main(argv=None):
     ap.add_argument("--beams", action="append", default=[])
     ap.add_argument("--slabs", action="append", default=[])
     ap.add_argument("--rafts", action="append", default=[], help="FILE[:AREA_M2] raft drawn one sheet per face and direction")
+    ap.add_argument("--raft-layout", action="append", default=[], help="file holding the raft depth layout (RAFT DEPTH=, D= zones)")
     ap.add_argument("--storeys")
     ap.add_argument("--preset", default="is_code_default")
     ap.add_argument("--project", default="")
     ap.add_argument("--out", required=True)
     a = ap.parse_args(argv)
     storeys = json.loads(Path(a.storeys).read_text()) if a.storeys else []
-    res = run(a.floor, a.columns, storeys, a.preset, a.out, a.project, a.beams, a.slabs, a.rafts)
+    res = run(a.floor, a.columns, storeys, a.preset, a.out, a.project, a.beams, a.slabs, a.rafts, raft_layouts=a.raft_layout)
     conv = get_conventions(a.preset)
     t = sum(r.kg(conv) for m in res.members for r in m.rows) / 1000
     print(f"{len(res.members)} members, {t:.2f} t, {len(res.review)} review items -> {a.out}")

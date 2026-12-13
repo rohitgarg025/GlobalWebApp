@@ -163,19 +163,24 @@ def bar_sets(idx: DxfIndex, box, face: str, direction: str, layer_roles: dict | 
     return out, issues, info
 
 
-def face_rafts(idx: DxfIndex, sheets: list, conv, depth: float | None = None, pick_area_m2: float | None = None):
+def face_rafts(idx: DxfIndex, sheets: list, conv, depth: float | None = None, pick_area_m2: float | None = None,
+               depth_sources: list | None = None):
     """Every per-face sheet of one file combined into raft members: through mesh per outline from its
     note, extra zones inside the outline. Outlines are matched across sheets by area (each sheet
     draws the same rafts in its own place). pick_area_m2 keeps only the raft of that area (a pour
-    part, RF12, until parts can be drawn). Returns (members, review, info)."""
+    part, RF12, until parts can be drawn). depth_sources: [(idx, sheet)] that may carry the depth layout
+    ("RAFT DEPTH=1200", "D=1650" zones): the raft depth (unless the preset fixes it) and the deeper zones
+    bars step into (RF9). Returns (members, review, info)."""
     from shapely.geometry import Point
 
-    from ..compute.raft import extra_members, raft_members
+    from ..compute.raft import chair_members, extra_members, raft_members, step_rows
+    from .raft_depths import find_depths
     from ..dxf import outline as O
     from ..models import ReviewItem
     members, review, info = [], [], {}
     done = set()
-    depth = depth or conv.raft_depth_mm or None
+    layouts: dict = {}
+    sources = list(depth_sources or []) + [(idx, s) for s in sheets]
     for s in sheets:
         fd = face_of_title(s.title)
         if not fd:
@@ -207,12 +212,37 @@ def face_rafts(idx: DxfIndex, sheets: list, conv, depth: float | None = None, pi
                 note = None          # that note is another raft's
             pits = [p for p in geo.pits if o.contains(p.centroid)]
             voids = [p for p in geo.voids if o.contains(p.centroid)]
+            ak = round(o.area / 1e6)
+            if ak not in layouts:
+                layouts[ak] = find_depths(sources, o)
+                lay = layouts[ak]
+                if lay:
+                    review.append(ReviewItem(element="raft", severity="info", ref=lay["sheet"],
+                                             text=f"{name}: depth {lay['depth'] or '-'} mm and {len(lay['zones'])} deeper zone(s) "
+                                                  f"({', '.join(sorted({f'D={d}' for _, d in lay['zones']})) or 'none'}) read from the depth layout {lay['sheet']}"))
+                    review += [ReviewItem(element="raft", ref=lay["sheet"], text=f"{name}: {n}") for n in lay["notes"]]
+            lay = layouts[ak]
+            if lay:       # the depth layout was read on its own sheet: move its zones onto this one
+                from shapely import affinity
+                ref = layouts.setdefault(("ref", ak), (o.bounds[0], o.bounds[1]))
+                zones = [(affinity.translate(g, o.bounds[0] - ref[0], o.bounds[1] - ref[1]), d) for g, d in lay["zones"]]
+            else:
+                zones = []
+            d_raft = conv.raft_depth_mm or (lay["depth"] if lay else None) or depth or None
             if note is None:
                 review.append(ReviewItem(element="raft", ref=s.id, text=f"{name}: no '{lab} in {direction.upper()}' mesh note near it - "
                                                                         f"{lab.lower()} {direction.upper()} through mesh not taken off"))
             else:
-                mems, r = raft_members(o, pits, {("raft", direction): (note["dia"], note["spacing"], face)}, conv, depth, s.id,
+                mems, r = raft_members(o, pits, {("raft", direction): (note["dia"], note["spacing"], face)}, conv, d_raft, s.id,
                                        voids=voids, directions=(direction,))
+                area = o
+                for p_ in pits + voids:
+                    area = area.difference(p_)
+                rec = layouts.setdefault(("chairs", ak), dict(area=area, depth=d_raft, zones=zones, dias={}, sheet=s.id, name=name))
+                rec["dias"][(face, direction)] = note["dia"]
+                srows, _ = step_rows(area, zones, d_raft, face, direction, note["dia"], note["spacing"], conv)
+                if srows and mems:
+                    mems[0].rows += srows
                 for m in mems:
                     m.item = f"{name}: {m.item} {lab} {direction.upper()}"
                 members += mems
@@ -227,4 +257,23 @@ def face_rafts(idx: DxfIndex, sheets: list, conv, depth: float | None = None, pi
         review += [ReviewItem(element="raft", ref=s.id, text=i) for i in sorted(set(issues))[:20]]
         if len(set(issues)) < len(issues) or len(issues) > 20:
             review.append(ReviewItem(element="raft", ref=s.id, text=f"{len(issues)} zone read problems on {s.id} in all"))
+    # RF10: chairs once per raft, by depth zone
+    drawn = None
+    for ix_, s_ in sources:
+        for t in ix_.texts_in(*s_.bbox):
+            if re.search(r"CHAIR", t.text, re.I) and spaced(t.text):
+                drawn = spaced(t.text)[0]
+                break
+        if drawn:
+            break
+    for k, rec in list(layouts.items()):
+        if not (isinstance(k, tuple) and k[0] == "chairs"):
+            continue
+        dias = list(rec["dias"].values())
+        if len(dias) < 4:
+            review.append(ReviewItem(element="raft", severity="assumption", ref=rec["sheet"],
+                                     text=f"{rec['name']}: only {len(dias)} of 4 mesh layers read - chair height uses those"))
+        mems, r = chair_members(rec["area"], rec["depth"], rec["zones"], dias, conv, rec["name"], rec["sheet"], drawn)
+        members += mems
+        review += r
     return members, review, info

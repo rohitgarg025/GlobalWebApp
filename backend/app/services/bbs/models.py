@@ -305,7 +305,7 @@ class BBSRow(BaseModel):
 
 
 class BBSMember(BaseModel):
-    element: Literal["beam", "column", "slab", "raft", "pedestal", "footing", "wall", "other"]
+    element: Literal["beam", "column", "slab", "raft", "pedestal", "chair", "footing", "wall", "other"]
     item: str
     description: str = ""
     dims: str = ""

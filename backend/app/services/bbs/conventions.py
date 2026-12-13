@@ -15,8 +15,9 @@ class ChairRule(BaseModel):
     """Chairs for a foundation zone no deeper than max_depth_mm (the first rule that fits is used)."""
     max_depth_mm: float
     dia: int
-    height_mm: float = 0          # 0 = depth - 2 x cover - bar dias (flagged)
+    height_mm: float = 0          # 0 = depth - 2 x cover - mesh bar dias (flagged)
     per_m2: float = 1.0
+    horizontal_mm: float = 0      # top bar and feet of one chair: cut length = 2 x height + horizontal_mm
 
 # Unit weights used in Global Buildestate site BBS sheets (kg/m)
 SITE_UNIT_WEIGHTS = {8: 0.395, 10: 0.62, 12: 0.89, 16: 1.58, 20: 2.47, 25: 3.85, 32: 6.32, 40: 9.8765}
@@ -120,6 +121,10 @@ class Conventions(BaseModel):
     chairs_by_depth: list[ChairRule] = Field(default_factory=list)   # foundation chairs per depth zone
     raft_depth_mm: float = 0                   # 0 = read from the drawing
     raft_void_legs: bool = True                # bars ending at a void through the raft get the edge legs (RF3)
+    # RF9: bars crossing a deeper zone (D=1650 in a 1200 raft) step down at each edge of the zone by
+    # D_zone - c - D_raft + raft_step_extra_mm. raft_step_faces: which mesh faces step ("top", "bottom", "both", "none").
+    raft_step_faces: Literal["top", "bottom", "both", "none"] = "top"
+    raft_step_extra_mm: float = 300
     foundation_ld_d: float = 50                # development length in d for bent pedestal bars
     pedestal_end_extra_d: float = 10           # + this many d at each end of a pedestal main bar ("Ld + 10d")
     pedestal_run_deduct_mm: float = 100        # main bar flat run = zone side - this
@@ -211,7 +216,10 @@ PRESETS: dict[str, Conventions] = {
         slab_cover_mm=20,
         foundation_cover_mm=50, raft_lap_d=40, foundation_ld_d=40,
         raft_edge_leg="depth", raft_edge_leg_bottom_mm=300,
-        chairs_by_depth=[ChairRule(max_depth_mm=600, dia=12), ChairRule(max_depth_mm=1e9, dia=16)],
+        # RF10: 1 chair per m2 of each depth zone (RA-02 Part D: 804 + 41 nos); the top bar and feet of one
+        # chair (1235 mm) are taken from the RA-02 Part D chair total (845 nos, 4.46 t of 16 mm)
+        chairs_by_depth=[ChairRule(max_depth_mm=600, dia=12, horizontal_mm=1235),
+                         ChairRule(max_depth_mm=1e9, dia=16, horizontal_mm=1235)],
         wastage_pct=0,
     ),
     # Radisson Collection, Kukas (SG Structures): site BBS sheets of Haveli / Palace, rules applied

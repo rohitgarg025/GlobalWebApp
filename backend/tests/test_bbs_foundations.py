@@ -416,3 +416,41 @@ class RaftFaceSheetTests(unittest.TestCase):
         self.assertAlmostEqual(run(on) - run(off), 2 * n_cut * conv.raft_edge_leg_mm / 1000 if conv.raft_edge_leg == "fixed"
                                else 2 * n_cut * (1000 - 2 * conv.foundation_cover_mm) / 1000, delta=2.0)
         self.assertFalse(any("Vert" in r.desc for r in on[0].rows))
+
+
+class RaftDepthTests(unittest.TestCase):
+    def test_depth_layout_zones_steps_and_chairs(self):
+        """RF4 / RF9 / RF10: 'RAFT DEPTH=1200' and a 'D=1650' tag just outside its zone; top bars step
+        into the zone at each edge; chairs counted per m2 of each depth."""
+        from app.services.bbs.compute.raft import chair_members, step_rows
+        from app.services.bbs.extract.raft_depths import depth_layout
+        conv = get_conventions("bits_site")
+        with tempfile.TemporaryDirectory() as d:
+            doc = ezdxf.new()
+            msp = doc.modelspace()
+            msp.add_lwpolyline([(0, 0), (30000, 0), (30000, 20000), (0, 20000)], close=True, dxfattribs={"layer": "RAFT"})
+            for i in range(3):
+                msp.add_text(f"C{i + 1}", height=250).set_placement((5000 + 8000 * i, 15000))
+            msp.add_text("RAFT DEPTH=1200", height=250).set_placement((15000, 18000))
+            msp.add_lwpolyline([(4000, 4000), (8000, 4000), (8000, 8000), (4000, 8000)], close=True, dxfattribs={"layer": "Footing"})
+            msp.add_text("D=1650", height=250).set_placement((5000, 8600))            # above the zone, not in it
+            msp.add_lwpolyline([(4900, 8500), (6900, 8500), (6900, 9000), (4900, 9000)], close=True, dxfattribs={"layer": "DEPTH C"})
+            msp.add_text("D=1200", height=250).set_placement((20000, 5000))           # same as the raft: no zone
+            path = str(Path(d) / "dl.dxf")
+            doc.saveas(path)
+            idx = load_dxf(path)
+            geo = O.raft_outline(idx, (-10000, -10000, 50000, 35000))
+            lay = depth_layout(idx, (-10000, -10000, 50000, 35000), geo.outlines or [geo.outline])[0]
+        self.assertEqual(lay["depth"], 1200)
+        self.assertEqual([(round(z.area / 1e6), dz) for z, dz in lay["zones"]], [(16, 1650)])
+        rows, _ = step_rows(lay["outline"], lay["zones"], 1200, "top", "x", 16, 200, conv)
+        n_bars = len([v for v in range(50, 20000 - 50 + 1, 200) if 4000 <= v <= 8000])
+        self.assertEqual(rows[0].nbar, 2 * n_bars)
+        self.assertAlmostEqual(rows[0].cut_m, (1650 - 50 - 1200 + 300) / 1000)
+        self.assertEqual(step_rows(lay["outline"], lay["zones"], 1200, "bottom", "x", 16, 200, conv)[0], [])
+        mems, _ = chair_members(lay["outline"], 1200, lay["zones"], [16, 16, 16, 16], conv, "Raft")
+        rows = mems[0].rows
+        self.assertEqual([r.nbar for r in rows], [584, 16])          # 600 - 16 m2 body, 16 m2 zone, 1 per m2
+        self.assertEqual(rows[0].dia, 16)
+        self.assertAlmostEqual(rows[0].cut_m, (2 * (1200 - 100 - 64) + 1235) / 1000)
+        self.assertEqual(mems[0].element, "chair")

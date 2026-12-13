@@ -75,7 +75,8 @@ def run_foundations(sel, ix, llm, opt, conv: Conventions, res: BBSResult, out_di
             by_file.setdefault(id(ix(s)), []).append(s)
         for ss in by_file.values():
             progress(f"raft faces: {', '.join(s.id for s in ss)}", 0.82)
-            mems, r, info = face_rafts(ix(ss[0]), ss, conv, depth)
+            others = [x for k_, xs in sel.items() for x in xs if x not in ss and k_ != "raft_face"]
+            mems, r, info = face_rafts(ix(ss[0]), ss, conv, depth, depth_sources=[(ix(x), x) for x in others])
             res.members += mems
             rv += r
             for sid, inf in info.items():

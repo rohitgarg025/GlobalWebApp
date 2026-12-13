@@ -204,3 +204,89 @@ def extra_members(bars, element_label: str, conv: Conventions, sheet_id: str = "
                 review.append(ReviewItem(element="raft", text=f"{element_label} {label}: low-confidence read of {b.dia}@{b.spacing_mm}", ref=sheet_id))
         members.append(BBSMember(element="raft", item=label, description=element_label, sheet_id=sheet_id, rows=rows))
     return members, review
+
+
+def step_rows(area, zones: list, raft_depth: float, face: str, direction: str, d: int, s: float,
+              conv: Conventions) -> tuple[list[BBSRow], list[str]]:
+    """RF9: mesh bars of one face and direction crossing deeper zones step down at each zone edge
+    inside the raft by D_zone - c - D_raft + raft_step_extra_mm. zones: [(Polygon, depth)]."""
+    notes: list[str] = []
+    if conv.raft_step_faces not in (face, "both") or not zones or not raft_depth:
+        return [], notes
+    c = conv.foundation_cover_mm
+    border = area.boundary
+    rows: list[BBSRow] = []
+    for k, (z, dz) in enumerate(zones, 1):
+        step = dz - c - raft_depth + conv.raft_step_extra_mm
+        if dz <= raft_depth or step <= 0:
+            continue
+        zz = z.intersection(area)
+        if zz.is_empty:
+            continue
+        x0, y0, x1, y1 = area.bounds
+        lo, hi = (y0, y1) if direction == "x" else (x0, x1)
+        n_ends, v = 0, lo + c
+        while v <= hi - c + 1e-6:
+            line = LineString([(x0 - 10, v), (x1 + 10, v)]) if direction == "x" else LineString([(v, y0 - 10), (v, y1 + 10)])
+            g = zz.intersection(line)
+            for part in getattr(g, "geoms", [g]):
+                if part.geom_type != "LineString" or part.length < 1:
+                    continue
+                n_ends += sum(1 for q in (part.coords[0], part.coords[-1]) if border.distance(Point(q)) > 5)
+            v += s
+        if n_ends:
+            b = z.bounds
+            rows.append(BBSRow(desc=f"{face.title()} {d}@{s:g} step into D={dz:.0f} zone {k} ({'Hz' if direction == 'x' else 'Vert'})",
+                               dim=f"{b[2] - b[0]:.0f}x{b[3] - b[1]:.0f}", nbar=n_ends, dia=d, cut_m=round(step) / 1000,
+                               source="assumption",
+                               basis=f"preset {conv.name}: step = D_zone - c - D_raft + {conv.raft_step_extra_mm:.0f} at each zone edge"))
+    return rows, notes
+
+
+def chair_members(area, depth: float | None, zones: list, mesh_dias: list[int], conv: Conventions, name: str,
+                  sheet_id: str = "", drawn: tuple[int, float] | None = None) -> tuple[list[BBSMember], list[ReviewItem]]:
+    """RF10: chairs per depth zone. The raft body (less its deeper zones) at the raft depth, each zone
+    at its own depth; the preset's chairs_by_depth table gives dia and number per m2 for a depth, the
+    drawing's chair note (drawn = (dia, spacing)) is used when the preset has no table.
+    Cut length = 2 x height + the rule's horizontal part; height = D - 2c - mesh bar dias unless set."""
+    import math
+    review: list[ReviewItem] = []
+    if not depth:
+        return [], [ReviewItem(element="raft", severity="assumption", ref=sheet_id, text=f"{name}: raft depth unknown - chairs not taken off")]
+    parts = []
+    body = area
+    for z, d in zones:
+        zz = z.intersection(area)
+        if not zz.is_empty:
+            parts.append((f"D={d:.0f} zones", zz.area, d))
+            body = body.difference(z)
+    parts.insert(0, ("raft body", body.area, depth))
+    by_depth: dict[float, list] = {}
+    for what, a, d in parts:
+        by_depth.setdefault(d, []).append((what, a))
+    rows: list[BBSRow] = []
+    c = conv.foundation_cover_mm
+    for d, lst in sorted(by_depth.items()):
+        a = sum(x for _, x in lst) / 1e6
+        rule = next((r for r in conv.chairs_by_depth if d <= r.max_depth_mm), None)
+        if rule is not None:
+            dia, per_m2, src = rule.dia, rule.per_m2, f"preset {conv.name}: chairs for D <= {rule.max_depth_mm:g}"
+            hgt = rule.height_mm or (d - 2 * c - sum(mesh_dias))
+            horiz = rule.horizontal_mm
+        elif drawn:
+            dia, per_m2, src = drawn[0], 1e6 / drawn[1] ** 2, f"drawing: chairs {drawn[0]}@{drawn[1]:g} each way"
+            hgt, horiz = d - 2 * c - sum(mesh_dias), 0.0
+        else:
+            review.append(ReviewItem(element="raft", ref=sheet_id, text=f"{name}: no chair rule for D={d:.0f} in the preset and no chair note - not taken off"))
+            continue
+        n = math.ceil(a * per_m2 - 1e-9)
+        cut = 2 * hgt + horiz
+        rows.append(BBSRow(desc=f"Chairs {dia}# in D={d:.0f} ({' + '.join(sorted({w for w, _ in lst}))}, {a:.1f} m2)", nbar=n, dia=dia,
+                           cut_m=round(cut) / 1000, source="assumption",
+                           basis=f"{src}; {per_m2:g} per m2; height {hgt:.0f} = D - 2c - mesh dias"
+                                 + (f"; + {horiz:.0f} top and feet" if horiz else "")))
+    if not rows:
+        return [], review
+    review.append(ReviewItem(element="raft", severity="assumption", ref=sheet_id,
+                             text=f"{name}: chairs counted per m2 of each depth zone (" + "; ".join(f"{r.nbar:.0f} x {r.dia}# {r.cut_m:.2f} m" for r in rows) + ")"))
+    return [BBSMember(element="chair", item=f"{name}: Chairs", description="Raft chairs by depth", sheet_id=sheet_id, rows=rows)], review

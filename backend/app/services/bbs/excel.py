@@ -27,6 +27,7 @@ SHEETS = [("beam", "Beam Steel", "BEAM - STEEL BAR BENDING SCHEDULE"),
           ("column", "Column Steel", "COLUMN - STEEL BAR BENDING SCHEDULE"),
           ("raft", "Raft Steel", "RAFT - STEEL BAR BENDING SCHEDULE"),
           ("pedestal", "Pedestal Steel", "PEDESTAL - STEEL BAR BENDING SCHEDULE"),
+          ("chair", "Chair Steel", "CHAIRS - STEEL BAR BENDING SCHEDULE"),
           ("footing", "Footing Steel", "FOOTING - STEEL BAR BENDING SCHEDULE"),
           ("wall", "Wall Steel", "PIT / STP WALL - STEEL BAR BENDING SCHEDULE"),
           ("other", "Other Members", "OTHER MEMBERS - STEEL BAR BENDING SCHEDULE")]
