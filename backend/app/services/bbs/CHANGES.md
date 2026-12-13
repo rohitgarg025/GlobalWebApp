@@ -119,7 +119,7 @@ One tokenizer is shared by every reader. It returns count, dia, spacing, legs, f
 | NT2 | Font glyph codes (`16%%127@150%%128`, raw `\x7f` / `\x80`) mapped first. Today they make the reader see dia 27. | BITS | B1 | Done (0e568e8) |
 | NT3 | Dia whitelist {6, 8, 10, 12, 16, 20, 25, 28, 32, 36, 40}. Anything else (`3-21# Cont.`) goes to Review Items. | BITS, JAG | B3 | Done (0e568e8): explicit off-list dia goes to issues and Review Items |
 | NT4 | Several specs in one callout become separate bar runs: `2-25+2-20# Cont.`, `4-25#+4-20#`, `+1-16+1-12# Extra`, `32#@200+25#@200c/c`. | JAG, DEN, JWC, RAD, COM3 | B4 | Done (0e568e8) |
-| NT5 | Specs written as dimension text overrides: strip MTEXT codes. The measurement is the distribution width (zones, rings) or the bar length. Count them on the Coverage sheet. | JAG, JWC, COM3 | B5, I1 | Done (patch; NT5 callouts in Coverage: see next commit) |
+| NT5 | Specs written as dimension text overrides: strip MTEXT codes. The measurement is the distribution width (zones, rings) or the bar length. Count them on the Coverage sheet. | JAG, JWC, COM3 | B5, I1 | Done (c312526): dimension-text specs listed on the Coverage sheet |
 | NT6 | Legs, faces and pins in the bar model: `6L-10@100C/C`, `4L-#10@100`, `2X4-10# S.F.R`, `2-12# SIDE FACE BAR`, `#10 shear pin`. | JWC, RAD, COM3 | B8 | Done (0e568e8): legs, faces, S.F.R and pins carried on each spec |
 | NT7 | Layer-numbered bars: `(2ND)`, `(3RD)`, `(4TH) LAYER`. | BITS | B6 | Done (0e568e8) |
 | NT8 | `#` meaning "number" (`BASEMENT #2 T.O.C.LVL.`) is never read as a bar: a bar needs a count, a spacing or bar context. | JWC | B7 | Done (0e568e8): every reader moved to the tokenizer |
@@ -271,7 +271,7 @@ The work runs in five phases, and a phase ends only when its benchmark gate pass
 | --- | --- | --- | --- |
 | 1 · Baseline | Merge the COM3 patch; add preset fields per element; site BBS import for all layouts; score benchmarks per mark | Scores recorded for BITS, RAD, COM3, Westin, Sky Port | Code done (aa28323, 5638c5a). Gate not run: needs the drawings, site workbooks and a `bench_all` manifest |
 | 2 · Input and sheets (IN, SH) | DWG, identity, paper space, frames, regions, split plans; code readers wired into the web job | Every sheet of the six projects classified; none silently dropped | In progress. DEN, JAG, JWC, RAD: 103 sheets, all titled, 3 "other" (cutout marking plans, no steel), none silent (`sheet_report.py`). COM3 and BITS not measured: drawings not uploaded yet. Beam elevation code reader wired into the web job (7da4d05, option beam_reader); flat-slab and column-schedule code readers not yet |
-| 3 · Notation and counts (NT, PC) | One tokenizer with unit tests from all six projects; plan counts with the grid location of every member | Plan counts equal the drawing's on RAD and COM3 | To do |
+| 3 · Notation and counts (NT, PC) | One tokenizer with unit tests from all six projects; plan counts with the grid location of every member | Plan counts equal the drawing's on RAD and COM3 | Code done (0e568e8, 4c26413, 7411c7d, c312526). Gate not passed: RAD Palace plan counts match on every mark the reference checks (B17 and B30 differ where the drawing disagrees with the reference); RAD Haveli matches except PB5 (reference) and PB1, now listed for checking (two sizeless "PB1" labels stacked in a stair bay: the drawing does not say one beam or two). COM3 not uploaded. Grid locations (PC3) untested on a real plan: none of RAD, JWC, JAG, DEN has grid bubbles |
 | 4 · Element readers (SL, BM, CL, RF) | Slabs and beams first (most tonnage), then columns, cores and foundations | COM3 floors and RAD roofs within 3 % per dia; BITS Part D within 2 % | To do |
 | 5 · Section readers (NR) | Retaining walls, tanks, stairs, podium and ramp, lift pits and shafts | COM3 whole building within 3 % of the site BBS | To do |
 
@@ -322,4 +322,9 @@ drawing-checked reference:
   marks above with their reasons (`mark_waivers`, 6a7bd4d): Palace passes with waivers (-0.5 % on the rest);
   Haveli is +0.3 % on the rest but fails on PB1, a real miss (two small "PB1" labels in a stair bay counted
   as a third beam).
+- Phase 3 (7411c7d): the Haveli PB1 stair-bay labels carry no size and sit stacked 1.1 m apart over two 600 mm
+  stubs, with no counterpart in the other wing. The drawing does not settle one beam, two or none, so the
+  count stays at 3 and the job lists it for checking. Palace B17 (4c26413): the detail sheet's
+  "B17/B18(230X600)" elevation is now read and the plan draws B17 twice; the reference has no B17, so the
+  manifest waives it.
 
