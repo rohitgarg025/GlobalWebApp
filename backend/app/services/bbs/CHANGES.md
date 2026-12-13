@@ -170,8 +170,8 @@ One tokenizer is shared by every reader. It returns count, dia, spacing, legs, f
 
 | ID | Change | Seen in | Was | Status |
 | --- | --- | --- | --- | --- |
-| CL1 | Three column-schedule styles. A text table (SIZE / REINF. / RINGS per band) is read by code; sketch plus labels (DEN) and Westin's style go to the existing reader. | JAG, DEN, COM3 | D1 | Partly in patch |
-| CL2 | Floor bands (single or grouped), and marks grouped in one header (`CA-2/CA-8/…`) split and checked against the plans. | JAG, DEN | D2, D3 | Partly in patch |
+| CL1 | Three column-schedule styles. A text table (SIZE / REINF. / RINGS per band) is read by code; sketch plus labels (DEN) and Westin's style go to the existing reader. | JAG, DEN, COM3 | D1 | Partly done (9a6a116): text-table style read in code (extract/column_table.py) and used by the job before Claude; JAG 1,300 cells read. Sketch style (DEN) and Westin go to Claude as planned; COM3 not uploaded |
+| CL2 | Floor bands (single or grouped), and marks grouped in one header (`CA-2/CA-8/…`) split and checked against the plans. | JAG, DEN | D2, D3 | Partly done (9a6a116): single and grouped band labels (turned text) and grouped marks split; band picked by name or floor. Marks not yet checked against the layout plans |
 | CL3 | Ring sets measured from the ring-detail panels (`R- (900X900) FOR 28 # BAR`: the rings and links inside the section). The panel finder read 8 of 19 panels: find sections by their bar dots and shape. | COM3 | I4 | Partly in patch |
 | CL4 | Core and shear walls ("AS/PLAN"): vertical bars as scheduled, plus wall-end rings and links read from the core detail, not estimated. | COM3, JAG | I4 | Partly in patch |
 | CL5 | Storey heights from the TOC levels on the framing plans, never constants. Ask for a missing level. | COM3 | – | To do |
