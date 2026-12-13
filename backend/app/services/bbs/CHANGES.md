@@ -140,7 +140,7 @@ One tokenizer is shared by every reader. It returns count, dia, spacing, legs, f
 | RF8 | Rotated grids (about 35°): cut mesh along the local grid direction, not drawing X / Y. | JAG | C1 | Partly done (f7e726e): mesh cut along the raft's own edge direction (test plan); JAG's raft edge is loose lines that do not close (RF3), so not checked there |
 | RF9 | Separate bottom and top edge legs (site: 300 fixed bottom, D − 2c top). Top bars step down into deeper zones by `D_zone − c − D_raft + 300`. | BITS | – | Done (5638c5a, bd07e0f): legs per face; top bars step into deeper zones by D_zone - c - D_raft + 300 at each zone edge inside the raft (preset raft_step_faces, raft_step_extra_mm), flagged. BITS Part D 16 mm -3.9 % -> -3.3 % |
 | RF10 | Chairs as a table by depth (depth → dia, height, number per m²) over each zone's net area. | BITS | – | Done (bd07e0f): chairs per depth zone from the preset table chairs_by_depth (dia, per m2, height or D - 2c - mesh dias, top bar and feet), else the drawing's chair note ('12T@1000'); own element, 'Chair Steel' sheet. BITS Part D: 803 + 40 chairs against site 804 + 41; bits_site top-and-feet length 1235 mm taken from the RA-02 Part D chair total (4.46 t), so the Part D weight is not an independent check |
-| RF11 | Combined footings: add edge legs, lift pits, stitching slabs and column starters. COM3 footings are 25 % under without them. | COM3 | – | To do |
+| RF11 | Combined footings: add edge legs, lift pits, stitching slabs and column starters. COM3 footings are 25 % under without them. | COM3 | – | Partly done (0f440b3): COM3's combined footings (CF-1 to CF-4) are drawn as small rafts and are now read in code, not by Claude: outline and mark, own depth and deeper zones from the D-xxxx tags, the main mesh both faces both ways with the raft edge legs and step-downs, and the extra plan's zones (distribution dimension + drawn bar). COM3 footings: Claude read 58 t; code reads 254.8 t against the site's 308.2 t (−17.3 %): 25 mm 116 %, 32 mm 65 %, 20 mm 25 %, nothing in 8/10/12 mm. Still to do: bars shown only in sections (step faces, sides, sunk pits), lift pits, stitching slabs, column starters. |
 | RF12 | Pour parts: let the user draw a part boundary or upload a key plan, so the job compares like with like (site BBS sheets are split by pour). | BITS | – | To do |
 
 ### 4. Element readers: slabs
@@ -259,7 +259,7 @@ A change is accepted only when every benchmark stays within its target: within 3
 | RAD beam marks | nos and kg per mark | `radisson_ref_beam_marks.json` | B2, B19, B30, B3 / B4 within 1 % |
 | COM3 typical floors (13) | flat slabs, drops, beams | site sheets, checked against receipts | −5.7 % (individual floors +2 % to −10.5 %) |
 | COM3 columns (16 storeys) | columns, cores | site sheets less staircases | −13.7 %; 7th-8th +3.1 %, 11th-terrace +3.6 % with core details (code, CL4) |
-| COM3 basements, footings | slabs, combined footings | site sheets | −31 %, −25 % |
+| COM3 basements, footings | slabs, combined footings | site sheets | −31 %, −25 %; footings −17.3 % in code (RF11) |
 
 Site sheets are split by pour part and floor name, not by drawing. The benchmark needs that mapping as an input (RF12, IN5), or it compares unlike things.
 
