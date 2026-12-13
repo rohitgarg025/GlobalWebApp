@@ -16,6 +16,7 @@ from .compute.beams import beam_members
 from .compute.columns import column_members
 from .compute.slabs import slab_members
 from .compute.slab_panels import slab_panel_members
+from .compute.two_way import two_way_members
 from .dxf.panels import drawing_materials, read_slab_plan
 from .dxf.rules import stirrup_rule
 from .config import settings
@@ -480,7 +481,10 @@ def run(paths: list[str], opt: JobOptions, out_dir: Path, progress: Progress | N
             progress(f"slab panels: {s.id} {s.title}", 0.5)
             fck, fy, cov = drawing_materials(ix(s), s.bbox)
             user_cover = opt.conventions.get("slab_cover_mm")
-            mems, rv = slab_panel_members(plan, conv, s.id, fck, fy, cov, user_cover)
+            if conv.slab_panel_reader == "tags":
+                mems, rv = two_way_members(ix(s), s.bbox, plan, conv, s.id, user_cover or cov)
+            else:
+                mems, rv = slab_panel_members(plan, conv, s.id, fck, fy, cov, user_cover)
             res.members += mems
             res.review += rv
             geo_done.add(s.id)

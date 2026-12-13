@@ -45,6 +45,15 @@ def _pts(e):
     return None
 
 
+def _text_box(t) -> Polygon:
+    """Approximate extent of a single-line text (width 0.8 h per character), turned by its rotation."""
+    from shapely import affinity
+    h = t.height or 150
+    w = 0.8 * h * max(len(t.text.strip()), 1)
+    box = Polygon([(t.x, t.y), (t.x + w, t.y), (t.x + w, t.y + h), (t.x, t.y + h)])
+    return affinity.rotate(box, t.rot or 0, origin=(t.x, t.y)) if t.rot else box
+
+
 def _dashed(e) -> bool:
     lt = (e.dxf.get("linetype", "") or "").upper()
     return any(k in lt for k in ("DASH", "HIDDEN", "DOT"))
@@ -154,7 +163,7 @@ def find_panels(idx: DxfIndex, box) -> list[Panel]:
     return [Panel(poly=p, no=k + 1) for k, p in enumerate(keep)]
 
 
-def _tags(idx: DxfIndex, box) -> list[tuple[str, int | None, float, float]]:
+def _tags(idx: DxfIndex, box, with_height: bool = False) -> list[tuple]:
     """Slab tags: a text "S4" (or "S4/150") with its thickness "150" just below it. Tags are often
     loose attribute definitions, whose tag name is what is shown."""
     items = []
@@ -175,7 +184,7 @@ def _tags(idx: DxfIndex, box) -> list[tuple[str, int | None, float, float]]:
             near = [n for n in nums if 0 < y - n[2] < 4 * h and abs(n[1] - x) < 4 * h]
             if near:
                 th = min(near, key=lambda n: math.dist((n[1], n[2]), (x, y)))[0]
-        out.append((m.group(1).upper(), th, x, y))
+        out.append((m.group(1).upper(), th, x, y, h) if with_height else (m.group(1).upper(), th, x, y))
     return out
 
 
@@ -249,12 +258,42 @@ def _pair_callouts(idx: DxfIndex, box, bars: list[Bar]) -> list[tuple[str, float
             assign(t, mine)
         else:
             pending.append(t)
-    for t in pending:
+    # callouts with no leader: the nearest free bars, measured from the text's extent (a callout written
+    # beside a bar ends near it, its insertion point can be a callout's length away)
+    # A callout sits along the bar it names: bars parallel to the text come first, and the callout
+    # closest to its parallel bar claims it first (a stacked pair: the lower one names the bar it sits on)
+    def along(t) -> str:
+        r = (t.rot or 0) % 180
+        return "Y" if 45 < r < 135 else "X"
+
+    def parallel_d(t) -> float:
+        box = _text_box(t)
+        return min((b.geom.distance(box) for b in bars if b.dia is None and b.dir == along(t)), default=1e12)
+
+    late = []
+    for t in sorted(pending, key=parallel_d):
         h = t.height or 150
-        free = sorted((b for b in bars if b.dia is None and b.dir != "D"), key=lambda b: b.geom.distance(Point(t.x, t.y)))
-        if free and free[0].geom.distance(Point(t.x, t.y)) < 4 * h:
-            d0 = free[0].geom.distance(Point(t.x, t.y))
-            assign(t, [b for b in free if b.geom.distance(Point(t.x, t.y)) < d0 + 120 and b.dir == free[0].dir])
+        box = _text_box(t)
+        free = sorted((b for b in bars if b.dia is None and b.dir != "D"),
+                      key=lambda b: (b.dir != along(t) or b.geom.distance(box) >= 4 * h, b.geom.distance(box)))
+        if free and free[0].geom.distance(box) < 4 * h:
+            d0 = free[0].geom.distance(box)
+            assign(t, [b for b in free if b.geom.distance(box) < d0 + 120 and b.dir == free[0].dir])
+        else:
+            late.append(t)
+    # SL6: two callouts stacked where the bars cross ("10#@150c/c" over "10#@175c/c") name the two
+    # directions: one that found no bar of its own takes the free bars crossing its partner's
+    for t in late:
+        h = t.height or 150
+        mates = [o for o in callouts if o is not t and abs(o.x - t.x) < 2 * h and abs(o.y - t.y) < 4 * h]
+        named = {b.dir for o in mates for b in bars if b.callout == o.text.strip() and b.mates
+                 and min(b.geom.distance(_text_box(o)), 1e9) < 6 * h}
+        box = _text_box(t)
+        other = [b for b in bars if b.dia is None and b.dir in ("X", "Y") and named and b.dir not in named
+                 and b.geom.distance(box) < 12 * h]
+        if len(named) == 1 and other:
+            d0 = min(b.geom.distance(box) for b in other)
+            assign(t, [b for b in other if b.geom.distance(box) < d0 + 400])
         else:
             unpaired.append((t.text.strip(), t.x, t.y))
     for t in texts:                               # "3 NO. 16mm" next to diagonal (trimmer / corner) bars

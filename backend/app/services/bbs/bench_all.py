@@ -48,7 +48,7 @@ def _git_commit() -> str:
 
 def run_one(b: dict, base: Path, out_dir: Path) -> dict:
     p = lambda x: str((base / x).resolve())          # noqa: E731
-    need = [b["site"]] + ([b["workbook"]] if b.get("kind") == "workbook" else b.get("floors", []) + [x.split(":")[0] for x in b.get("beams", [])]
+    need = [b["site"]] + ([b["workbook"]] if b.get("kind") == "workbook" else b.get("floors", []) + [x.split(":")[0] for x in b.get("beams", []) + b.get("slabs", [])]
                                                                    + ([b["columns"]] if b.get("columns") else []))
     if b.get("storeys"):
         need.append(b["storeys"])
@@ -65,7 +65,8 @@ def run_one(b: dict, base: Path, out_dir: Path) -> dict:
         storeys = json.loads(Path(p(b["storeys"])).read_text()) if b.get("storeys") else []
         code_run([p(f) for f in b.get("floors", [])], p(b["columns"]) if b.get("columns") else None, storeys,
                  b.get("preset", "is_code_default"), wbk, b["name"],
-                 beams=[(p(x.split(":")[0]) + x[len(x.split(":")[0]):]) for x in b.get("beams", [])])
+                 beams=[(p(x.split(":")[0]) + x[len(x.split(":")[0]):]) for x in b.get("beams", [])],
+                 slabs=[(p(x.split(":")[0]) + x[len(x.split(":")[0]):]) for x in b.get("slabs", [])])
     site = json.loads(Path(p(b["site"])).read_text())
     site["map"] = {**site.get("map", {}), **b.get("map", {})}
     if b.get("elements"):

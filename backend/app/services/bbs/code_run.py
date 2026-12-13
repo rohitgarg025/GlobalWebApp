@@ -7,6 +7,7 @@
 --floor FILE[:SET]   a file with one or more floor sets (framing / beam / bottom extra / top extra sheets)
 --columns FILE       column schedule + ring details
 --storeys JSON       [["FIFTH FLOOR", "SIXTH FLOOR", 3500, "5th-6th columns"], ...] storey bands to take off
+--slabs FILE:PLAN    slab steel on a plan read in code (panels, tags, called-out bars); PLAN is a sheet id
 --beams FILE[:DETAIL[:PLAN]]  beam elevations read in code (SG Structures style); DETAIL / PLAN are sheet ids
                      (sheet_report lists them). Without them every beam detail sheet is paired with the
                      framing plan of its level
@@ -25,11 +26,11 @@ from .conventions import get_conventions
 from .dxf.convert import ensure_dxf
 from .excel import write_xlsx
 from .extract.column_schedule import column_members, read_schedule, ring_sets
-from .models import BBSResult
+from .models import BBSResult, ReviewItem
 
 
 def run(floors: list[str], columns: str | None, storeys: list, preset: str, out: str, project: str = "",
-        beams: list[str] | None = None) -> BBSResult:
+        beams: list[str] | None = None, slabs: list[str] | None = None) -> BBSResult:
     conv = get_conventions(preset)
     res = BBSResult(project=project, conventions=conv.name)
     work = Path(out).parent
@@ -63,6 +64,26 @@ def run(floors: list[str], columns: str | None, storeys: list, preset: str, out:
             mems, rv, _ = beam_set(idx, conv, det, plan)
             res.members += mems
             res.review += rv
+    for spec in slabs or []:
+        from .compute.slab_panels import slab_panel_members
+        from .compute.two_way import two_way_members
+        from .dxf.index import load_dxf
+        from .dxf.panels import drawing_materials, read_slab_plan
+        from .pipeline import file_sheets
+        path, _, sid = spec.partition(":")
+        idx = load_dxf(ensure_dxf(path, work))
+        sh = {s_.id: s_ for s_ in file_sheets(idx)}[sid]
+        plan = read_slab_plan(idx, sh.bbox)
+        if plan is None:
+            res.review.append(ReviewItem(element="slab", ref=sid, text=f"{Path(path).name} {sid}: no slab steel on the plan"))
+            continue
+        fck, fy, cov = drawing_materials(idx, sh.bbox)
+        if conv.slab_panel_reader == "tags":
+            mems, rv = two_way_members(idx, sh.bbox, plan, conv, sid, cov)
+        else:
+            mems, rv = slab_panel_members(plan, conv, sid, fck, fy, cov)
+        res.members += mems
+        res.review += rv
     write_xlsx(res, conv, out)
     Path(out).with_suffix(".json").write_text(res.model_dump_json(indent=1))
     return res
@@ -73,13 +94,14 @@ def main(argv=None):
     ap.add_argument("--floor", action="append", default=[])
     ap.add_argument("--columns")
     ap.add_argument("--beams", action="append", default=[])
+    ap.add_argument("--slabs", action="append", default=[])
     ap.add_argument("--storeys")
     ap.add_argument("--preset", default="is_code_default")
     ap.add_argument("--project", default="")
     ap.add_argument("--out", required=True)
     a = ap.parse_args(argv)
     storeys = json.loads(Path(a.storeys).read_text()) if a.storeys else []
-    res = run(a.floor, a.columns, storeys, a.preset, a.out, a.project, a.beams)
+    res = run(a.floor, a.columns, storeys, a.preset, a.out, a.project, a.beams, a.slabs)
     conv = get_conventions(a.preset)
     t = sum(r.kg(conv) for m in res.members for r in m.rows) / 1000
     print(f"{len(res.members)} members, {t:.2f} t, {len(res.review)} review items -> {a.out}")

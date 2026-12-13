@@ -103,6 +103,10 @@ class Conventions(BaseModel):
     slab_crank_extension_ratio: float = 0.25   # cranked bar runs this x span past each support face
     slab_binder_dia: int = 0                   # 0 = no binders under the cranks
     slab_binder_spacing_mm: float = 200
+    # how a slab plan is read: "drawn" = bars drawn in each panel (compute/slab_panels.py); "tags" = one
+    # sample panel per slab type, every panel counted from its tag (compute/two_way.py)
+    slab_panel_reader: Literal["drawn", "tags"] = "drawn"
+    slab_support_width_mm: float = 230          # support (beam) width when the plan does not show it
 
     # Foundations (raft, pedestals = coded extra zones / drops under columns, footings, pit walls)
     foundation_cover_mm: float = 50
@@ -224,7 +228,7 @@ PRESETS: dict[str, Conventions] = {
         beam_ring_fallback_dia=10, beam_ring_fallback_end_spacing_mm=100,
         beam_ring_fallback_end_zone_xD=2, beam_ring_fallback_mid_spacing_mm=200,
         column_lap_d=54, slab_lap_d=54, raft_lap_d=54,
-        slab_bar_style="alternate_cranked", slab_crank_extension_ratio=0.25,
+        slab_bar_style="alternate_cranked", slab_crank_extension_ratio=0.25, slab_panel_reader="tags",
         slab_binder_dia=8, slab_binder_spacing_mm=200,
         wastage_pct=0,
     ),
