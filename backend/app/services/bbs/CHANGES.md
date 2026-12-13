@@ -115,14 +115,14 @@ One tokenizer is shared by every reader. It returns count, dia, spacing, legs, f
 
 | ID | Change | Seen in | Was | Status |
 | --- | --- | --- | --- | --- |
-| NT1 | One tokenizer for every form: `16#@200`, `#12@150`, `4#20`, `2-12#`, `2-20`, `T12@150`, `16T@150`, `10mm#@150c/c`, `10@125`, `#25@100C/C`, `5#10 Ext. at Equal Spacing`. | all | B2, R5 | Partly in patch |
+| NT1 | One tokenizer for every form: `16#@200`, `#12@150`, `4#20`, `2-12#`, `2-20`, `T12@150`, `16T@150`, `10mm#@150c/c`, `10@125`, `#25@100C/C`, `5#10 Ext. at Equal Spacing`. | all | B2, R5 | Partly in patch; beam callouts and stirrups in dxf/notation.py (7a2f0b8) |
 | NT2 | Font glyph codes (`16%%127@150%%128`, raw `\x7f` / `\x80`) mapped first. Today they make the reader see dia 27. | BITS | B1 | To do |
 | NT3 | Dia whitelist {6, 8, 10, 12, 16, 20, 25, 28, 32, 36, 40}. Anything else (`3-21# Cont.`) goes to Review Items. | BITS, JAG | B3 | Partly in patch |
-| NT4 | Several specs in one callout become separate bar runs: `2-25+2-20# Cont.`, `4-25#+4-20#`, `+1-16+1-12# Extra`, `32#@200+25#@200c/c`. | JAG, DEN, JWC, RAD, COM3 | B4 | Partly in patch |
+| NT4 | Several specs in one callout become separate bar runs: `2-25+2-20# Cont.`, `4-25#+4-20#`, `+1-16+1-12# Extra`, `32#@200+25#@200c/c`. | JAG, DEN, JWC, RAD, COM3 | B4 | Partly in patch; beam callouts split in dxf/notation.py (7a2f0b8) |
 | NT5 | Specs written as dimension text overrides: strip MTEXT codes. The measurement is the distribution width (zones, rings) or the bar length. Count them on the Coverage sheet. | JAG, JWC, COM3 | B5, I1 | In patch |
 | NT6 | Legs, faces and pins in the bar model: `6L-10@100C/C`, `4L-#10@100`, `2X4-10# S.F.R`, `2-12# SIDE FACE BAR`, `#10 shear pin`. | JWC, RAD, COM3 | B8 | Partly in patch |
 | NT7 | Layer-numbered bars: `(2ND)`, `(3RD)`, `(4TH) LAYER`. | BITS | B6 | To do |
-| NT8 | `#` meaning "number" (`BASEMENT #2 T.O.C.LVL.`) is never read as a bar: a bar needs a count, a spacing or bar context. | JWC | B7 | To do |
+| NT8 | `#` meaning "number" (`BASEMENT #2 T.O.C.LVL.`) is never read as a bar: a bar needs a count, a spacing or bar context. | JWC | B7 | Partly done (7a2f0b8): dxf/notation.py rejects it; older readers not moved over |
 | NT9 | Orphan ATTDEF entities in model space are text (slab tags `S1` with an empty value): index them, using the tag when the value is empty. | RAD | H7, R10 | To do |
 | NT10 | Member marks in every form: `()`, `[]` and `{}` sizes, `AA` suffixes, `PB`, `S.B-`, `SB-`, `B-12AA(900XAS/SECTION)`, `%%U` and ✳ stripped. | JAG, JWC, RAD, COM3 | D7 | Partly in patch |
 
@@ -158,12 +158,12 @@ One tokenizer is shared by every reader. It returns count, dia, spacing, legs, f
 
 | ID | Change | Seen in | Was | Status |
 | --- | --- | --- | --- | --- |
-| BM1 | A code-first beam elevation reader, with Claude only for rows it can't settle:\<br>• beam extent from the chain of stirrup or ring-zone dimensions\<br>• bars from layer roles, where a segment counts as horizontal when \|dx\| > 2\|dy\|\<br>• callouts linked to bars through leader lines\<br>• supports from column and wall lines | RAD, COM3, JWC | H2, R2 | Partly in patch |
-| BM2 | One mark, several sections (600×825 / 600×600; 230×600 + 450×600 6L): keep a list of sections per beam, each with its own rings. When two callouts share one drawn bar, count `n − n_other` over the larger one's section. | RAD | H4, R4 | To do |
-| BM3 | Multi-leg rings: report each inner ring as its own row. The inner-ring width is a preset rule (equal bays, or the site's fixed sizes: 4L = 425×550 + 145×550). | RAD, COM3 | R7 | Partly in patch |
-| BM4 | Side-face bars counted per face. A preset sets them to include or report only (sites often leave them out). | RAD, JWC | R8 | To do |
-| BM5 | Stirrups "As per Sch.": read the schedule when it is uploaded. Otherwise use the preset fallback (10 mm, 100 c/c over 2D, 200 in the middle), with every ring row flagged. | RAD, DEN | D4, R6 | To do |
-| BM6 | Two different elevations under one mark: a Review Item with both weights and the one used. | RAD | H5 | To do |
+| BM1 | A code-first beam elevation reader, with Claude only for rows it can't settle:\<br>• beam extent from the chain of stirrup or ring-zone dimensions\<br>• bars from layer roles, where a segment counts as horizontal when \|dx\| > 2\|dy\|\<br>• callouts linked to bars through leader lines\<br>• supports from column and wall lines | RAD, COM3, JWC | H2, R2 | Partly done (7a2f0b8): code reader done; rows it cannot settle go to Review Items, no Claude fallback yet |
+| BM2 | One mark, several sections (600×825 / 600×600; 230×600 + 450×600 6L): keep a list of sections per beam, each with its own rings. When two callouts share one drawn bar, count `n − n_other` over the larger one's section. | RAD | H4, R4 | Done (7a2f0b8) |
+| BM3 | Multi-leg rings: report each inner ring as its own row. The inner-ring width is a preset rule (equal bays, or the site's fixed sizes: 4L = 425×550 + 145×550). | RAD, COM3 | R7 | Done (7a2f0b8): inner rings as rows; rules equal_bays / spanning_bays / fixed |
+| BM4 | Side-face bars counted per face. A preset sets them to include or report only (sites often leave them out). | RAD, JWC | R8 | Done (7a2f0b8) |
+| BM5 | Stirrups "As per Sch.": read the schedule when it is uploaded. Otherwise use the preset fallback (10 mm, 100 c/c over 2D, 200 in the middle), with every ring row flagged. | RAD, DEN | D4, R6 | Partly done (7a2f0b8): preset fallback, rows marked assumption; uploaded schedules not read |
+| BM6 | Two different elevations under one mark: a Review Item with both weights and the one used. | RAD | H5 | Partly done (7a2f0b8): Review Item, second elevation not counted; its weight not shown |
 | BM7 | No dimensions on an elevation: fall back to model units, and note it. | JAG | C6 | To do |
 
 ### 4. Element readers: columns and walls
@@ -183,9 +183,9 @@ One tokenizer is shared by every reader. It returns count, dia, spacing, legs, f
 
 | ID | Change | Seen in | Was | Status |
 | --- | --- | --- | --- | --- |
-| PC1 | The plan counter accepts every mark form in NT10. Today JWC beam counts are 0. | JAG, JWC, RAD, COM3 | D7 | Partly in patch |
-| PC2 | Marks written on every span: group collinear labels of one mark into one beam, with the tolerance taken from the text height (about 3h). | RAD | H6, R9 | To do |
-| PC3 | Count only inside the plan region, and list every counted member's grid location. Site counts disagree often (PB5, B13, B6, B7). | RAD | R9 | To do |
+| PC1 | The plan counter accepts every mark form in NT10. Today JWC beam counts are 0. | JAG, JWC, RAD, COM3 | D7 | Partly in patch; MIRROR / TYP suffixes (7a2f0b8) |
+| PC2 | Marks written on every span: group collinear labels of one mark into one beam, with the tolerance taken from the text height (about 3h). | RAD | H6, R9 | Partly done (7a2f0b8): the elevation length decides end labels vs repeated beams; a run splits only on labels within 2h of its line |
+| PC3 | Count only inside the plan region, and list every counted member's grid location. Site counts disagree often (PB5, B13, B6, B7). | RAD | R9 | Partly done (7a2f0b8): elevation labels left out of plan counts; grid locations not listed |
 
 ### 4. Elements with no reader yet (largest first)
 
@@ -304,3 +304,19 @@ These inputs would close the biggest remaining gaps. The most valuable one is a 
   - the Part A boundary
 - [ ] **JWC:** a site BBS (beams and flat slabs by the same consultant as COM3, so it would test whether the readers carry over), plus B-1 beam details and which B-1 issue is current.
 - [ ] **DEN:** general notes `ST/RA/GC/00` and any site BBS.
+
+### Radisson beams from the drawings (7a2f0b8)
+
+Code-first reader + plan counts, preset `radisson_site`, scored with `bench_all` against the
+drawing-checked reference:
+
+- Haveli LG roof: 25.86 t vs 26.14 t (-1.1 %); 42 of 44 marks within 2 %. The 12 mm dia is 13 % under
+  only because of PB5: the plan has two 17.6 m beams labelled at both ends, the site BBS also says 2,
+  and the reference says 4. PB1 reads 3 (two small "PB1" labels in the stair bay of the second wing).
+- Palace GF roof: 61.97 t vs 58.96 t (+5.1 %); 25 of 32 marks within 2 %. Compared bar by bar with
+  the prototype that made the reference, the reference is wrong on: B6 / B6A / B6B (8-leg rings
+  with no inner rings; bars agree within 0.2 %), B2 (8 bars run the full length where the drawing
+  has 2, plus 4 over the 450 section), B5 (one drawn top extra missed), B7A (2-16 extras missed).
+  B30 reads 1 (one 72.7 m line with a label at each end); the reference has 2.
+- The reference should be corrected before these two count as gates.
+
