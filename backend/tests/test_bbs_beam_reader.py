@@ -153,6 +153,33 @@ class BeamReaderTest(unittest.TestCase):
         self.assertEqual(len(line.spans), 1)
         self.assertEqual([(z.spacing_mm, z.length_mm) for z in line.spans[0].stirrup_zones], [(100, 1200), (150, 3600), (100, 1200)])
 
+    def test_claude_rows_take_the_elevation_above_tight_labels(self):
+        """Rows packed tight (the next row's elevation just under this row's labels): the Claude reader's row
+        band follows the stirrup dimensions, which sit between a label row and its own elevation."""
+        from app.services.bbs.extract.beams import find_rows
+        def build(m):
+            _elevation(m, 0, 0, "B21")
+            _elevation(m, 0, -3000, "B22")
+            for x in (1000, 2500, 3500, 4200):                  # B22's top callouts, just under B21's labels
+                _text(m, "2-12# Cont.", x, -500)
+        idx = self._load(build)
+        sheet = SheetInfo(id="S1", kind="beam_detail", title="", bbox=(-1000, -4000, 6000, 3500), text_height=H)
+        bands = find_rows(idx, sheet)
+        self.assertEqual(len(bands), 2)
+        (b0, lab0), (b1, lab1) = bands
+        self.assertGreaterEqual(b0[3], 2200)          # B21's elevation (up to y=2200) is inside its band
+        self.assertLessEqual(b0[1], 0)
+        self.assertGreaterEqual(b1[3], -3000 + 2200 - 1)
+
+    def test_stirrup_without_legs_takes_two(self):
+        from app.services.bbs.models import BeamLineExtract, BeamSpan, StirrupZone
+        ln = BeamLineExtract(marks=["B1"], label_x=0, label_y=0, deleted=False, confidence="high", issues=[], bars=[],
+                             spans=[BeamSpan(mark="B1", width_mm=230, depth_mm=450, x_start=0, x_end=4000,
+                                             stirrup_zones=[StirrupZone(code=None, dia=8, legs=None, spacing_mm=200, length_mm=None)])])
+        mems, rv = beam_members([ln], [], {"B1": 1}, PRESETS["radisson_site"])
+        self.assertTrue(any(r.desc.startswith("Ring") and r.nbar > 0 for r in mems[0].rows))
+        self.assertTrue(any("2 legs taken" in r.text for r in rv))
+
     def test_two_sections_share_the_drawn_bar(self):
         def build(m):
             _text(m, "B6(600X825)", 2000, 0, "BEAM NO")

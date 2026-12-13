@@ -133,6 +133,11 @@ def beam_members(lines: list[BeamLineExtract], legend: list[StirrupLegendEntry],
                 zl = min(zl, clear / 2)
                 raw = [(None, zl, d0, l0, s_end), (None, None, d0, l0, s_mid), (None, zl, d0, l0, s_end)] if clear > 2 * zl \
                     else [(None, None, d0, l0, s_end)]
+            if any(d_ and s_ and not l_ and not c_ for c_, _, d_, l_, s_ in raw):
+                # a stirrup written without legs ('#8@200C/C') and no legend code: 2 legs, flagged
+                raw = [(c_, zl_, d_, l_ or (2 if (d_ and s_ and not c_) else None), s_) for c_, zl_, d_, l_, s_ in raw]
+                review.append(ReviewItem(element="beam", severity="assumption", ref=sheet_id,
+                                         text=f"{sp.mark}: stirrup legs not written - 2 legs taken"))
             for z_code, z_len, d, legs_n, s in raw:
                 if not (d and legs_n and s):
                     review.append(ReviewItem(element="beam", text=f"{sp.mark}: stirrup zone '{z_code}' not in legend - skipped", ref=sheet_id))

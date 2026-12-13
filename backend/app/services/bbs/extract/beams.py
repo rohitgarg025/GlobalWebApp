@@ -53,6 +53,16 @@ def find_rows(idx: DxfIndex, sheet: SheetInfo) -> list[tuple[tuple, tuple]]:
         above += sum(1 for c in callouts if y < c.y < min(y + (up - y) * 0.5, y + win))
         below += sum(1 for c in callouts if max(y - (y - dn) * 0.5, y - win) < c.y < y)
     labels_below = above >= below
+    # firmer: stirrup dimensions sit between a label row and its elevation (rows packed tight make the
+    # callout count above and below come out even)
+    from .beam_elevations import _stirrup_no_legs
+    from ..dxf.notation import stirrup
+    ring_y = [d.p0[1] for d in idx.dims_in(*sheet.bbox) if stirrup(d.text) or _stirrup_no_legs(d.text)]
+    if ring_y:
+        d_up = sum(1 for y in row_y for ry in ring_y if 0 < ry - y < 4 * h)
+        d_dn = sum(1 for y in row_y for ry in ring_y if 0 < y - ry < 4 * h)
+        if d_up != d_dn:
+            labels_below = d_up > d_dn
     gaps = [a - b for a, b in zip(row_y, row_y[1:])]
     typical = statistics.median(gaps) if gaps else 40 * h
 
