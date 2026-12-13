@@ -22,7 +22,7 @@ from __future__ import annotations
 import math
 import re
 import statistics
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 
 from ..dxf.index import DxfIndex, clean_text
@@ -53,9 +53,10 @@ def _stirrup_no_legs(text: str) -> dict | None:
 
 def _label(text: str):
     """An elevation label: a beam mark with its section size(s) in brackets ('B21(230X600)',
-    'B6(600X825)(600X600)'), read by the shared mark parser (NT10). Sizes 'AS/SECTION' are not elevations."""
+    'B6(600X825)(600X600)', 'B-2A 230X600'), read by the shared mark parser (NT10). Sizes 'AS/SECTION' are not elevations."""
     mk = member_mark(clean_text(text))
-    return mk if mk and mk.sizes and mk.bracketed and all(d for _, d in mk.sizes) else None
+    # sizes in brackets ('B21(230X600)'), or written straight after the mark ('B-2A 230X600')
+    return mk if mk and mk.sizes and all(d for _, d in mk.sizes) else None
 
 
 @dataclass
@@ -260,6 +261,27 @@ def read_elevations(idx: DxfIndex, box, roles_override: dict | None = None, cove
     return beams, report
 
 
+def _zones_into_spans(spans: list[BeamSpan], supports: list[float], hscale: float, lh: float) -> list[BeamSpan]:
+    """Stirrup dimensions that meet with no support drawn at the joint are zones of one span ('#10@100'
+    at the ends, '#10@200' in the middle): one span with its zones and their lengths."""
+    out: list[BeamSpan] = []
+    for sp in spans:
+        if out:
+            pv = out[-1]
+            joint = sp.x_start
+            if (abs(pv.x_end - joint) <= 0.05 * lh + 5 and pv.mark == sp.mark
+                    and (pv.width_mm, pv.depth_mm) == (sp.width_mm, sp.depth_mm)
+                    and not any(abs(x - joint) <= 0.5 * lh for x in supports)):
+                if len(pv.stirrup_zones) == 1 and pv.stirrup_zones[0].length_mm is None:
+                    pv.stirrup_zones[0].length_mm = round((pv.x_end - pv.x_start) * hscale)
+                z = sp.stirrup_zones[0].model_copy(update=dict(length_mm=round((sp.x_end - sp.x_start) * hscale)))
+                pv.stirrup_zones.append(z)
+                pv.x_end = sp.x_end
+                continue
+        out.append(sp.model_copy(deep=True))
+    return out
+
+
 SPAN_SUFFIX = re.compile(r"(\d)[A-Z]{1,2}$")
 
 
@@ -460,6 +482,7 @@ def _read_one(g, chain, bx, ents, texts, role_of, hscale, cover, lh) -> ReadBeam
                                                                  spacing_mm=st["spacing"], length_mm=None)]))
     if not spans:
         return ReadBeam(mark, secs, None, notes + ["no clear span between supports: not read"], total)
+    spans = _zones_into_spans(spans, sup_x + [v for c in cross for v in c], hscale, lh)
     # bars
     bars: list[BeamBar] = []
     used = set()
@@ -478,8 +501,12 @@ def _read_one(g, chain, bx, ents, texts, role_of, hscale, cover, lh) -> ReadBeam
             notes.append(f"'{cl['c'].text}': no through bar drawn on that face; full length used")
             i = None
         p = pieces[i] if i is not None else None
-        rep_key = (top, tuple((r.count, r.dia) for r in cl["c"].runs), i if p is None or p.length < 0.9 * (x_hi - x_lo) else "full")
-        if rep_key in seen_thru and "base_of" in g:        # span-by-span labels repeat the continuous bar
+        # span-by-span drawings repeat the continuous bar's callout at each span: one bar. Elsewhere a
+        # repeated callout over one drawn line is counted each time (two layers drawn as one line, RAD)
+        runs_key = tuple((r.count, r.dia) for r in cl["c"].runs)
+        full_len = p is None or p.length >= 0.9 * (x_hi - x_lo)
+        rep_key = (top, runs_key, "full" if full_len else i)
+        if rep_key in seen_thru and "base_of" in g:
             seen_thru[rep_key] += 1
             continue
         seen_thru[rep_key] = 1
@@ -507,6 +534,9 @@ def _read_one(g, chain, bx, ents, texts, role_of, hscale, cover, lh) -> ReadBeam
                                 left_end=(p.left if p else "bent"), right_end=(p.right if p else "bent"),
                                 left_leg_mm=None, right_leg_mm=None, callout=cl["c"].text))
     rep = [f"'{' + '.join(f'{r[0]}-{r[1]}#' for r in k[1])}' {'top' if k[0] else 'bottom'} x{n}" for k, n in seen_thru.items() if n > 1]
+    same_line = Counter((c["y"] > y_mid, c["bar"], tuple((r.count, r.dia) for r in c["c"].runs)) for c in thru_calls if c["bar"] is not None)
+    if "base_of" not in g and any(n > 1 for n in same_line.values()):
+        notes.append("the same through-bar callout is written more than once over one drawn bar: each taken as its own bars - check")
     if rep:
         notes.append("through-bar callout repeated at each span, one bar taken: " + ", ".join(rep))
     for cl in calls:

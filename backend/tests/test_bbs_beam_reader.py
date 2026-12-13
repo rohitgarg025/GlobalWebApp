@@ -132,6 +132,27 @@ class BeamReaderTest(unittest.TestCase):
         self.assertTrue(any("2 legs taken" in n for n in read[0].notes))
         self.assertTrue(any("repeated at each span" in n for n in read[0].notes))
 
+    def test_zones_of_one_span_and_unbracketed_label(self):
+        """A span dimensioned in stirrup zones ('#10@100C/C' 1200 at each end, '#10@150C/C' between) with no
+        support at the joints is one span with three zones; the label carries its size without brackets."""
+        def build(m):
+            _text(m, "B-5A 230X450", 500, 0, "BEAM NO")
+            for a, b, t in ((0, 1200, "#10@100C/C"), (1200, 4800, "#10@150C/C"), (4800, 6000, "#10@100C/C")):
+                _dim(m, a, b, 715, t)
+            for x0, x1 in ((-300, 0), (6000, 6300)):
+                _poly(m, [(x0, 2200), (x0, 2800), (x1, 2800), (x1, 2200)], "COLUMN")
+            _poly(m, [(-300, 1000), (6300, 1000), (6300, 2200), (-300, 2200), (-300, 1000)], "Beam cover")
+            _poly(m, [(-275, 1800), (-275, 2125), (6275, 2125), (6275, 1800)], "Steel")
+            _poly(m, [(-275, 1400), (-275, 1075), (6275, 1075), (6275, 1400)], "Steel")
+            _callout(m, "2-16# Cont.", 3000, 2500, (3000, 2125))
+            _callout(m, "2-16# Cont.", 3000, 800, (3000, 1075))
+        idx = self._load(build)
+        beams, _ = read_elevations(idx, (-2000, -1000, 9000, 4000))
+        line = beams[0].line
+        self.assertEqual(beams[0].mark, "B5A")
+        self.assertEqual(len(line.spans), 1)
+        self.assertEqual([(z.spacing_mm, z.length_mm) for z in line.spans[0].stirrup_zones], [(100, 1200), (150, 3600), (100, 1200)])
+
     def test_two_sections_share_the_drawn_bar(self):
         def build(m):
             _text(m, "B6(600X825)", 2000, 0, "BEAM NO")
