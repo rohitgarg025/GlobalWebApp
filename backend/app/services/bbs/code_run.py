@@ -107,13 +107,14 @@ def main(argv=None):
     ap.add_argument("--columns")
     ap.add_argument("--beams", action="append", default=[])
     ap.add_argument("--slabs", action="append", default=[])
+    ap.add_argument("--rafts", action="append", default=[], help="FILE[:AREA_M2] raft drawn one sheet per face and direction")
     ap.add_argument("--storeys")
     ap.add_argument("--preset", default="is_code_default")
     ap.add_argument("--project", default="")
     ap.add_argument("--out", required=True)
     a = ap.parse_args(argv)
     storeys = json.loads(Path(a.storeys).read_text()) if a.storeys else []
-    res = run(a.floor, a.columns, storeys, a.preset, a.out, a.project, a.beams, a.slabs)
+    res = run(a.floor, a.columns, storeys, a.preset, a.out, a.project, a.beams, a.slabs, a.rafts)
     conv = get_conventions(a.preset)
     t = sum(r.kg(conv) for m in res.members for r in m.rows) / 1000
     print(f"{len(res.members)} members, {t:.2f} t, {len(res.review)} review items -> {a.out}")
