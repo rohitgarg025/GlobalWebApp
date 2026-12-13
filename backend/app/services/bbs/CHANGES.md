@@ -173,11 +173,11 @@ One tokenizer is shared by every reader. It returns count, dia, spacing, legs, f
 | CL1 | Three column-schedule styles. A text table (SIZE / REINF. / RINGS per band) is read by code; sketch plus labels (DEN) and Westin's style go to the existing reader. | JAG, DEN, COM3 | D1 | Partly done (9a6a116): text-table style read in code (extract/column_table.py) and used by the job before Claude; JAG 1,300 cells read. Sketch style (DEN) and Westin go to Claude as planned; COM3 not uploaded |
 | CL2 | Floor bands (single or grouped), and marks grouped in one header (`CA-2/CA-8/…`) split and checked against the plans. | JAG, DEN | D2, D3 | Partly done (9a6a116): single and grouped band labels (turned text) and grouped marks split; band picked by name or floor. Marks checked against the layout plans (blind to zero padding, C01 = C1): plan marks in no schedule entry and scheduled marks off the plan are both listed for review (99df25b). Not checked on DEN (its schedules go to Claude) |
 | CL3 | Ring sets measured from the ring-detail panels (`R- (900X900) FOR 28 # BAR`: the rings and links inside the section). The panel finder read 8 of 19 panels: find sections by their bar dots and shape. | COM3 | I4 | Partly in patch |
-| CL4 | Core and shear walls ("AS/PLAN"): vertical bars as scheduled, plus wall-end rings and links read from the core detail, not estimated. | COM3, JAG | I4 | Partly in patch |
+| CL4 | Core and shear walls ("AS/PLAN"): vertical bars as scheduled, plus wall-end rings and links read from the core detail, not estimated. | COM3, JAG | I4 | Done (0a81af2): `core_details` groups the steel drawn beside each schedule column into rows, takes the nearest `Ring #d@s` / `Link #d@s` note (under or beside the row), splits rings (long pieces) from links (short) and gives each row to the storey cells next to it; details are keyed by cell position, as COM3 has two columns marked C-12. COM3 columns 7th-8th went from −10.1 % to +3.1 %, 11th-terrace from −10.2 % to +3.6 %. The site puts 2.6 t/storey in 10 mm, which the drawing does not show (cores are Ring #8 above the basements): 8 + 10 mm together are +9 % against the site. Links are taken at their drawn length, without hooks. |
 | CL5 | Storey heights from the TOC levels on the framing plans, never constants. Ask for a missing level. | COM3 | – | To do |
 | CL6 | Starters into footings: L-leg (300) and laps staggered in groups. | BITS | – | To do |
 | CL7 | Transposed schedules, and cells off the header grid flagged. | BITS | D5, D6 | To do |
-| CL8 | Tie spacing given by reference ("As per Detail 'A'"): follow the reference, or a Review Item if it is missing. | DEN | D4 | To do |
+| CL8 | Tie spacing given by reference ("As per Detail 'A'"): follow the reference, or a Review Item if it is missing. | DEN | D4 | Done (4f77e2d): after either schedule reader, an entry whose ties read "as per detail X" takes the d@s notes around that detail's title (closest spacing = end zones, widest = middle), preferring the detail on the same sheet; a missing detail or one with no spacing is a Review Item and its ties are not taken off. DEN: Detail "A" reads 8@100 ends / 8@200 middle on all four schedule sheets. Not scored: DEN has no site BBS. |
 
 ### 4. Member counts from plans
 
@@ -258,7 +258,7 @@ A change is accepted only when every benchmark stays within its target: within 3
 | RAD Palace GF roof | beams + slabs | drawing-checked reference | slabs −2.3 % vs site |
 | RAD beam marks | nos and kg per mark | `radisson_ref_beam_marks.json` | B2, B19, B30, B3 / B4 within 1 % |
 | COM3 typical floors (13) | flat slabs, drops, beams | site sheets, checked against receipts | −5.7 % (individual floors +2 % to −10.5 %) |
-| COM3 columns (16 storeys) | columns, cores | site sheets less staircases | −13.7 % |
+| COM3 columns (16 storeys) | columns, cores | site sheets less staircases | −13.7 %; 7th-8th +3.1 %, 11th-terrace +3.6 % with core details (code, CL4) |
 | COM3 basements, footings | slabs, combined footings | site sheets | −31 %, −25 % |
 
 Site sheets are split by pour part and floor name, not by drawing. The benchmark needs that mapping as an input (RF12, IN5), or it compares unlike things.
