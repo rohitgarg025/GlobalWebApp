@@ -32,6 +32,7 @@ from .coverage import build_coverage
 from .foundation_run import run_foundations
 from .extract.beam_set import read_sheet as code_beam_sheet
 from .extract.beams import extract_beam_sheet, find_rows
+from .extract.column_table import table_entries
 from .extract.columns import extract_column_sheets
 from .extract.notes import read_notes
 from .extract.slabs import extract_slab_sheet
@@ -519,7 +520,7 @@ def run(paths: list[str], opt: JobOptions, out_dir: Path, progress: Progress | N
         else:
             progress(f"columns: {len(cs)} schedule sheet(s)", 0.72)
             if not opt.column_band:
-                res.review.append(ReviewItem(element="column", text="column_band not given - Claude was asked for the lowest band shown"))
+                res.review.append(ReviewItem(element="column", text="column_band not given - the lowest band shown is taken off"))
             entries, legend, bands, issues = _columns_multi(cs, indexes, llm, opt)
             ccount: dict[str, int] = {}
             for p in sel.get("column_layout", []):
@@ -566,6 +567,16 @@ def _columns_multi(cs, indexes, llm, opt):
         by_file[s.id.split("-")[0]].append(s)
     entries, legend, bands, issues = [], {}, set(), []
     for fid, ss in by_file.items():
+        # CL1: schedules written as a text table are read in code; the rest go to Claude
+        got = table_entries(indexes[fid], ss, opt.column_band)
+        if got:
+            e, notes, b, ids = got
+            entries += e
+            bands |= set(b)
+            issues += notes
+            ss = [s for s in ss if s.id not in ids]
+            if not ss:
+                continue
         e, lg, b, i = extract_column_sheets(indexes[fid], ss, llm, opt.column_band or "the lowest floor band shown")
         entries += e
         legend.update(lg)
