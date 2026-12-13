@@ -150,9 +150,9 @@ One tokenizer is shared by every reader. It returns count, dia, spacing, legs, f
 | SL1 | Flat slab = main mesh (both ways) + bottom and top extra zones + drops. A spec dimension measures the width, and the dotted bars its line crosses give the lengths. A bar seen through two zones is counted once, with the larger count. | JWC, COM3 | C10, I1 | In patch |
 | SL2 | Drops: an outline plus `D-xxx` text. Where the outline is loose lines, use the commonest size of that depth (flagged). Read drop bottom bars and shear pins from the typical shear-pin section instead of preset values (COM3 is about 3 t per floor under here). | JWC, COM3 | C4, I3 | Partly in patch |
 | SL3 | Projections and cantilever strips as their own members: the site takes 3–10 t per floor. | COM3 | – | To do |
-| SL4 | Two-way slabs on beam grids: read the slab tags, then find panel spans by casting rays from each tag to beam, wall and column edges. Flag panels that are not closed or not rectangular. | RAD | H7, R10 | To do |
-| SL5 | Slab bar style as preset fields: alternate straight and cranked bars, crank extension 0.25L, binders 8@200. Group panels of the same mark and size, and report the count against the site's ("S5 × 62, 61 on site"). | RAD | H8, R10 | To do |
-| SL6 | Each panel's spec pair (short / long span), with any conflict against the slab schedule sent to Review Items (S5: 8 mm on the drawing, 10 mm on site). | RAD | R10 | To do |
+| SL4 | Two-way slabs on beam grids: read the slab tags, then find panel spans by casting rays from each tag to beam, wall and column edges. Flag panels that are not closed or not rectangular. | RAD | H7, R10 | Done (687d513): compute/two_way.py, spans by rays from each tag; shared spans counted once; unclosed and narrow spans listed |
+| SL5 | Slab bar style as preset fields: alternate straight and cranked bars, crank extension 0.25L, binders 8@200. Group panels of the same mark and size, and report the count against the site's ("S5 × 62, 61 on site"). | RAD | H8, R10 | Done (687d513): preset fields slab_panel_reader / slab_bar_style / crank ratio / binders; panels of one type and size grouped with their count |
+| SL6 | Each panel's spec pair (short / long span), with any conflict against the slab schedule sent to Review Items (S5: 8 mm on the drawing, 10 mm on site). | RAD | R10 | Partly done (687d513): spec pair per type from its sample panel (short / long), conflicts listed; no slab schedule in these drawings to check against |
 
 ### 4. Element readers: beams
 
