@@ -5,13 +5,19 @@ runs as a separate program (never imported or linked). Use 0.15 or later: 0.13 w
 files with no ENTITIES section and cannot decode some AC1032 files; 0.15 read all 49 Commercial-3 and
 3 Radisson files. Set BBS_DWG2DXF to the binary if it is not on PATH.
 
+IN2: when dwg2dxf fails or loses the drawing, `dwgread -O JSON` is tried and the DXF is rebuilt from its
+dump (dxf/dwgjson.py). Set BBS_DWGREAD if dwgread is neither on PATH nor next to dwg2dxf.
+
 A conversion that comes back (nearly) empty is an error, never an empty BBS."""
 from __future__ import annotations
 
+import logging
 import os
 import shutil
 import subprocess
 from pathlib import Path
+
+log = logging.getLogger(__name__)
 
 
 class DwgConvertError(RuntimeError):
@@ -24,6 +30,14 @@ ASK_FOR_DXF = ("This DWG could not be read. Please export it from AutoCAD as DXF
 
 def dwg2dxf_binary() -> str | None:
     return os.environ.get("BBS_DWG2DXF") or shutil.which("dwg2dxf")
+
+
+def dwgread_binary() -> str | None:
+    exe = os.environ.get("BBS_DWGREAD") or shutil.which("dwgread")
+    if not exe and dwg2dxf_binary():
+        sib = Path(dwg2dxf_binary()).with_name("dwgread")
+        exe = str(sib) if sib.exists() else None
+    return exe
 
 
 def dwg_version(path: str | Path) -> str:
@@ -62,15 +76,32 @@ def ensure_dxf(path: str | Path, out_dir: str | Path | None = None, timeout_s: i
     if not exe:
         raise DwgConvertError(f"{p.name}: DWG converter (LibreDWG dwg2dxf) is not installed on the server. " + ASK_FOR_DXF)
     out = Path(out_dir or p.parent) / (p.stem + ".dxf")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    problem = ""
     try:
         r = subprocess.run([exe, "-y", "-o", str(out), str(p)], capture_output=True, text=True, timeout=timeout_s)
-    except subprocess.TimeoutExpired as e:
-        raise DwgConvertError(f"{p.name}: conversion timed out after {timeout_s}s. " + ASK_FOR_DXF) from e
-    if r.returncode != 0 or not out.exists() or out.stat().st_size == 0:
-        tail = (r.stderr or r.stdout or "").strip().splitlines()[-3:]
-        raise DwgConvertError(f"{p.name} ({dwg_version(p)}): dwg2dxf failed: {' | '.join(tail)}. " + ASK_FOR_DXF)
-    n = _entity_count(out)
-    if n < min_entities:
-        raise DwgConvertError(f"{p.name} ({dwg_version(p)}): converted file has only {n} model-space entities "
-                              "(the converter lost the drawing). " + ASK_FOR_DXF)
-    return str(out)
+        if r.returncode != 0 or not out.exists() or out.stat().st_size == 0:
+            tail = (r.stderr or r.stdout or "").strip().splitlines()[-3:]
+            problem = f"dwg2dxf failed: {' | '.join(tail)}"
+        else:
+            n = _entity_count(out)
+            if n < min_entities:
+                problem = f"dwg2dxf kept only {n} model-space entities (the converter lost the drawing)"
+    except subprocess.TimeoutExpired:
+        problem = f"dwg2dxf timed out after {timeout_s}s"
+    if not problem:
+        return str(out)
+    # IN2: rebuild from dwgread's JSON dump
+    rd = dwgread_binary()
+    if rd:
+        from .dwgjson import dwgread_to_dxf
+        try:
+            info = dwgread_to_dxf(rd, p, out, timeout_s)
+        except (RuntimeError, subprocess.TimeoutExpired, ValueError, OSError) as e:
+            problem += f"; dwgread fallback failed: {e}"
+        else:
+            if info["model"] >= min_entities:
+                log.warning("%s: %s; rebuilt from dwgread JSON: %s", p.name, problem, info)
+                return str(out)
+            problem += f"; dwgread fallback found only {info['model']} model-space entities"
+    raise DwgConvertError(f"{p.name} ({dwg_version(p)}): {problem}. " + ASK_FOR_DXF)

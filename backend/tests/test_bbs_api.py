@@ -102,11 +102,20 @@ class BbsApiTests(unittest.TestCase):
         self.assertFalse(jobs.job_dir(job["id"]).exists())
 
     def test_rejects_bad_input(self):
-        self.assertEqual(self.start(name="t.dwg").status_code, 400)
+        self.assertEqual(self.start(name="t.pdf").status_code, 400)
         self.assertEqual(self.start(options={"conventions_preset": "nope"}).status_code, 422)
         self.assertEqual(self.start(options={"elements": ["roof"]}).status_code, 422)
         self.assertEqual(self.start(project_id=2).status_code, 400)     # archived
         self.assertEqual(self.start(project_id=99).status_code, 404)
+
+    def test_dwg_that_cannot_be_converted_fails_with_export_as_dxf(self):
+        from unittest import mock
+        with mock.patch("app.services.bbs.dxf.convert.dwg2dxf_binary", return_value=None):
+            r = self.start(name="t.dwg")
+        self.assertEqual(r.status_code, 201, r.text)
+        job = self.client.get(f"/api/bbs/jobs/{r.json()['id']}").json()
+        self.assertEqual(job["status"], "failed")
+        self.assertIn("export it from AutoCAD as DXF", job["error"])
 
     def test_conventions(self):
         names = {c["name"] for c in self.client.get("/api/bbs/conventions").json()}

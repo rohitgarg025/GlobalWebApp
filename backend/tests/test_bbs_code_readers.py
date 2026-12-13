@@ -161,5 +161,62 @@ class ConvertTest(unittest.TestCase):
                 ensure_dxf(q)
 
 
+class DwgReadFallbackTest(unittest.TestCase):
+    """IN2: dwg2dxf loses the drawing -> the DXF is rebuilt from `dwgread -O JSON`."""
+    DUMP = {"OBJECTS": [
+        {"object": "LAYER", "handle": [0, 1, 16], "name": "0"},
+        {"object": "LAYER", "handle": [0, 1, 99], "name": "Steel"},
+        {"object": "BLOCK_HEADER", "handle": [0, 1, 40], "name": "*Model_Space"},
+        {"object": "BLOCK_HEADER", "handle": [0, 1, 50], "name": "ARW", "base_pt": [0, 0, 0]},
+        {"entity": "LINE", "handle": [0, 2, 60], "entmode": 0, "ownerhandle": [4, 1, 50, 50], "layer": [5, 1, 16, 16],
+         "start": [0, 0, 0], "end": [1, 0, 0]},
+        {"entity": "INSERT", "handle": [0, 2, 61], "entmode": 2, "layer": [5, 1, 99, 99], "ins_pt": [5, 5, 0],
+         "scale": [2, 2, 1], "rotation": 0, "block_header": [5, 1, 50, 50]},
+        {"entity": "TEXT", "handle": [0, 2, 62], "entmode": 2, "layer": [5, 1, 99, 99], "ins_pt": [100, 200],
+         "height": 100, "text_value": "2-16# THRU", "rotation": 0},
+        {"entity": "LWPOLYLINE", "handle": [0, 2, 63], "entmode": 2, "layer": [5, 1, 99, 99], "flag": 512,
+         "points": [[0, 0], [4000, 0], [4000, 600]], "bulges": []},
+        {"entity": "DIMENSION_LINEAR", "handle": [0, 2, 64], "entmode": 2, "layer": [5, 1, 16, 16],
+         "xline1_pt": [0, 0, 0], "xline2_pt": [4000, 0, 0], "def_pt": [4000, -500, 0], "text_midpt": [2000, -500],
+         "dim_rotation": 0, "user_text": "", "act_measurement": 4000.0},
+        {"entity": "SPLINE", "handle": [0, 2, 65], "entmode": 2, "layer": [5, 1, 16, 16], "degree": 3},
+    ]}
+
+    def test_rebuilt_from_json(self):
+        import json
+        from app.services.bbs.dxf.dwgjson import json_to_dxf
+        from app.services.bbs.dxf.index import load_dxf
+        with tempfile.TemporaryDirectory() as d:
+            js, out = Path(d) / "a.json", Path(d) / "a.dxf"
+            js.write_text(json.dumps(self.DUMP))
+            info = json_to_dxf(js, out)
+            idx = load_dxf(str(out))
+        self.assertEqual((info["model"], info["blocks"]), (4, 1))
+        self.assertEqual(info["skipped"], {"SPLINE (no points)": 1})
+        self.assertEqual([t.text for t in idx.texts], ["2-16# THRU"])
+        self.assertEqual([round(x.value) for x in idx.dims], [4000])
+        self.assertIn("Steel", idx.layers)
+
+    def test_ensure_dxf_falls_back_to_dwgread(self):
+        import json, os, stat
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            dwg = d / "a.dwg"; dwg.write_bytes(b"AC1018" + b"\0" * 100)
+            empty = d / "empty.dxf"; ezdxf.new().saveas(empty)
+            (d / "dump.json").write_text(json.dumps(self.DUMP | {"OBJECTS": self.DUMP["OBJECTS"] * 1}))
+            fake2dxf = d / "dwg2dxf"; fake2dxf.write_text(f"#!/bin/sh\ncp {empty} \"$3\"\n")
+            fakeread = d / "dwgread"; fakeread.write_text(f"#!/bin/sh\ncp {d / 'dump.json'} \"$4\"\n")
+            for f in (fake2dxf, fakeread):
+                f.chmod(f.stat().st_mode | stat.S_IEXEC)
+            with mock.patch.dict(os.environ, {"BBS_DWG2DXF": str(fake2dxf), "BBS_DWGREAD": str(fakeread)}):
+                out = ensure_dxf(dwg, d / "out", min_entities=3)
+            self.assertEqual(len(list(ezdxf.readfile(out).modelspace())), 4)
+            with mock.patch.dict(os.environ, {"BBS_DWG2DXF": str(fake2dxf), "BBS_DWGREAD": str(fakeread)}):
+                with self.assertRaises(DwgConvertError) as cm:
+                    ensure_dxf(dwg, d / "out", min_entities=50)
+            self.assertIn("dwgread fallback found only 4", str(cm.exception))
+
+
 if __name__ == "__main__":
     unittest.main()

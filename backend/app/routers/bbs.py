@@ -1,6 +1,6 @@
 """Bar Bending Schedule API: upload DXF drawings for a project, get the BBS as Excel.
 
-  1. POST /api/bbs/projects/{project_id}/jobs   files[] (.dxf) + options (JSON form field) -> job
+  1. POST /api/bbs/projects/{project_id}/jobs   files[] (.dxf / .dwg) + options (JSON form field) -> job
   2. GET  /api/bbs/jobs/{job_id}                 status / progress / totals
   3. GET  /api/bbs/jobs/{job_id}/bbs.xlsx        the workbook (with its "Review Items" sheet)
      GET  /api/bbs/jobs/{job_id}/audit.zip       every Claude call of the run, for tracing a figure
@@ -66,8 +66,8 @@ async def _save(job_id: str, files: list[UploadFile]) -> list[str]:
     names = []
     for k, f in enumerate(files, 1):
         name = Path(f.filename or "").name
-        if not name.lower().endswith(".dxf"):
-            raise HTTPException(400, f"{name or 'file'}: only .dxf files (save the DWG as DXF in AutoCAD first)")
+        if not name.lower().endswith((".dxf", ".dwg")):
+            raise HTTPException(400, f"{name or 'file'}: only .dxf or .dwg drawings")
         dest = d / f"{k:02d}_{name}"
         size = 0
         with open(dest, "wb") as out:
@@ -83,7 +83,7 @@ async def _save(job_id: str, files: list[UploadFile]) -> list[str]:
 @router.post("/projects/{project_id}/jobs", status_code=201)
 async def start_job(project_id: int, files: list[UploadFile] = File(...), options: str = Form("{}"),
                     db: Session = Depends(get_db), user: AuthUser = Depends(_user)):
-    """Upload one or more DXF files (e.g. the beam/slab drawing and the column schedule) and start
+    """Upload one or more DXF or DWG files (DWG is converted on the server) (e.g. the beam/slab drawing and the column schedule) and start
     the BBS. `options` is a JSON object of `pipeline.JobOptions` (title_filter, column_band,
     elements, conventions_preset, conventions, beam_counts, …)."""
     proj = project_service.require_active_project(db, project_id)

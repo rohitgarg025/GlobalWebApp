@@ -39,9 +39,25 @@ def new_id() -> str:
     return uuid.uuid4().hex[:12]
 
 
-def input_files(job_id: str) -> list[str]:
+def input_files(job_id: str, progress=None) -> list[str]:
+    """DXF paths of the job's uploads, in upload order. DWG uploads are converted first (IN1, with the
+    dwgread fallback of IN2); a file that cannot be converted stops the job with 'export as DXF'."""
+    from .dxf.convert import ensure_dxf
     d = input_dir(job_id)
-    return sorted(str(p) for p in d.glob("*.dxf")) if d.exists() else []
+    if not d.exists():
+        return []
+    files = sorted(p for p in d.iterdir() if p.suffix.lower() in (".dxf", ".dwg"))
+    conv_dir = job_dir(job_id) / "converted"
+    out = []
+    for p in files:
+        if p.suffix.lower() == ".dwg":
+            conv_dir.mkdir(parents=True, exist_ok=True)
+            if progress:
+                progress(f"converting {p.name[3:]} from DWG", 0.01)
+            out.append(ensure_dxf(p, conv_dir))
+        else:
+            out.append(str(p))
+    return out
 
 
 def job_dict(j: BbsJob) -> dict:
@@ -89,8 +105,8 @@ def _run(job_id: str) -> None:
     finally:
         db.close()
     try:
-        res = pipeline.run(input_files(job_id), options, job_dir(job_id),
-                           lambda msg, frac: _update(job_id, message=msg, progress=round(frac, 3)))
+        prog = lambda msg, frac: _update(job_id, message=msg, progress=round(frac, 3))  # noqa: E731
+        res = pipeline.run(input_files(job_id, prog), options, job_dir(job_id), prog)
         _update(job_id, status="done", progress=1.0, message="done", result=pipeline.summarise(res, options))
     except Exception as exc:  # report, never kill the worker
         log.exception("bbs job %s failed", job_id)
