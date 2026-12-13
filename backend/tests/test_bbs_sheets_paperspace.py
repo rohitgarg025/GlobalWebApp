@@ -180,3 +180,20 @@ class LevelsTest(unittest.TestCase):
                              s("P0", "framing_plan", "GROUND FLOOR FRAMING PLAN"),
                              s("P1", "framing_plan", "FIRST FLOOR FRAMING PLAN")])
         self.assertEqual([(d.id, p.id) for d, p in pairs], [("D1", "P1")])
+
+
+class MissingReinforcementTest(unittest.TestCase):
+    """IN6: a shuttering / framing plan with no reinforcement drawing of its level names what is missing."""
+    def test_plan_without_details_of_its_level(self):
+        s = lambda i, k, t: SheetInfo(id=i, bbox=(0, 0, 1, 1), kind=k, title=t, level=t[:12])   # noqa: E731
+        sel = {"framing_plan": [s("P7", "framing_plan", "SEVENTH FLOOR FRAMING PLAN"),
+                                s("P8", "framing_plan", "EIGHTH FLOOR FRAMING PLAN"),
+                                s("PX", "framing_plan", "SHUTTERING PLAN")],
+               "beam_detail": [s("D8", "beam_detail", "EIGHTH FLOOR BEAM DETAILS")],
+               "slab_bottom_extra": [s("S7", "slab_bottom_extra", "SEVENTH FLOOR BOTTOM EXTRA REINF. PLAN")]}
+        opt = pipeline.JobOptions(elements=["beams", "slab"])
+        items = pipeline._missing_reinforcement(sel, opt, slab_on_plan=set())
+        got = sorted((r.ref, r.element) for r in items)
+        self.assertEqual(got, [("P7", "beam"), ("P8", "slab")])      # PX names no level: not judged
+        items = pipeline._missing_reinforcement(sel, opt, slab_on_plan={"P8"})
+        self.assertEqual(sorted((r.ref, r.element) for r in items), [("P7", "beam")])

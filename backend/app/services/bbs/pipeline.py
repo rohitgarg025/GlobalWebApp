@@ -163,6 +163,35 @@ def _one_issue(chosen: list[SheetInfo]) -> tuple[list[SheetInfo], list[ReviewIte
     return [s for s in chosen if s.id not in drop], review
 
 
+def _missing_reinforcement(sel: dict, opt: JobOptions, slab_on_plan: set) -> list[ReviewItem]:
+    """A framing / shuttering plan whose level has no reinforcement drawing (IN6): it still gives member
+    counts and sizes, but no steel - name the drawing that is missing. Levels the titles do not name are
+    not judged."""
+    from .dxf.levels import same_level
+    out = []
+    plans = sel.get("framing_plan", [])
+    checks = []
+    if "beams" in opt.elements:
+        checks.append(("beam", ["beam_detail"], "beam details (elevations)"))
+    if "slab" in opt.elements:
+        checks.append(("slab", ["slab_rf", "slab_bottom_extra", "slab_top_extra"], "slab reinforcement plan"))
+    missing = defaultdict(list)               # (element, what, level) -> plans
+    for p in plans:
+        for element, kinds, what in checks:
+            if element == "slab" and p.id in slab_on_plan:
+                continue                    # slab steel is drawn on this plan itself
+            others = [s for k in kinds for s in sel.get(k, [])]
+            verdict = [same_level(p.title, s.title) for s in others]
+            if any(v is True for v in verdict) or any(v is None for v in verdict) or same_level(p.title, p.title) is None:
+                continue
+            missing[(element, what, p.level or p.title)].append(p)
+    for (element, what, level), ps in missing.items():
+        out.append(ReviewItem(element=element, severity="check", ref=", ".join(p.id for p in ps),
+                              text=f"No {what} uploaded for {level} (plans {', '.join(p.id for p in ps)}): they give "
+                                   f"{element} counts and sizes only, no {element} steel. Missing drawing: {what}, {level}."))
+    return out
+
+
 def select_sheets(sheets: list[SheetInfo], opt: JobOptions) -> tuple[dict[str, list[SheetInfo]], list[ReviewItem]]:
     review: list[ReviewItem] = []
     if opt.sheet_ids:
@@ -380,6 +409,7 @@ def run(paths: list[str], opt: JobOptions, out_dir: Path, progress: Progress | N
             res.members += mems
             res.review += rv
             geo_done.add(s.id)
+        slab_geo_done = set(geo_done)
         ss = [s for s in ss if s.id not in geo_done]
         if not ss and not geo_done:
             res.review.append(ReviewItem(element="slab", severity="info", text="No slab reinforcement sheet selected"))
@@ -399,6 +429,8 @@ def run(paths: list[str], opt: JobOptions, out_dir: Path, progress: Progress | N
             for n_ in notes.other_relevant_notes:
                 res.review.append(ReviewItem(element="slab", severity="info", text=f"Drawing note: {n_}", ref=s.id))
             (out_dir / f"{s.id}_slab.json").write_text(json.dumps([b.model_dump() for b in bars], indent=1))
+
+    res.review += _missing_reinforcement(sel, opt, slab_geo_done if "slab" in opt.elements else set())
 
     # ---------------- columns
     if "columns" in opt.elements:
