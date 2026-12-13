@@ -197,3 +197,23 @@ class MissingReinforcementTest(unittest.TestCase):
         self.assertEqual(got, [("P7", "beam"), ("P8", "slab")])      # PX names no level: not judged
         items = pipeline._missing_reinforcement(sel, opt, slab_on_plan={"P8"})
         self.assertEqual(sorted((r.ref, r.element) for r in items), [("P7", "beam")])
+
+
+class SplitPlanTest(unittest.TestCase):
+    """SH7: one plan over two sheets whose views overlap is read once, over the union of both views."""
+    def _s(self, sid, x0, x1, title, kind="framing_plan"):
+        return SheetInfo(id=sid, bbox=(x0, 0, x1, 50000), kind=kind, title=title, content_sig=sid)
+
+    def test_overlapping_parts_merge(self):
+        sheets = [self._s("F1-P01", 0, 70000, "EIGHTH FLOOR FRAMING PLAN-1"),
+                  self._s("F1-P02", 63000, 130000, "EIGHTH FLOOR FRAMING PLAN-2"),
+                  self._s("F1-P03", 0, 70000, "EIGHTH FLOOR TOP EXTRA REINF. PLAN-1", "slab_top_extra"),
+                  self._s("F1-P04", 200000, 260000, "EIGHTH FLOOR TOP EXTRA REINF. PLAN-2", "slab_top_extra")]
+        sel, review = pipeline.select_sheets(sheets, pipeline.JobOptions())
+        fp = sel["framing_plan"]
+        self.assertEqual([s.id for s in fp], ["F1-P01+P02"])
+        self.assertEqual(fp[0].bbox, (0, 0, 130000, 50000))
+        self.assertEqual(fp[0].title, "EIGHTH FLOOR FRAMING PLAN")
+        self.assertTrue(any("overlapping up to 7000" in r.text for r in review))
+        # parts that do not overlap are two areas of the floor: kept apart
+        self.assertEqual(sorted(s.id for s in sel["slab_top_extra"]), ["F1-P03", "F1-P04"])

@@ -192,6 +192,60 @@ def _missing_reinforcement(sel: dict, opt: JobOptions, slab_on_plan: set) -> lis
     return out
 
 
+_PART = re.compile(r"[\s\-]*(?:\(?\s*PART\s*[-\s]*\d+\s*\)?|-\s*\d+)\s*$", re.I)
+
+
+def _merge_split_plans(chosen: list[SheetInfo]) -> tuple[list[SheetInfo], list[ReviewItem]]:
+    """One plan drawn over two (or more) sheets whose views overlap (SH7: JWC 'EIGHTH FLOOR FRAMING PLAN-1'
+    and '-2' share 3.4-8.3 m): read as one region, so every entity in the overlap is taken once. Sheets merge
+    when they are of one kind, in one file, their titles match once the part suffix is removed, and their
+    model areas overlap."""
+    review: list[ReviewItem] = []
+    groups = defaultdict(list)
+    for s in chosen:
+        base = _PART.sub("", s.title or "").strip()
+        if base and base != (s.title or "").strip():
+            groups[(s.id.split("-")[0], s.kind, base.upper())].append(s)
+    merged_ids, new = set(), []
+    for (_, _, base), ss in groups.items():
+        if len(ss) < 2:
+            continue
+        # chains of overlapping boxes
+        ss = sorted(ss, key=lambda s: (s.bbox[0], s.bbox[1]))
+        clusters: list[list[SheetInfo]] = []
+        for s in ss:
+            for c in clusters:
+                # parts of one plan carry different part numbers; equal titles are copies or other sheets
+                if all(o.title != s.title for o in c) and any(_overlap(s.bbox, o.bbox) for o in c):
+                    c.append(s)
+                    break
+            else:
+                clusters.append([s])
+        for c in clusters:
+            if len(c) < 2:
+                continue
+            box = (min(s.bbox[0] for s in c), min(s.bbox[1] for s in c), max(s.bbox[2] for s in c), max(s.bbox[3] for s in c))
+            first = c[0]
+            m = first.model_copy(update=dict(id=first.id + "+" + "+".join(s.id.split("-", 1)[1] for s in c[1:]),
+                                             bbox=box, title=_PART.sub("", first.title).strip(),
+                                             n_entities=sum(s.n_entities for s in c),
+                                             content_sig="+".join(s.content_sig for s in c)))
+            merged_ids |= {s.id for s in c}
+            new.append(m)
+            ov = max(min(a.bbox[2], b.bbox[2]) - max(a.bbox[0], b.bbox[0]) for a in c for b in c if a is not b)
+            review.append(ReviewItem(element="general", severity="info", ref=m.id,
+                                     text=f"'{m.title}': {', '.join(s.title for s in c)} ({', '.join(s.id for s in c)}) "
+                                          f"show one plan with views overlapping up to {ov:.0f} units: read once as {m.id}"))
+    out = [s for s in chosen if s.id not in merged_ids] + new
+    return out, review
+
+
+def _overlap(a, b) -> bool:
+    ox = min(a[2], b[2]) - max(a[0], b[0])
+    oy = min(a[3], b[3]) - max(a[1], b[1])
+    return ox > 0 and oy > 0.5 * min(a[3] - a[1], b[3] - b[1]) or oy > 0 and ox > 0.5 * min(a[2] - a[0], b[2] - b[0])
+
+
 def select_sheets(sheets: list[SheetInfo], opt: JobOptions) -> tuple[dict[str, list[SheetInfo]], list[ReviewItem]]:
     review: list[ReviewItem] = []
     if opt.sheet_ids:
@@ -199,6 +253,8 @@ def select_sheets(sheets: list[SheetInfo], opt: JobOptions) -> tuple[dict[str, l
         missing = set(opt.sheet_ids) - {s.id for s in chosen}
         if missing:
             review.append(ReviewItem(element="general", text=f"Requested sheets not found: {sorted(missing)}"))
+        chosen, rv_split = _merge_split_plans(chosen)
+        review += rv_split
     else:
         for s in sheets:
             if s.off_sheet:
@@ -235,6 +291,8 @@ def select_sheets(sheets: list[SheetInfo], opt: JobOptions) -> tuple[dict[str, l
                                          text=f"{len(g)} copies of {keep.drawing_no} '{keep.title}' found ({', '.join(s.id for s in g)}); "
                                               f"used {keep.id}. Pass sheet_ids to use another copy."))
         chosen = [s for s in chosen if s.id not in drop]
+        chosen, rv_split = _merge_split_plans(chosen)
+        review += rv_split
         # a numbered set 'SHEET n OF N': drop sheets of an older set with a different N
         of_rx = re.compile(r"(?:OF|TO)\s*(\d+)\)?", re.I)
         by_kind_sets = defaultdict(list)
