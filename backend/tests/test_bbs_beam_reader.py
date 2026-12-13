@@ -149,6 +149,55 @@ class BeamReaderTest(unittest.TestCase):
         self.assertEqual(beam_counts(idx, plan.bbox, lengths={"B21": 20000})["B21"]["count"], 1)
 
 
+def _frame(msp, x0, title, drg, w=90000, h=60000):
+    msp.add_lwpolyline([(x0, 0), (x0 + w, 0), (x0 + w, h), (x0, h)], close=True)
+    tx = x0 + w - 9000
+    for txt, y in (("DRAWING TITLE:", 9000), (title, 8000), ("DRG. NO.", 6000), ("DATE", 4000)):
+        msp.add_text(txt, height=250).set_placement((tx, y))
+    msp.add_text(drg, height=250).set_placement((tx + 1500, 6000))
+    msp.add_text("03.03.2026", height=250).set_placement((tx + 1500, 4000))
+
+
+class _NoClaude:
+    from app.services.bbs.llm.client import Usage
+    usage = Usage()
+
+    def __getattr__(self, k):
+        raise AssertionError(f"Claude was called ({k}) for a sheet the code reader reads")
+
+
+class WebJobTest(unittest.TestCase):
+    def test_code_read_sheet_needs_no_claude(self):
+        from app.services.bbs import pipeline
+        with tempfile.TemporaryDirectory() as d:
+            doc = ezdxf.new()
+            _layers(doc)
+            msp = doc.modelspace()
+            _frame(msp, 0, "TOC +2175 BEAM DETAILS", "SG/01")
+            for k in range(4):
+                _elevation(msp, 5000 + 12000 * k, 20000, f"B{k + 1}", 8000)
+            for k in range(20):            # enough callout text for the sheet to read as beam details
+                _text(msp, f"{k % 4 + 2}-16#", 5000 + 3000 * k, 40000)
+            _frame(msp, 100000, "TOC +2175 FRAMING PLAN", "SG/02")
+            for k in range(4):
+                y = 10000 + 8000 * k
+                msp.add_line((110000, y), (118000, y), dxfattribs={"layer": "BEAM"})
+                msp.add_line((120000, y), (128000, y), dxfattribs={"layer": "BEAM"})
+                _text(msp, f"B{k + 1}(230x600)", 110300, y + 100, "BEAM NO")
+                _text(msp, f"B{k + 1}(230x600)", 120300, y + 100, "BEAM NO")
+            for k in range(60):
+                msp.add_line((105000 + 1000 * k, 5000), (105000 + 1000 * k, 45000), dxfattribs={"layer": "GRID"})
+            path = Path(d) / "sg.dxf"
+            doc.saveas(path)
+            opt = pipeline.JobOptions(elements=["beams"], conventions_preset="radisson_site")
+            res = pipeline.run([str(path)], opt, Path(d) / "out", progress=lambda m, f: None, llm=_NoClaude())
+            self.assertEqual(sorted(m.item for m in res.members), ["B1", "B2", "B3", "B4"])
+            self.assertTrue(any("read in code" in r.text for r in res.review))
+            self.assertTrue(all(r.nos_members == 2 for m in res.members for r in m.rows))   # 2 beams per mark
+            self.assertEqual(pipeline.estimate(*pipeline.select_sheets(res.sheets, opt)[:1],
+                                               {"F1": load_dxf(str(path))}, opt)["claude_calls"], 0)
+
+
 class NotationTest(unittest.TestCase):
     def test_bar_runs(self):
         c = bar_runs("2-16# Thru.")

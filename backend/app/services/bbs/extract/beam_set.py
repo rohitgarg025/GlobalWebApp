@@ -32,8 +32,10 @@ def pair_sheets(sheets: list[SheetInfo]) -> list[tuple[SheetInfo, SheetInfo | No
     return out
 
 
-def beam_set(idx: DxfIndex, conv: Conventions, detail: SheetInfo, plan: SheetInfo | None,
-             counts_override: dict[str, int] | None = None) -> tuple[list[BBSMember], list[ReviewItem], dict]:
+def read_sheet(idx: DxfIndex, conv: Conventions, detail: SheetInfo):
+    """Elevations of one beam detail sheet, read in code. Returns (lines, review, info); info["usable"] says
+    whether the code read is good enough to stand in for the Claude reader: labels found, and at least
+    min_share of them read."""
     beams, rep = read_elevations(idx, detail.bbox, conv.layer_roles or None, cover=conv.beam_cover_mm)
     review: list[ReviewItem] = []
     ref = f"{detail.id} {detail.title}".strip()
@@ -53,16 +55,36 @@ def beam_set(idx: DxfIndex, conv: Conventions, detail: SheetInfo, plan: SheetInf
             continue
         seen[b.mark] = b
         lines.append(b.line)
+    hs = rep["hscale"]
+    odd = [b.mark for b in seen.values() if abs(b.hscale / hs - 1) > 0.02]
+    if odd:
+        review.append(ReviewItem(element="beam", ref=ref, text=f"{', '.join(odd)}: drawn at another horizontal scale "
+                                 f"than the sheet ({hs:.3f}) - lengths of these beams need checking"))
+    if abs(hs - 1) > 0.02:
+        review.append(ReviewItem(element="beam", severity="assumption", ref=ref,
+                                 text=f"Elevations not to scale horizontally: lengths scaled by {hs:.3f} from dimension values"))
+    groups = len(beams)
+    info = dict(report={k: v for k, v in rep.items() if k != "label_points"}, label_points=rep["label_points"],
+                totals={m: b.total_mm for m, b in seen.items()}, hscale=hs, groups=groups, read=len(lines),
+                usable=groups > 0 and len(lines) >= MIN_SHARE * groups)
+    return lines, review, info
+
+
+MIN_SHARE = 0.8      # share of a sheet's beam labels the code reader must read to be used in place of Claude
+
+
+def beam_set(idx: DxfIndex, conv: Conventions, detail: SheetInfo, plan: SheetInfo | None,
+             counts_override: dict[str, int] | None = None) -> tuple[list[BBSMember], list[ReviewItem], dict]:
+    lines, review, info = read_sheet(idx, conv, detail)
+    ref = f"{detail.id} {detail.title}".strip()
     counts: dict[str, int] = {}
     if plan is not None:
-        lengths = {m: b.total_mm for m, b in seen.items()}
-        bc = beam_counts(idx, plan.bbox, lengths=lengths, exclude=rep["label_points"])
+        bc = beam_counts(idx, plan.bbox, lengths=info["totals"], exclude=info["label_points"])
         counts = {m: v["count"] for m, v in bc.items()}
-        for m in seen:
+        for m in info["totals"]:
             if m in bc:
                 review.append(ReviewItem(element="beam", severity="assumption", ref=f"{plan.id} {plan.title}".strip(),
                                          text=f"{m}: {bc[m]['count']} no. from {bc[m]['labels']} plan label(s) - confirm"))
     counts.update(counts_override or {})
-    mems, rv = beam_members(lines, [], counts, conv, sheet_id=ref)
-    return mems, review + rv, dict(report={k: v for k, v in rep.items() if k != "label_points"}, counts=counts,
-                                    totals={m: b.total_mm for m, b in seen.items()})
+    mems, rv = beam_members(lines, [], counts, conv, info["hscale"], sheet_id=ref)
+    return mems, review + rv, dict(info, counts=counts)

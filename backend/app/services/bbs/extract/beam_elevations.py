@@ -144,6 +144,7 @@ class ReadBeam:
     line: BeamLineExtract | None
     notes: list[str] = field(default_factory=list)
     total_mm: float = 0.0
+    hscale: float = 1.0             # mm per model unit along the beam (from its stirrup dimensions)
 
 
 def read_elevations(idx: DxfIndex, box, roles_override: dict | None = None, cover: float = 25.0) -> tuple[list[ReadBeam], dict]:
@@ -218,7 +219,9 @@ def read_elevations(idx: DxfIndex, box, roles_override: dict | None = None, cove
         y_top = min(above) - 0.3 * lh if above else d0["y"] + 25 * lh
         bx = (lo - 0.5 * lh, d0["y"] - 0.5 * lh, hi + 0.5 * lh, y_top)
         beams.append(_read_one(g, chain, bx, ents, texts, role_of, hscale, cover, lh))
+        beams[-1].hscale = hscale
     report["read"] = sum(1 for b in beams if b.line)
+    report["hscale"] = statistics.median([b.hscale for b in beams if b.line] or [1.0])
     report["label_points"] = [(l["x"], l["y"]) for l in labels]
     return beams, report
 

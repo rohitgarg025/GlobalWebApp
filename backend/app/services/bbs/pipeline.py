@@ -28,6 +28,7 @@ from .dxf.textdump import horizontal_scale
 from .excel import write_xlsx
 from .coverage import build_coverage
 from .foundation_run import run_foundations
+from .extract.beam_set import read_sheet as code_beam_sheet
 from .extract.beams import extract_beam_sheet, find_rows
 from .extract.columns import extract_column_sheets
 from .extract.notes import read_notes
@@ -52,6 +53,9 @@ class JobOptions(BaseModel):
     conventions_preset: str = "is_code_default"
     conventions: dict = Field(default_factory=dict, description="Overrides, e.g. {'floor_height_mm': 3200, 'column_lap_d': 36}")
     beam_counts: dict[str, int] = Field(default_factory=dict, description="Override member counts, e.g. {'B22': 1}")
+    beam_reader: Literal["auto", "code", "claude"] = Field(
+        "auto", description="auto: beam elevations drawn as geometry are read in code (no Claude call) when the code "
+                            "reader reads most of a sheet, else by Claude; code / claude: always that reader")
     column_counts: dict[str, int] = Field(default_factory=dict)
     footing_counts: dict[str, int] = Field(default_factory=dict, description="Override footing counts, e.g. {'F3': 10}")
     drop_sets_older_than_days: int = 365
@@ -197,7 +201,11 @@ def select_sheets(sheets: list[SheetInfo], opt: JobOptions) -> tuple[dict[str, l
 
 def estimate(sel: dict[str, list[SheetInfo]], indexes: dict[str, DxfIndex], opt: JobOptions) -> dict:
     calls, img = 0, 0
+    conv = get_conventions(opt.conventions_preset, opt.conventions)
     for s in sel.get("beam_detail", []) if "beams" in opt.elements else []:
+        if opt.beam_reader == "code" or (opt.beam_reader == "auto"
+                                         and code_beam_sheet(indexes[s.id.split("-")[0]], conv, s)[2]["usable"]):
+            continue          # read in code: no Claude call
         n = len(find_rows(indexes[s.id.split("-")[0]], s))
         calls += n + 1
         img += 3 * n
@@ -237,9 +245,23 @@ def run(paths: list[str], opt: JobOptions, out_dir: Path, progress: Progress | N
 
     # ---------------- beams
     if "beams" in opt.elements:
+        bs = sel.get("beam_detail", [])
+        # beam elevations drawn as geometry: read in code first; their lengths also settle the plan counts
+        code_read: dict[str, tuple] = {}
+        if opt.beam_reader != "claude":
+            for s in bs:
+                lines_c, rv_c, info_c = code_beam_sheet(ix(s), conv, s)
+                if opt.beam_reader == "code" or info_c["usable"]:
+                    code_read[s.id] = (lines_c, rv_c, info_c)
+                elif info_c["groups"]:
+                    res.review.append(ReviewItem(element="beam", severity="info", ref=s.id,
+                                                 text=f"code reader read {info_c['read']} of {info_c['groups']} beam labels: "
+                                                      "sheet read by Claude instead"))
+        lengths = {m: L for v in code_read.values() for m, L in v[2]["totals"].items()}
+        not_plan = [pt for v in code_read.values() for pt in v[2]["label_points"]]
         counts: dict[str, int] = {}
         for p in sel.get("framing_plan", []):
-            for mk, v in beam_counts(ix(p), p.bbox).items():
+            for mk, v in beam_counts(ix(p), p.bbox, lengths=lengths or None, exclude=not_plan or None).items():
                 counts[mk] = counts.get(mk, 0) + v["count"]
         if not sel.get("framing_plan"):
             if sel.get("beam_detail"):
@@ -249,21 +271,29 @@ def run(paths: list[str], opt: JobOptions, out_dir: Path, progress: Progress | N
                                          text="Beam counts come from mark labels on the framing plan (end labels of one beam grouped). Confirm: "
                                               + ", ".join(f"{k}={v}" for k, v in sorted(counts.items()))))
         counts.update({k.upper().replace("-", ""): v for k, v in opt.beam_counts.items()})
-        bs = sel.get("beam_detail", [])
         rules_cache: dict = {}
         if not bs:
             res.review.append(ReviewItem(element="beam", severity="info", text="No beam detail sheet selected"))
         for k, s in enumerate(bs):
             progress(f"beams: {s.id} {s.title}", 0.15 + 0.35 * k / max(len(bs), 1))
+            ixs = ix(s)
+            if id(ixs) not in rules_cache:
+                rules_cache[id(ixs)] = stirrup_rule(ixs)
+            if s.id in code_read:
+                lines, rv_c, info_c = code_read[s.id]
+                res.review.append(ReviewItem(element="beam", severity="info", ref=s.id,
+                                             text=f"read in code (no Claude call): {info_c['read']} of {info_c['groups']} beam labels"))
+                mems, rv = beam_members(lines, [], counts, conv, info_c["hscale"], s.id, rule=rules_cache[id(ixs)])
+                res.members += mems
+                res.review += rv_c + rv
+                (out_dir / f"{s.id}_beams.json").write_text(json.dumps([l.model_dump() for l in lines], indent=1))
+                continue
             notes = read_notes(ix(s), s, llm)
             lines, issues = extract_beam_sheet(ix(s), s, llm, notes.stirrup_legend)
             hs = horizontal_scale(ix(s), s.bbox) or 1.0
             if abs(hs - 1) > 0.02:
                 res.review.append(ReviewItem(element="beam", severity="assumption", ref=s.id,
                                              text=f"Elevations not to scale horizontally: lengths scaled by {hs:.3f} from dimension values"))
-            ixs = ix(s)
-            if id(ixs) not in rules_cache:
-                rules_cache[id(ixs)] = stirrup_rule(ixs)
             rule = rules_cache[id(ixs)]
             mems, rv = beam_members(lines, notes.stirrup_legend, counts, conv, hs, s.id, rule=rule)
             res.members += mems
