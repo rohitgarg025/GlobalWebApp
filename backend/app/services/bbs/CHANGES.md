@@ -163,7 +163,7 @@ One tokenizer is shared by every reader. It returns count, dia, spacing, legs, f
 | BM3 | Multi-leg rings: report each inner ring as its own row. The inner-ring width is a preset rule (equal bays, or the site's fixed sizes: 4L = 425×550 + 145×550). | RAD, COM3 | R7 | Done (7a2f0b8): inner rings as rows; rules equal_bays / spanning_bays / fixed |
 | BM4 | Side-face bars counted per face. A preset sets them to include or report only (sites often leave them out). | RAD, JWC | R8 | Done (7a2f0b8) |
 | BM5 | Stirrups "As per Sch.": read the schedule when it is uploaded. Otherwise use the preset fallback (10 mm, 100 c/c over 2D, 200 in the middle), with every ring row flagged. | RAD, DEN | D4, R6 | Partly done (7a2f0b8): preset fallback, rows marked assumption; uploaded schedules not read |
-| BM6 | Two different elevations under one mark: a Review Item with both weights and the one used. | RAD | H5 | Done (see next commit): Review Item with both weights per member, the first elevation used |
+| BM6 | Two different elevations under one mark: a Review Item with both weights and the one used. | RAD | H5 | Done (429dcfe): Review Item with both weights per member, the first elevation used |
 | BM7 | No dimensions on an elevation: fall back to model units, and note it. | JAG | C6 | To do |
 
 ### 4. Element readers: columns and walls
