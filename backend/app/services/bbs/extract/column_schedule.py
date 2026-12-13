@@ -86,10 +86,11 @@ def ring_sets(msp) -> dict[tuple, float]:
             continue
         fb = min(frame, key=lambda p: (p[2][2] - p[2][0]) * (p[2][3] - p[2][1]))[2]
         sec = [p for p in polys if p[1] and re.search(r"RING CO", p[0]) and fb[0] <= p[2][0] and p[2][2] <= fb[2] and fb[1] <= p[2][1] and p[2][3] <= fb[3]]
-        if not sec:
-            continue
-        sb = min(sec, key=lambda p: p[2][0])[2]
+        # the section's cover outline when drawn; else the panel frame itself (CL3: 11 of 19 COM3 panels)
+        sb = min(sec, key=lambda p: p[2][0])[2] if sec else fb
         steel = [p for p in polys if p[0] == "STEEL MIN" and sb[0] - 5 <= p[2][0] and p[2][2] <= sb[2] + 5 and sb[1] - 5 <= p[2][1] and p[2][3] <= sb[3] + 5]
+        if not sec and len(steel) < 3:
+            continue
         if steel:
             out[(b, D, n)] = sum(p[3] for p in steel)
     return out

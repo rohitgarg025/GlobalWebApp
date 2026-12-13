@@ -11,7 +11,7 @@ from app.services.bbs.compute.flat_slab import drop_members, find_drops, zone_ro
 from app.services.bbs.conventions import get_conventions
 from app.services.bbs.dxf.convert import DwgConvertError, ensure_dxf
 from app.services.bbs.dxf.dimbars import associate, bar_counts, collect, parse_spec
-from app.services.bbs.extract.column_schedule import column_members, core_details, read_schedule
+from app.services.bbs.extract.column_schedule import column_members, core_details, read_schedule, ring_sets
 from app.services.bbs.site_bbs import audit, read_workbook
 
 BOX = (-10000, -10000, 30000, 30000)
@@ -96,6 +96,19 @@ class DropTest(unittest.TestCase):
 
 
 class ColumnScheduleTest(unittest.TestCase):
+    def test_ring_panel_without_cover_outline(self):
+        """CL3: a ring panel with no cover outline drawn is read from the steel inside its frame."""
+        doc = ezdxf.new(); msp = doc.modelspace()
+        msp.add_lwpolyline([(0, 0), (2000, 0), (2000, 1800), (0, 1800)], close=True, dxfattribs={"layer": "FRAMING LINE"})
+        msp.add_text("R- (230X900) FOR 18 # BAR", dxfattribs={"insert": (50, 50)})
+        msp.add_lwpolyline([(300, 400), (480, 400), (480, 1550), (300, 1550)], close=True, dxfattribs={"layer": "STEEL MIN"})
+        for y in (700, 1000, 1300):
+            msp.add_lwpolyline([(300, y), (480, y), (480, y + 50)], dxfattribs={"layer": "STEEL MIN"})
+        msp.add_lwpolyline([(3000, 400), (3500, 400), (3500, 900)], dxfattribs={"layer": "STEEL MIN"})   # outside the frame
+        got = ring_sets(msp)
+        self.assertEqual(list(got), [(230, 900, 18)])
+        self.assertAlmostEqual(got[(230, 900, 18)], 2 * (180 + 1150) + 3 * 230)
+
     def test_core_detail(self):
         """A core drawn beside its schedule column: rings (long pieces) and links (short) per row, the
         note beside the row, and the row standing for the two storey cells next to it."""
