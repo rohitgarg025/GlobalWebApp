@@ -158,7 +158,7 @@ One tokenizer is shared by every reader. It returns count, dia, spacing, legs, f
 
 | ID | Change | Seen in | Was | Status |
 | --- | --- | --- | --- | --- |
-| BM1 | A code-first beam elevation reader, with Claude only for rows it can't settle:\<br>• beam extent from the chain of stirrup or ring-zone dimensions\<br>• bars from layer roles, where a segment counts as horizontal when \|dx\| > 2\|dy\|\<br>• callouts linked to bars through leader lines\<br>• supports from column and wall lines | RAD, COM3, JWC | H2, R2 | Partly done (7a2f0b8): code reader done; rows it cannot settle go to Review Items, no Claude fallback yet |
+| BM1 | A code-first beam elevation reader, with Claude only for rows it can't settle:\<br>• beam extent from the chain of stirrup or ring-zone dimensions\<br>• bars from layer roles, where a segment counts as horizontal when \|dx\| > 2\|dy\|\<br>• callouts linked to bars through leader lines\<br>• supports from column and wall lines | RAD, COM3, JWC | H2, R2 | Partly done (7a2f0b8, 7da4d05): code reader done and used by the web job ahead of Claude; sheets it reads poorly go to the Claude reader whole, not row by row |
 | BM2 | One mark, several sections (600×825 / 600×600; 230×600 + 450×600 6L): keep a list of sections per beam, each with its own rings. When two callouts share one drawn bar, count `n − n_other` over the larger one's section. | RAD | H4, R4 | Done (7a2f0b8) |
 | BM3 | Multi-leg rings: report each inner ring as its own row. The inner-ring width is a preset rule (equal bays, or the site's fixed sizes: 4L = 425×550 + 145×550). | RAD, COM3 | R7 | Done (7a2f0b8): inner rings as rows; rules equal_bays / spanning_bays / fixed |
 | BM4 | Side-face bars counted per face. A preset sets them to include or report only (sites often leave them out). | RAD, JWC | R8 | Done (7a2f0b8) |
@@ -270,7 +270,7 @@ The work runs in five phases, and a phase ends only when its benchmark gate pass
 | Phase | Work | Gate (the phase ends only when this passes) | Status |
 | --- | --- | --- | --- |
 | 1 · Baseline | Merge the COM3 patch; add preset fields per element; site BBS import for all layouts; score benchmarks per mark | Scores recorded for BITS, RAD, COM3, Westin, Sky Port | Code done (aa28323, 5638c5a). Gate not run: needs the drawings, site workbooks and a `bench_all` manifest |
-| 2 · Input and sheets (IN, SH) | DWG, identity, paper space, frames, regions, split plans; code readers wired into the web job | Every sheet of the six projects classified; none silently dropped | In progress. DEN, JAG, JWC, RAD: 103 sheets, all titled, 3 "other" (cutout marking plans, no steel), none silent (`sheet_report.py`). COM3 and BITS not measured: drawings not uploaded yet. Code readers not yet wired into the web job |
+| 2 · Input and sheets (IN, SH) | DWG, identity, paper space, frames, regions, split plans; code readers wired into the web job | Every sheet of the six projects classified; none silently dropped | In progress. DEN, JAG, JWC, RAD: 103 sheets, all titled, 3 "other" (cutout marking plans, no steel), none silent (`sheet_report.py`). COM3 and BITS not measured: drawings not uploaded yet. Beam elevation code reader wired into the web job (7da4d05, option beam_reader); flat-slab and column-schedule code readers not yet |
 | 3 · Notation and counts (NT, PC) | One tokenizer with unit tests from all six projects; plan counts with the grid location of every member | Plan counts equal the drawing's on RAD and COM3 | To do |
 | 4 · Element readers (SL, BM, CL, RF) | Slabs and beams first (most tonnage), then columns, cores and foundations | COM3 floors and RAD roofs within 3 % per dia; BITS Part D within 2 % | To do |
 | 5 · Section readers (NR) | Retaining walls, tanks, stairs, podium and ramp, lift pits and shafts | COM3 whole building within 3 % of the site BBS | To do |
@@ -318,5 +318,8 @@ drawing-checked reference:
   with no inner rings; bars agree within 0.2 %), B2 (8 bars run the full length where the drawing
   has 2, plus 4 over the 450 section), B5 (one drawn top extra missed), B7A (2-16 extras missed).
   B30 reads 1 (one 72.7 m line with a label at each end); the reference has 2.
-- The reference should be corrected before these two count as gates.
+- The reference should be corrected before these two count as gates. Until then the manifest waives the
+  marks above with their reasons (`mark_waivers`, 6a7bd4d): Palace passes with waivers (-0.5 % on the rest);
+  Haveli is +0.3 % on the rest but fails on PB1, a real miss (two small "PB1" labels in a stair bay counted
+  as a third beam).
 

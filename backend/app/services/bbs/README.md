@@ -127,7 +127,8 @@ lists every sheet and fails if one is dropped without a review line.
 Commercial-3 results (from `Commercial3_BBS_from_drawings.xlsx`): typical floors 1-10 % under the
 site BBS, columns about 10 % under (the site's column sheets also hold the staircases), basements and
 footings 15-50 % under (podium, ramp and footing-edge steel are on drawings not read yet).
-The flat-slab and column-schedule code readers are not wired into the web job yet.
+The flat-slab and column-schedule code readers are not wired into the web job yet. The beam elevation
+reader is: with `beam_reader="auto"` (the default) a beam detail sheet it reads well skips Claude.
 
 Radisson beams from the drawings (`code_run --beams`, preset `radisson_site`, counts from the framing
 plan): Haveli LG roof 25.86 t vs 26.14 t reference (-1.1 %, 42 of 44 marks within 2 %); Palace GF roof
