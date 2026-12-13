@@ -137,7 +137,7 @@ One tokenizer is shared by every reader. It returns count, dia, spacing, legs, f
 | RF5 | Through mesh from plan notes and spec dimensions (`B/W AT BOTTOM`, `MAIN REINF. AT TOP & BOTTOM`, `#25@200 B/W AT TOP & BOTT.`), not only legend rows. | all | C8 | Partly in patch |
 | RF6 | One sheet per face and direction (bottom X, bottom Y, top X, top Y): read face and direction, then combine into one element. | BITS, JWC | C9 | To do |
 | RF7 | Extra-bar extensions: use the dimension when given, else `Ld` for ends marked `Ld`. | BITS, JAG, DEN, JWC | C5 | Partly in patch |
-| RF8 | Rotated grids (about 35°): cut mesh along the local grid direction, not drawing X / Y. | JAG | C1 | To do |
+| RF8 | Rotated grids (about 35°): cut mesh along the local grid direction, not drawing X / Y. | JAG | C1 | Partly done (f7e726e): mesh cut along the raft's own edge direction (test plan); JAG's raft edge is loose lines that do not close (RF3), so not checked there |
 | RF9 | Separate bottom and top edge legs (site: 300 fixed bottom, D − 2c top). Top bars step down into deeper zones by `D_zone − c − D_raft + 300`. | BITS | – | Partly done (5638c5a): legs per face; step-down to do |
 | RF10 | Chairs as a table by depth (depth → dia, height, number per m²) over each zone's net area. | BITS | – | To do |
 | RF11 | Combined footings: add edge legs, lift pits, stitching slabs and column starters. COM3 footings are 25 % under without them. | COM3 | – | To do |
