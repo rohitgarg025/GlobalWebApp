@@ -33,6 +33,7 @@ class SheetInfo(BaseModel):
     scale: float = 0.0                          # viewport scale (model units per paper unit), paper-space sheets
     content_sig: str = ""                       # hash of the texts inside: equal for true copies only
     off_sheet: bool = False                     # model-space drawing on no paper-space sheet (ignored, SH8)
+    view_note: str = ""                         # twisted / clipped viewport (SH2): the box is only a bounding box
     level: str = ""                             # framing level read from the title (IN5), e.g. '7th floor framing (site: 6th floor roof)'
 
 

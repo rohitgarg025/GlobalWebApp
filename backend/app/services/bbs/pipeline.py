@@ -293,6 +293,9 @@ def select_sheets(sheets: list[SheetInfo], opt: JobOptions) -> tuple[dict[str, l
         chosen = [s for s in chosen if s.id not in drop]
         chosen, rv_split = _merge_split_plans(chosen)
         review += rv_split
+        for s in chosen:
+            if s.view_note:
+                review.append(ReviewItem(element="general", severity="check", ref=s.id, text=f"{s.id} '{s.title}': {s.view_note}"))
         # a numbered set 'SHEET n OF N': drop sheets of an older set with a different N
         of_rx = re.compile(r"(?:OF|TO)\s*(\d+)\)?", re.I)
         by_kind_sets = defaultdict(list)

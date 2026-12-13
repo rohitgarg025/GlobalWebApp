@@ -300,3 +300,27 @@ class ArrowClampTest(unittest.TestCase):
         self.assertEqual(len(big), 1)
         self.assertEqual([e.dxf.xscale for e in idx.ents if e.dxftype() == "INSERT" and e.dxf.insert.x == 5000], [4000])
         self.assertTrue(render_region(idx, region, long_edge_px=400).startswith(b"\x89PNG"))
+
+
+class ViewportBoxTest(unittest.TestCase):
+    """SH2: the model box behind a viewport includes the target, the twist and a clip boundary (flagged)."""
+    def test_plain_twisted_and_clipped(self):
+        import ezdxf
+        from app.services.bbs.dxf.paperspace import model_box
+        doc = ezdxf.new()
+        ps = doc.layout("Layout1")
+        plain = ps.add_viewport(center=(200, 150), size=(400, 300), view_center_point=(10000, 5000), view_height=30000)
+        box, note = model_box(plain, doc)
+        self.assertEqual([round(v) for v in box], [-10000, -10000, 30000, 20000])
+        self.assertEqual(note, "")
+        tw = ps.add_viewport(center=(200, 150), size=(400, 300), view_center_point=(10000, 5000), view_height=30000)
+        tw.dxf.view_twist_angle = 90
+        box, note = model_box(tw, doc)
+        self.assertEqual([round(v) for v in box], [-5000, -15000, 25000, 25000])     # 40000 wide view stood on end
+        self.assertIn("twisted 90", note)
+        cl = ps.add_viewport(center=(200, 150), size=(400, 300), view_center_point=(10000, 5000), view_height=30000)
+        poly = ps.add_lwpolyline([(0, 0), (200, 0), (200, 150), (100, 300), (0, 300)], close=True)
+        cl.dxf.clipping_boundary_handle = poly.dxf.handle
+        box, note = model_box(cl, doc)
+        self.assertEqual([round(v) for v in box], [-10000, -10000, 10000, 20000])      # left half only
+        self.assertIn("clipped", note)

@@ -29,6 +29,52 @@ def viewports(doc) -> list[dict]:
     return out
 
 
+def model_box(e, doc=None) -> tuple[tuple[float, float, float, float], str]:
+    """Model box behind a viewport (SH2): view_target + view_center +/- half the view, turned by the view
+    twist, and cut to a non-rectangular clip boundary when there is one. Returns (box, note); the note says
+    when the box is only the bounding box of what the viewport shows (twisted or clipped views), so the
+    sheet is flagged instead of silently read with extra drawing."""
+    import math
+    sc = e.dxf.view_height / e.dxf.height
+    w, hh = e.dxf.width * sc, e.dxf.view_height
+    tg = e.dxf.get("view_target_point", (0, 0, 0))
+    cx, cy = e.dxf.view_center_point.x + tg[0], e.dxf.view_center_point.y + tg[1]
+    tw = math.radians(e.dxf.get("view_twist_angle", 0) or 0)
+    pc = e.dxf.center
+    notes = []
+
+    def to_model(px, py):
+        # paper offset from the viewport centre -> model, turned back by the twist
+        dx, dy = (px - pc.x) * sc, (py - pc.y) * sc
+        ct, st = math.cos(-tw), math.sin(-tw)
+        return cx + dx * ct - dy * st, cy + dx * st + dy * ct
+
+    pts = [to_model(pc.x + sx * e.dxf.width / 2, pc.y + sy * e.dxf.height / 2) for sx in (-1, 1) for sy in (-1, 1)]
+    if abs(tw) > 1e-6:
+        notes.append(f"view twisted {math.degrees(tw):.1f} deg")
+    hnd = e.dxf.get("clipping_boundary_handle", "0")
+    if doc is not None and hnd not in ("0", "", None):
+        try:
+            clip = doc.entitydb.get(hnd)
+            cp = [tuple(p)[:2] for p in clip.get_points("xy")] if clip.dxftype() == "LWPOLYLINE" else \
+                 [tuple(v.dxf.location)[:2] for v in clip.vertices] if clip.dxftype() == "POLYLINE" else []
+            if cp:
+                mp = [to_model(*p) for p in cp]
+                xs, ys = [p[0] for p in mp], [p[1] for p in mp]
+                full = (min(p[0] for p in pts), min(p[1] for p in pts), max(p[0] for p in pts), max(p[1] for p in pts))
+                pts = [(max(min(xs), full[0]), max(min(ys), full[1])), (min(max(xs), full[2]), min(max(ys), full[3]))]
+                notes.append("clipped to a non-rectangular boundary")
+        except Exception:  # an unreadable clip boundary: keep the full view, say so
+            notes.append("clip boundary could not be read: full view used")
+    xs, ys = [p[0] for p in pts], [p[1] for p in pts]
+    box = (min(xs), min(ys), max(xs), max(ys))
+    if w and abs(tw) < 1e-6 and not notes:
+        box = (cx - w / 2, cy - hh / 2, cx + w / 2, cy + hh / 2)
+    note = ("; ".join(notes) + ": the model box is the bounding box of the view and can hold drawing the sheet "
+            "does not show - check the counts on this sheet") if notes else ""
+    return box, note
+
+
 def _inbox(p, b):
     return b[0] <= p[0] <= b[2] and b[1] <= p[1] <= b[3]
 
@@ -196,14 +242,11 @@ def paper_sheets(idx, max_scale: float = 1000) -> list:
             sc = e.dxf.view_height / e.dxf.height
             if sc > max_scale:
                 continue
-            w, hh = e.dxf.width * sc, e.dxf.view_height
-            tg = e.dxf.get("view_target_point", (0, 0, 0))
-            cx, cy = e.dxf.view_center_point.x + tg[0], e.dxf.view_center_point.y + tg[1]
-            box = (cx - w / 2, cy - hh / 2, cx + w / 2, cy + hh / 2)
+            box, note = model_box(e, doc)
             if any(all(abs(a - b) < 50 for a, b in zip(box, v["box"])) for v in vps):
                 continue
             c, pw, ph = e.dxf.center, e.dxf.width, e.dxf.height
-            vps.append(dict(box=box, ps=(c.x - pw / 2, c.y - ph / 2, c.x + pw / 2, c.y + ph / 2), scale=sc))
+            vps.append(dict(box=box, ps=(c.x - pw / 2, c.y - ph / 2, c.x + pw / 2, c.y + ph / 2), scale=sc, note=note))
         if not vps:
             continue
         T = _layout_texts(lay)
@@ -227,5 +270,5 @@ def paper_sheets(idx, max_scale: float = 1000) -> list:
             th = sorted(t.height for t in texts if t.height > 0)
             out.append(SheetInfo(id=f"P{len(out) + 1:02d}", bbox=v["box"], kind=kind, kind_source=src,
                                  n_entities=idx.count_in(*v["box"]), text_height=th[len(th) // 2] if th else 0.0,
-                                 layout=lay.name, scale=round(v["scale"], 1), **info))
+                                 layout=lay.name, scale=round(v["scale"], 1), view_note=v["note"], **info))
     return out
