@@ -129,6 +129,12 @@ def score_marks(run: dict[str, dict], ref: dict[str, dict], tol_pct: float = 2.0
     summ = dict(within=0, outside=0, missing=[], extra=[], worst=[], waived={})
     for k in sorted(set(ref) | set(run), key=lambda x: (len(x), x)):
         r, g = ref.get(k), run.get(k)
+        if k in waivers and (r is None or g is None):
+            summ["waived"][k] = dict(ref_kg=r["kg"] if r else 0.0, run_kg=g["kg"] if g else 0.0, reason=waivers[k])
+            side = "not in the reference" if r is None else "not in the run"
+            lines.append(f"{k:12}{(r or {}).get('nos', '-')!s:>8}{(g or {}).get('nos', '-')!s:>8}"
+                         f"{(r or {}).get('kg', 0.0):10.1f}{(g or {}).get('kg', 0.0):10.1f}{'':>8}  {side}; waived: {waivers[k]}")
+            continue
         if r is None:
             summ["extra"].append(k)
             lines.append(f"{k:12}{'-':>8}{g['nos']:8g}{'-':>10}{g['kg']:10.1f}{'':>8}  not in the reference")

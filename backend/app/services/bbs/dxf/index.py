@@ -91,7 +91,7 @@ class DxfIndex:
 def _text_of(e) -> tuple[str, float, float, float, float] | None:
     t = e.dxftype()
     try:
-        if t == "TEXT" or t == "ATTRIB":
+        if t in ("TEXT", "ATTRIB", "ATTDEF"):
             p = e.dxf.align_point if e.dxf.get("halign", 0) and e.dxf.hasattr("align_point") else e.dxf.insert
             return e.dxf.text, p[0], p[1], e.dxf.get("height", 0) or 0, e.dxf.get("rotation", 0) or 0
         if t == "MTEXT":
@@ -215,6 +215,14 @@ def load_dxf(path: str, expand_block_text: bool = True, max_block_entities: int 
             r = _text_of(e)
             if r and clean_text(r[0]):
                 idx.texts.append(TextItem(e.dxf.layer, r[1], r[2], clean_text(r[0]), r[3], r[4], t))
+        elif t == "ATTDEF":
+            # NT9: attribute definitions left in model space show as text (RAD slab tags 'S5', thickness '150'):
+            # the default value, or the tag when the value is empty, as AutoCAD displays it
+            r = _text_of(e)
+            if r:
+                val = clean_text(r[0]) or clean_text(e.dxf.get("tag", ""))
+                if val:
+                    idx.texts.append(TextItem(e.dxf.layer, r[1], r[2], val, r[3], r[4], "ATTDEF"))
         elif t == "DIMENSION":
             d = _dim_of(e)
             if d:

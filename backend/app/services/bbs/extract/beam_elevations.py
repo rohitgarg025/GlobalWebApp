@@ -26,7 +26,7 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 
 from ..dxf.index import DxfIndex, clean_text
-from ..dxf.notation import Callout, bar_runs, parse, stirrup
+from ..dxf.notation import Callout, bar_runs, member_mark, parse, stirrup
 from ..models import BeamBar, BeamLineExtract, BeamSpan, StirrupZone
 
 DEFAULT_ROLES = {
@@ -38,8 +38,11 @@ DEFAULT_ROLES = {
     "support": r"^(COLUMN|COLUMNS|RCC\s*WALL|WALL|SHEAR\s*WALL)$",
     "cross_beam": r"CRO+S+E?\s*BEAM",
 }
-LABEL = re.compile(r"^(?:%%U)?\s*([A-Z]{0,3}B)\s*-?\s*(\d{1,3}[A-Z]{0,2})\s*((?:[\(\[]\s*\d{2,4}\s*[X*]\s*\*?\s*\d{2,4}\s*[\)\]]\s*)+)(.*)$", re.I)
-SIZE = re.compile(r"(\d{2,4})\s*[X*]\s*\*?\s*(\d{2,4})", re.I)
+def _label(text: str):
+    """An elevation label: a beam mark with its section size(s) in brackets ('B21(230X600)',
+    'B6(600X825)(600X600)'), read by the shared mark parser (NT10). Sizes 'AS/SECTION' are not elevations."""
+    mk = member_mark(clean_text(text))
+    return mk if mk and mk.sizes and mk.bracketed and all(d for _, d in mk.sizes) else None
 
 
 @dataclass
@@ -160,10 +163,9 @@ def read_elevations(idx: DxfIndex, box, roles_override: dict | None = None, cove
     # ---------------------------------------------------------------- labels and their stirrup chains
     labels = []
     for t in texts:
-        m = LABEL.match(clean_text(t.text))
-        if m:
-            secs = [(int(a), int(b)) for a, b in SIZE.findall(m.group(3))]
-            labels.append(dict(mark=(m.group(1) + m.group(2)).upper(), secs=secs, x=t.x, y=t.y, h=t.height or h, text=t.text))
+        mk = _label(t.text)
+        if mk:
+            labels.append(dict(mark=mk.key, secs=[(b, d) for b, d in mk.sizes], x=t.x, y=t.y, h=t.height or h, text=t.text))
     ring_dims = []
     for d in dims:
         st = stirrup(d.text)
@@ -321,7 +323,7 @@ def _read_one(g, chain, bx, ents, texts, role_of, hscale, cover, lh) -> ReadBeam
         if c and t.x > x_hi:
             notes.append(f"'{c.text}' starts past the beam's end (x={t.x:.0f}): belongs to the next part - not taken off")
             continue
-        if c and not LABEL.match(clean_text(t.text)):
+        if c and not _label(t.text):
             calls.append(dict(c=c, x=t.x, y=t.y, h=t.height or lh, bar=None))
 
     def linked_piece(cl):

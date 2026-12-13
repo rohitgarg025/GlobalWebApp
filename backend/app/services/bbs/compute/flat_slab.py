@@ -11,7 +11,7 @@ import re
 
 from ..conventions import Conventions
 from ..dxf.dimbars import associate, bar_counts, clean, collect, parse_spec
-from ..dxf.notation import beam_callout, parse
+from ..dxf.notation import beam_callout, member_mark, parse
 from ..dxf.paperspace import floor_sets
 from ..models import BBSMember, BBSRow, ReviewItem
 
@@ -117,16 +117,17 @@ def drop_members(caps, conv: Conventions, sheet_id: str) -> list[BBSMember]:
 
 
 # ------------------------------------------------------------------ beams (elevations, read by code)
-LABEL = re.compile(r"^(?:S\.?B|B|SB|LB|RB)\s*-?\s*(\d{1,3}[A-Z]{0,2})\s*[\(\[\{]\s*(\d{2,4})\s*X\s*(?:(\d{2,4})|AS\s*/?\s*SECTION)\s*[\)\]\}]?$", re.I)
+# beam labels: dxf/notation.member_mark (NT10); 'AS/SECTION' depth taken as 600
 
 
 def beam_members_code(msp, box, conv: Conventions, sheet_id: str) -> tuple[list[BBSMember], list[str]]:
     T = _texts(msp, box)
     labels = []
     for x, y, s in T:
-        m = LABEL.match(s.replace(" ", "").upper())
-        if m:
-            labels.append(dict(x=x, y=y, mark="B-" + m.group(1), b=int(m.group(2)), D=int(m.group(3) or 600)))
+        mk = member_mark(s)
+        if mk and mk.sizes and mk.prefix in ("B", "SB", "LB", "RB"):
+            b, D = mk.sizes[0]
+            labels.append(dict(x=x, y=y, mark="B-" + mk.number, b=b, D=D or 600))
     zones = []
     for e in msp:
         if e.dxftype() != "DIMENSION":

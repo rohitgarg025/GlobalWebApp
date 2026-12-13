@@ -104,3 +104,23 @@ class NotBars(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class MemberMarks(unittest.TestCase):                                                               # NT10, PC1
+    def test_every_label_form(self):
+        from app.services.bbs.dxf.notation import member_marks
+        cases = {
+            "B19(450X600)": [("B19", [(450, 600)])], "B3[450X600]": [("B3", [(450, 600)])],         # RAD, older sets
+            "B-12AA(900XAS/SECTION)": [("B12AA", [(900, None)])],                                    # JWC
+            "B-12AA{900XAS/SECTION}": [("B12AA", [(900, None)])],
+            "B-9A 230X800 200MM INV.": [("B9A", [(230, 800)])],                                       # JWC plan
+            "S.B-9A 230X600": [("SB9A", [(230, 600)])], "SB-9AA(230X600)": [("SB9AA", [(230, 600)])],  # JAG, JWC
+            "PB9": [("PB9", [])], "(B3)": [("B3", [])], "%%UB21(230X600)": [("B21", [(230, 600)])],
+            "B9(230X600) MIRROR": [("B9", [(230, 600)])], "PB1 (TYP.)": [("PB1", [])],                # RAD
+            "B9/B9A(230X600)": [("B9", [(230, 600)]), ("B9A", [(230, 600)])],                          # RAD Palace
+            "B6(600X825)(600X600)": [("B6", [(600, 825), (600, 600)])],
+        }
+        for text, want in cases.items():
+            self.assertEqual([(m.key, m.sizes) for m in member_marks(text)], want, text)
+        for text in ("PB 230X450", "BEAM (230X800) 200 MM INV.", "B9 IS SAME", "C-12", "BASEMENT #2", "B21 THRU"):
+            self.assertEqual(member_marks(text), [], text)

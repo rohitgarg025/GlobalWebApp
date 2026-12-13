@@ -175,6 +175,11 @@ class BenchmarkTest(unittest.TestCase):
             self.assertEqual((summ["within"], summ["outside"]), (1, 0))
             self.assertEqual(summ["waived"]["PB5"]["reason"], "plan shows 2")
             self.assertIn("waived: plan shows 2", text)
+            # a mark the reference lacks altogether can be waived too: its run kg leaves the adjusted total
+            text, summ = score_marks(run, ref, waivers={"B7A": "not drawn"})
+            self.assertEqual(summ["missing"], [])
+            self.assertEqual(summ["waived"]["B7A"]["run_kg"], 0.0)
+            self.assertIn("not in the run; waived: not drawn", text)
 
     def test_bench_all_scores_records_and_skips(self):
         with tempfile.TemporaryDirectory() as d:

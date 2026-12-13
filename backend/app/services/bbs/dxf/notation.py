@@ -249,3 +249,55 @@ def stirrup(text: str) -> dict | None:
     if s is None:
         return None
     return dict(legs=s.legs, dia=s.dia, spacing=s.spacing, per_schedule=s.per_schedule or bool(re.search(r"AS\s*PER\s*SCH", n.norm)))
+
+
+# ----------------------------------------------------------------------------- member marks (NT10)
+@dataclass
+class Mark:
+    prefix: str                       # B, PB, SB (S.B), RB, TB, LB, CB, GB, FB, PLB
+    number: str                       # '12', '9A', '12AA'
+    sizes: list[tuple[int, int | None]] = field(default_factory=list)   # (b, D); D None = 'AS/SECTION'
+    bracketed: bool = False           # size written in (), [] or {}
+    note: str = ""                    # MIRROR, TYP., '200MM INV.'
+    text: str = ""
+
+    @property
+    def key(self) -> str:
+        return f"{self.prefix}{self.number}"
+
+
+_MK_PREFIX = r"(?:S\s*\.?\s*B|PLB|[PRTLCGF]B|B)"
+_MK_ONE = r"(" + _MK_PREFIX + r")\s*[-.]?\s*(\d{1,3}(?!\d)[A-Z]{0,2})"
+_MK_SIZE = r"(\d{2,4})\s*[X×*]\s*\*?\s*(?:(\d{2,4})|AS\s*/?\s*(?:SECTION|SEC\.?|PLAN))"
+_MK_NOTE = (r"(MIRROR(?:ED)?|\(?\s*MIRROR\s*\)?|\(?\s*TYP(?:ICAL)?\.?\s*\)?|\d{2,4}\s*MM\s*(?:INV|DROP|SUNK)\.?|"
+            r"(?:INV|DROP|SUNK)\.?\s*\d{2,4}\s*(?:MM)?)")
+_MARK_RX = re.compile(
+    r"^[\(\[\{]?\s*(?P<marks>" + _MK_ONE + r"(?:\s*/\s*" + _MK_ONE + r")*)\s*[\)\]\}]?"
+    r"(?P<sizes>(?:\s*[\(\[\{]?\s*" + _MK_SIZE + r"\s*[\)\]\}]?)*)"
+    r"\s*(?P<note>" + _MK_NOTE + r")?\s*$")
+_MK_ONE_RX = re.compile(_MK_ONE)
+_MK_SIZE_RX = re.compile(_MK_SIZE)
+
+
+def member_marks(text: str) -> list[Mark]:
+    """Beam marks of a label in every form seen (NT10): 'B19(450X600)', 'B3[450X600]', 'B-12AA{900XAS/SECTION}',
+    'B-9A 230X800 200MM INV.', 'S.B-9A 230X600', 'SB-9AA(230X600)', 'PB9', '(B3)', 'B9(230X600) MIRROR',
+    'B9/B9A(230X600)' (two marks, one size), '%%UB21(230X600)', '✳B5'. [] when the text is not a mark label."""
+    t = re.sub(r"%%[UuOo]|[✳]", "", text or "").strip().strip("*").strip().upper()
+    m = _MARK_RX.match(t)
+    if not m:
+        return []
+    sizes_txt = m.group("sizes") or ""
+    sizes = [(int(b), int(d) if d else None) for b, d in _MK_SIZE_RX.findall(sizes_txt)]
+    bracketed = bool(re.search(r"[\(\[\{]", sizes_txt))
+    note = re.sub(r"\s+", " ", (m.group("note") or "").strip("() "))
+    out = []
+    for p, n in _MK_ONE_RX.findall(m.group("marks")):
+        out.append(Mark(prefix=re.sub(r"[\s.]", "", p), number=n, sizes=sizes, bracketed=bracketed, note=note, text=text or ""))
+    return out
+
+
+def member_mark(text: str) -> Mark | None:
+    """The first mark of a label, or None."""
+    ms = member_marks(text)
+    return ms[0] if ms else None

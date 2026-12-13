@@ -97,10 +97,7 @@ class CoverageProducedTests(unittest.TestCase):
 
 class BeamMarkTests(unittest.TestCase):
     def test_marks_with_sizes_in_any_brackets(self):
-        from app.services.bbs.dxf.plan_counts import BEAM_MARK
-        from app.services.bbs.extract.beams import MARK_LABEL
-        for t in ("B3[450X600]", "B19(450X600)", "LB8[230x775]", "B12A", "B3 (450 x 600)"):
-            self.assertTrue(MARK_LABEL.match(t), t)
-        for t in ("B19(450X600)", "B3[450X600]", "B12"):
-            self.assertTrue(BEAM_MARK.match(t), t)
-        self.assertEqual(BEAM_MARK.match("B19(450X600)").group(2), "19")
+        from app.services.bbs.dxf.notation import member_marks
+        for t in ("B3[450X600]", "B19(450X600)", "LB8[230x775]", "B12A", "B3 (450 x 600)", "B12"):
+            self.assertTrue(member_marks(t), t)
+        self.assertEqual(member_marks("B19(450X600)")[0].number, "19")

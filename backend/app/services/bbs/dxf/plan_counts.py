@@ -15,10 +15,10 @@ import re
 from collections import defaultdict
 
 from .index import DxfIndex
+from .notation import member_marks
 from .regions import plan_regions
 
-# a mark alone, or with its size attached: B19(450X600), B3[450X600]
-BEAM_MARK = re.compile(r"^\(?\s*(B|RB|PB|TB|LB|CB|GB|FB|PLB)\s*-?\s*(\d{1,3}[A-Z]?)\s*\)?\s*(?:[\(\[]\s*\d{2,4}\s*[Xx×*]\s*\d{2,4}\s*[\)\]])?\s*(?:MIRROR(?:ED)?|\(?TYP\.?\)?|TYPICAL|\(?MIRROR\)?)?$", re.I)
+# beam marks: dxf/notation.member_marks reads every label form (NT10)
 # C-12, SC3, SW-1 ... and grid-style marks used by some consultants: A-13, B-2, PA-10, PB-6.
 # Not F/S/B-beam prefixes that mean footings, slabs or beams on other plans (column layouts only).
 COL_MARK = re.compile(r"^(C|SC|SW|CW|P|A|B|PA|PB|PC|PD|CA|CB)\s*-?\s*(\d{1,3}[A-Z]?)$", re.I)
@@ -85,11 +85,11 @@ def beam_counts(idx: DxfIndex, region, axis_tol: float = 1500.0,
     overlaps the plan's)."""
     labels = defaultdict(list)
     for t in idx.texts_in(*region):
-        m = BEAM_MARK.match(t.text.strip())
-        if m and exclude and any(abs(t.x - x) < 1 and abs(t.y - y) < 1 for x, y in exclude):
+        mks = member_marks(t.text)
+        if mks and exclude and any(abs(t.x - x) < 1 and abs(t.y - y) < 1 for x, y in exclude):
             continue
-        if m:
-            labels[norm_mark(m.group(1), m.group(2))].append(t)
+        for mk in mks:                          # 'B9/B9A(230X600)': one label for two marks
+            labels[mk.key].append(t)
     hor, ver = _beam_lines(idx, region)
     regions = plan_regions(idx, region)
     every = [(mk, t) for mk, ts in labels.items() for t in ts]

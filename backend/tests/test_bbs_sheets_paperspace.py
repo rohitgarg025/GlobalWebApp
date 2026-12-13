@@ -324,3 +324,21 @@ class ViewportBoxTest(unittest.TestCase):
         box, note = model_box(cl, doc)
         self.assertEqual([round(v) for v in box], [-10000, -10000, 10000, 20000])      # left half only
         self.assertIn("clipped", note)
+
+
+class AttdefTextTest(unittest.TestCase):
+    """NT9: orphan ATTDEFs in model space are text; the tag stands in for an empty value."""
+    def test_tags_indexed(self):
+        import tempfile, os, ezdxf
+        from app.services.bbs.dxf.index import load_dxf
+        doc = ezdxf.new()
+        msp = doc.modelspace()
+        msp.add_attdef("S5", (1000, 2000), text="", dxfattribs={"layer": "Slab Text", "height": 150})
+        msp.add_attdef("150", (1000, 1700), text="", dxfattribs={"layer": "Slab Text", "height": 150})
+        msp.add_attdef("TAG", (0, 0), text="S7", dxfattribs={"layer": "Slab Text", "height": 150})
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "a.dxf")
+            doc.saveas(p)
+            idx = load_dxf(p)
+        self.assertEqual(sorted((t.text, t.source) for t in idx.texts), [("150", "ATTDEF"), ("S5", "ATTDEF"), ("S7", "ATTDEF")])
+        self.assertEqual([round(t.y) for t in idx.texts if t.text == "S5"], [2000])
