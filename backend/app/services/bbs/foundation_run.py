@@ -64,7 +64,7 @@ def run_foundations(sel, ix, llm, opt, conv: Conventions, res: BBSResult, out_di
     # ---------------- raft geometry (from the through-mesh plan)
     geo, ms = None, (mesh_sheets[0] if mesh_sheets else None)
     if ms:
-        geo = O.raft_outline(ix(ms), ms.bbox)
+        geo = O.raft_outline(ix(ms), ms.bbox, conv.raft_min_area_m2)
         rv += [ReviewItem(element="raft", severity="assumption", text=t, ref=ms.id) for t in geo.notes]
 
     if "raft" in els:
@@ -78,9 +78,15 @@ def run_foundations(sel, ix, llm, opt, conv: Conventions, res: BBSResult, out_di
                 if mesh:
                     rv.append(ReviewItem(element="raft", severity="assumption", ref=ms.id,
                                          text="Mesh legend read from the notes: " + ", ".join(f"{k[0]} {k[1]}: {v[0]}@{v[1]} {v[2]}" for k, v in mesh.items())))
-            mems, r = raft_members(geo.outline, geo.pits, mesh, conv, depth, ms.id)
-            res.members += mems
-            rv += r
+            outlines = geo.outlines or [geo.outline]
+            for k, outline in enumerate(outlines):      # RF1: a plan can carry several rafts
+                pits = [p for p in geo.pits if outline is not None and outline.contains(p.centroid)]
+                mems, r = raft_members(outline, pits, mesh, conv, depth, ms.id)
+                if len(outlines) > 1:
+                    for m_ in mems:
+                        m_.item = f"Raft {k + 1} of {len(outlines)}: {m_.item}"
+                res.members += mems
+                rv += r
         for s in te_sheets + be_sheets:
             progress(f"raft extras: {s.id} {s.title}", 0.85)
             skip = []

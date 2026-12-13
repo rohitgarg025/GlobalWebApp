@@ -110,6 +110,7 @@ class Conventions(BaseModel):
 
     # Foundations (raft, pedestals = coded extra zones / drops under columns, footings, pit walls)
     foundation_cover_mm: float = 50
+    raft_min_area_m2: float = 200              # RF2: a foundation outline this large holding 2+ columns is a raft
     raft_lap_d: float = 50                     # laps over stock length in raft / pit / footing bars
     raft_edge_leg: Literal["depth", "fixed"] = "depth"   # depth: leg = D - 2c at a raft edge
     raft_edge_leg_mm: float = 415              # leg when raft_edge_leg = fixed (also the fallback if D is unknown)

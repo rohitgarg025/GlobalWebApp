@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import math
 import re
+from collections import Counter
 from dataclasses import dataclass, field
 
 from shapely.affinity import translate
@@ -40,6 +41,8 @@ class RaftGeometry:
     outline_layer: str = ""
     pits: list[Polygon] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
+    outlines: list[Polygon] = field(default_factory=list)    # every raft on the plan (outline = the largest)
+    footings: list[Polygon] = field(default_factory=list)    # footings / combined footings in the same layout
 
 
 def _in(box, b) -> bool:
@@ -91,21 +94,96 @@ def hatch_polygons(e) -> list[Polygon]:
     return out
 
 
-def raft_outline(idx: DxfIndex, box) -> RaftGeometry:
-    """The raft: the largest closed shape on a foundation-like layer, else the largest closed
-    shape that is not a title block, plot line or the sheet border."""
+DOTTED = re.compile(r"DOT|DASH|HIDDEN|DOTE|CENT", re.I)
+HELD_LAYER = re.compile(r"COL|PED|PEDESTAL|PIER", re.I)             # what a raft holds, never a raft itself
+HOLDS = re.compile(r"^(?:[A-Z]{1,3})\s*-?\s*\d{1,3}[A-Z]?$")      # a column / footing / pedestal mark
+
+
+def _dotted_layers(idx: DxfIndex, layers) -> set[str]:
+    out = set()
+    for l in layers:
+        lt = ""
+        try:
+            if idx.doc is not None and idx.doc.layers.has_entry(l):
+                lt = idx.doc.layers.get(l).dxf.linetype or ""
+        except Exception:      # noqa: BLE001 - a broken layer table only loses this hint
+            lt = ""
+        if DOTTED.search(l) or DOTTED.search(lt):
+            out.add(l)
+    return out
+
+
+def raft_outline(idx: DxfIndex, box, raft_min_area_m2: float = 200.0) -> RaftGeometry:
+    """The raft: chosen by what a shape holds, not by its size (RF1). Candidates are closed shapes that
+    are not title blocks, plot lines, dimensions or the sheet border, and not drawn dotted or dashed
+    (the building line above is). A candidate holds a foundation when column / footing marks or other
+    closed shapes (columns, pedestals) lie inside it. Shapes on a foundation-named layer come first.
+    Every outermost candidate that holds a foundation is a raft (a plan can carry several); `outline`
+    is the largest. An outline much smaller than the area the plan's marks spread over is flagged.
+    RF2: each outline is classed by its size and the columns it holds: `raft_min_area_m2` or more with
+    two or more columns = raft; one column = footing; else combined footing. Only rafts are returned
+    as outlines; footings are listed."""
     polys = closed_polygons(idx, box, lenient_layers=PIT_LAYER)
     sheet_area = (box[2] - box[0]) * (box[3] - box[1])
-    named = [(l, g) for l, g in polys if OUTLINE_LAYER.search(l) and g.area < 0.7 * sheet_area]
+    dotted = _dotted_layers(idx, {l for l, _ in polys})
+    marks = [(t.x, t.y) for t in idx.texts_in(*box) if HOLDS.match(t.text.strip())]
     geo = RaftGeometry(outline=None)
-    if named:
-        geo.outline_layer, geo.outline = max(named, key=lambda t: t[1].area)
-    else:
-        rest = [(l, g) for l, g in polys if not NOT_OUTLINE_LAYER.search(l) and g.area < 0.5 * sheet_area]
-        if rest:
-            geo.outline_layer, geo.outline = max(rest, key=lambda t: t[1].area)
-            geo.notes.append(f"Raft outline taken as the largest closed shape (layer '{geo.outline_layer}'): "
-                             f"{geo.outline.area / 1e6:.1f} m2 - confirm")
+
+    def holds(g: Polygon) -> int:
+        n = sum(1 for x, y in marks if g.contains(Point(x, y)))
+        n += sum(1 for _, q in polys if q.area < 0.2 * g.area and g.contains(q.centroid))
+        return n
+
+    def pick(cands, least=1):
+        cands = [(l, g) for l, g in cands if holds(g) >= least]
+        cands.sort(key=lambda t: -t[1].area)
+        keep = []
+        for l, g in cands:
+            if not any(k.buffer(10).contains(g) for _, k in keep):
+                keep.append((l, g))
+        return keep
+
+    plain = [(l, g) for l, g in polys if l not in dotted and not NOT_OUTLINE_LAYER.search(l) and not PIT_LAYER.search(l)
+             and not HELD_LAYER.search(l)]
+    named = pick([(l, g) for l, g in plain if OUTLINE_LAYER.search(l) and g.area < 0.7 * sheet_area])
+    chosen = named or pick([(l, g) for l, g in plain if g.area < 0.5 * sheet_area], least=3)
+    if chosen:
+        from .plan_counts import COL_MARK
+        cols = [(t.x, t.y) for t in idx.texts_in(*box) if COL_MARK.match(t.text.strip())]
+        kinds = []
+        for _, g in chosen:
+            n = sum(1 for x, y in cols if g.contains(Point(x, y)))
+            kinds.append("raft" if g.area >= raft_min_area_m2 * 1e6 and n >= 2 else ("footing" if n <= 1 else "combined footing"))
+        foot = [(k, g) for k, (_, g) in zip(kinds, chosen) if k != "raft"]
+        if foot:
+            c = Counter(k for k, _ in foot)
+            geo.notes.append("Foundation outlines that are not rafts (by the marks they hold): "
+                             + ", ".join(f"{v} {k}{'s' if v > 1 else ''}" for k, v in c.items())
+                             + " - taken off as footings, not as raft mesh")
+            geo.footings = [g for _, g in foot]
+        chosen = [c_ for k, c_ in zip(kinds, chosen) if k == "raft"]
+    if not chosen and not geo.footings:
+        big = [g for l, g in polys if l in dotted and g.area < 0.7 * sheet_area]
+        if big:
+            geo.notes.append(f"Only a dotted / dashed outline ({max(g.area for g in big) / 1e6:.0f} m2) encloses the plan: "
+                             "taken as the building line, not as a raft")
+        return geo
+    if not chosen:
+        return geo
+    geo.outlines = [g for _, g in chosen]
+    geo.outline_layer, geo.outline = chosen[0]
+    if not named:
+        geo.notes.append(f"Raft outline taken as the closed shape holding the foundation (layer '{geo.outline_layer}'): "
+                         f"{geo.outline.area / 1e6:.1f} m2 - confirm")
+    if len(chosen) > 1:
+        geo.notes.append(f"{len(chosen)} separate outlines hold foundations: " + ", ".join(f"{g.area / 1e6:.1f} m2" for _, g in chosen))
+    if len(marks) >= 4:
+        from shapely.geometry import MultiPoint
+        spread = MultiPoint(marks).convex_hull.area
+        total = sum(g.area for _, g in chosen)
+        if spread > 0 and total < 0.2 * spread:
+            geo.notes.append(f"The outline(s) cover {total / 1e6:.0f} m2 while the plan's marks spread over {spread / 1e6:.0f} m2: "
+                             "isolated footings, or outlines not drawn closed - check")
     if geo.outline is None:
         return geo
     # lift pits / sumps / openings: closed shapes on pit-like layers inside the raft; keep the

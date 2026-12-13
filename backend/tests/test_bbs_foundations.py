@@ -262,3 +262,31 @@ class SkyPortCalibrationTests(unittest.TestCase):
         mems, rv = wall_members([(w, "S1")], SITE)
         self.assertEqual(mems, [])
         self.assertTrue(any("size not read" in r.text for r in rv))
+
+
+class OutlineByContentTests(unittest.TestCase):
+    def test_rafts_footings_and_building_line(self):
+        """RF1 / RF2: outlines are chosen by what they hold; a dotted building line is never the raft; two
+        rafts are both kept; a small outline round one column is a footing."""
+        from app.services.bbs.dxf import outline as O
+        from app.services.bbs.dxf.index import load_dxf
+        with tempfile.TemporaryDirectory() as d:
+            doc = ezdxf.new()
+            msp = doc.modelspace()
+            box = [(0, 0), (90000, 0), (90000, 60000), (0, 60000)]
+            msp.add_lwpolyline(box, close=True, dxfattribs={"layer": "DOTE LINE"})        # building line
+            for x0 in (5000, 45000):                                                    # two 30 x 30 m rafts
+                msp.add_lwpolyline([(x0, 5000), (x0 + 30000, 5000), (x0 + 30000, 35000), (x0, 35000)], close=True,
+                                   dxfattribs={"layer": "RAFT"})
+                for i in range(3):
+                    msp.add_text(f"C{i + 1}", height=250).set_placement((x0 + 5000 + 8000 * i, 20000))
+            msp.add_lwpolyline([(10000, 45000), (12500, 45000), (12500, 47500), (10000, 47500)], close=True,
+                               dxfattribs={"layer": "FOOTING"})                          # one column: a footing
+            msp.add_text("C9", height=250).set_placement((11000, 46000))
+            path = str(Path(d) / "r.dxf")
+            doc.saveas(path)
+            geo = O.raft_outline(load_dxf(path), (-1000, -1000, 200000, 120000))
+            self.assertEqual(sorted(round(g.area / 1e6) for g in geo.outlines), [900, 900])
+            self.assertEqual(len(geo.footings), 1)
+            self.assertTrue(any("1 footing" in n for n in geo.notes))
+            self.assertTrue(any("2 separate outlines" in n for n in geo.notes))
