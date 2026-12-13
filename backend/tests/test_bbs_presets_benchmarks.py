@@ -16,7 +16,7 @@ from app.services.bbs.compute.shapes import cut_length
 from app.services.bbs.conventions import PRESETS, get_conventions
 from app.services.bbs.excel import write_xlsx
 from app.services.bbs.models import BBSMember, BBSResult, BBSRow
-from app.services.bbs.site_bbs import benchmark_json, mark_key, read_workbook
+from app.services.bbs.site_bbs import audit, benchmark_json, mark_key, marks, read_workbook
 
 
 class PresetTest(unittest.TestCase):
@@ -95,10 +95,50 @@ class SiteLayoutTest(unittest.TestCase):
             self.assertEqual(bj["marks"]["Beams Part-1"]["B12"]["nos"], 2)
             self.assertAlmostEqual(bj["marks"]["Beams Part-1"]["PB5"]["kg"], round(4 * 2 * 5.2 * 1.58, 1))
 
+    def test_radisson_layout_blocks_own_weights_and_total_range(self):
+        """Radisson site sheets: member name on its own row, one block per member, the sheet's own unit
+        weights and per-dia totals in the footer, and a footer SUM that can stop short."""
+        with tempfile.TemporaryDirectory() as d:
+            p = str(Path(d) / "rad.xlsx")
+            wb = openpyxl.Workbook(); ws = wb.active; ws.title = "PART-1 BEAM"
+            ws.append(["Global Buildestate Projects Pvt Ltd"])
+            ws.append(["BAR BENDING SCEHEDULE - PART-1 ROOF"])
+            ws.append(["S. No.", "Dia. of Bar", " Bar size", "Spacing", "Nos of Bars", "Cutting Length", None, None,
+                       "Cutting \nLength (mm)", "Total \nLength (m)", "DIAMETER"])
+            ws.append([None] * 5 + ["A", "B", "C", None, None, "8mm", "16mm", "25mm"])
+            ws.append(["HORIZONTAL BEAMS"])
+            for _ in range(2):                                             # two B3 beams: two blocks
+                ws.append(["B3 (230X600)"])
+                ws.append([" Bottom ms", 16, 8039, None, 2, 350, 8039, 350, 8659])
+                ws.append(["Ring(180X550) ", 8, None, 100, 25, 180, 550, 180, 1524])
+            ws.append(["B25 (230X600)"])
+            ws.append([" Bottom ms", 16, 636, None, 2, None, 636, None, 636])
+            ws.append(["BOTTOM EXTRA", 16, 4976, None, 12, None, 4976, None, 4976])
+            ws.append(["Ring(180X550) ", 8, None, 100, 25, 180, 550, 180, 1524])
+            ws.append(["Raft reinforcement Total Length is=", None, None, None, None, None, None, None, None, None,
+                       "=SUM(K12:K14)", "=SUM(L12:L14)", "=SUM(M12:M14)"])
+            ws.append(["Standard Unit Weight is"] + [None] * 9 + [0.395, 1.58, 3.85])
+            ws.append(["Total Weight in Kgs="] + [None] * 9 + ["=ROUND((K16*K17),3)", "=ROUND((L16*L17),3)", "=ROUND((M16*M17),3)"])
+            wb.save(p)
+            sh = read_workbook(p)["PART-1 BEAM"]
+            self.assertEqual(sh["columns"]["label"], 0)
+            self.assertEqual(sh["columns"]["cl"], 8)                       # "Cutting Length (mm)", not the A-E group
+            self.assertEqual(sh["unit_weights"][16], 1.58)                 # the sheet's own unit weights
+            b3 = marks(sh)["B3"]
+            self.assertEqual(b3["nos"], 2)
+            self.assertAlmostEqual(b3["kg"], round(2 * (2 * 8.659 * 1.58 + 25 * 1.524 * 0.395), 1))
+            checks = {f["check"]: f for f in audit({"PART-1 BEAM": sh})}
+            self.assertIn("B25", checks["short main"]["text"])
+            self.assertIn("rows 12-14 only", checks["total range"]["text"])
+
     def test_mark_key(self):
         self.assertEqual(mark_key("B-12AA(900XAS/SECTION)"), "B12AA")
         self.assertEqual(mark_key("S.B-3"), "SB3")
         self.assertEqual(mark_key(None), "")
+        self.assertEqual(mark_key("Slab No (S5)"), "S5")
+        self.assertEqual(mark_key("F-2 AT C-1"), "F2")
+        self.assertEqual(mark_key("HORIZONTAL BEAMS"), "")
+        self.assertEqual(mark_key("B33 (230X600)(600X800)"), "B33")
 
 
 class BenchmarkTest(unittest.TestCase):

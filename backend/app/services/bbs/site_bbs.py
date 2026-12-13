@@ -44,10 +44,11 @@ SYNONYMS = {
     "tot": ("TOTAL ITEM", "TOTAL ITEMS", "NO OF MEMBERS", "NOS OF MEMBERS", "NO OF MEMBER", "NOS OF MEMBER", "MEMBERS",
             "NO OF ITEMS", "NO OF ELEMENTS"),
     "cl": ("CUT LENGTH", "CUTTING LENGTH", "C L", "CL", "C/L", "LENGTH", "CUT LEN"),
-    "dia": ("DIA", "DIAMETER", "BAR DIA", "BAR DIAMETER", "\u03a6", "\u00d8"),
+    "dia": ("DIA", "DIA OF BAR", "DIA OF BARS", "DIAMETER", "BAR DIA", "BAR DIAMETER", "\u03a6", "\u00d8"),
     "desc": ("DESCRIPTION", "DESC", "BAR DESCRIPTION", "PARTICULARS", "BAR TYPE", "BAR MARK", "TYPE OF BAR"),
     "item": ("ITEM", "MEMBER", "MEMBER MARK", "MARK", "ELEMENT", "BEAM NO", "BEAM MARK", "LOCATION", "MEMBER NAME"),
     "nos": ("NOS", "NO", "NUMBER", "MULTIPLIER"),
+    "serial": ("S NO", "SR NO", "SL NO", "S N", "SNO", "SR"),
 }
 UNITS = ("MM", "M", "MTR", "MTRS", "IN MM", "IN M", "IN MTR", "NOS", "NO")
 
@@ -71,9 +72,9 @@ def find_columns(rows) -> tuple[int, dict, float] | None:
     """(header row index, {field: column}, cut-length scale to mm) for the first row that names a dia and a
     cut length. A header split over two rows is joined. GBPL sheets leave the bar-count header blank: it is
     the column just left of DIA, as are the member columns when not named."""
-    for i, r in enumerate(rows[:30]):
-        heads = [_norm_head(c) for c in r]
-        for join in (False, True):
+    for join in (False, True):          # one-row headers first: a title row joined to the header hides it
+        for i, r in enumerate(rows[:30]):
+            heads = [_norm_head(c) for c in r]
             if join:
                 if i + 1 >= len(rows):
                     break
@@ -82,7 +83,7 @@ def find_columns(rows) -> tuple[int, dict, float] | None:
             cols, unit = {}, {}
             for j, h in enumerate(heads):
                 f = _field(h) if h else None
-                if f and f[0] not in cols:
+                if f and (f[0] not in cols or (f[0] == "cl" and f[1] and not unit["cl"])):
                     cols[f[0]], unit[f[0]] = j, f[1]
             if "dia" not in cols or "cl" not in cols:
                 continue
@@ -96,6 +97,8 @@ def find_columns(rows) -> tuple[int, dict, float] | None:
                     continue
             if "item" not in cols and di >= 5 and cols.get("bars") == di - 1:
                 cols.update({k: di - o for k, o in (("item", 5), ("desc", 4), ("tot", 3), ("nos", 2)) if k not in cols})
+            if "item" not in cols and "desc" not in cols and cols.get("serial") == 0:
+                cols["label"] = 0       # Radisson: member names on their own rows, bar descriptions under them
             scale = 1000.0 if unit.get("cl") in ("M", "MTR", "MTRS", "IN M", "IN MTR") else 1.0
             return i + (1 if join else 0), cols, scale
     return None
@@ -109,8 +112,26 @@ def read_sheet(ws, unit_weights=None) -> dict | None:
         return None
     hdr, cols, scale = found
     declared = {}
+    total_row = None            # (sheet row, column) of the sheet's own total, to check what its formula sums
+    # per-dia columns ("8mm", "10 MM") in the header or the row under it: the sheet's own totals and unit weights
+    dia_cols = {}
+    for r in rows[max(0, hdr - 1):hdr + 2]:
+        for j, c in enumerate(r):
+            m = re.fullmatch(r"\s*(\d{1,2})\s*MM\s*", str(c or ""), re.I)
+            if m and int(m.group(1)) in DIAS and j > cols["cl"]:
+                dia_cols[j] = int(m.group(1))
+    if dia_cols:
+        for r in rows[hdr + 1:]:
+            lab = " ".join(str(c) for c in r[:3] if isinstance(c, str)).upper()
+            if "UNIT WEIGHT" in lab:
+                own = {d: _num(r[j]) for j, d in dia_cols.items() if j < len(r) and _num(r[j])}
+                if own:
+                    uw = {**uw, **own}
+            elif re.search(r"TOTAL WEIGHT IN K", lab):
+                declared = {d: _num(r[j]) for j, d in dia_cols.items() if j < len(r) and _num(r[j])}
+                total_row = (rows.index(r) + 1, min(dia_cols))
     for r in rows[:hdr]:
-        if any(isinstance(c, str) and ("WEGHT" in c.upper() or "WEIGHT" in c.upper()) for c in r):
+        if not declared and any(isinstance(c, str) and ("WEGHT" in c.upper() or "WEIGHT" in c.upper()) for c in r):
             for k, d in enumerate(DIAS):
                 j = cols["cl"] + 1 + k
                 v = _num(r[j]) if j < len(r) else None
@@ -122,17 +143,20 @@ def read_sheet(ws, unit_weights=None) -> dict | None:
         return r[j] if j is not None and j < len(r) else None
 
     parsed = []
+    heads: list[tuple[int, str]] = []      # (row, member) for every member-name row
     member = None
     for i, r in enumerate(rows[hdr + 1:], start=hdr + 2):
-        it = get(r, "item")
+        dia, cl, bars = _num(get(r, "dia")), _num(get(r, "cl")), _num(get(r, "bars"))
+        lab = get(r, "label")
+        it = get(r, "item") if "label" not in cols else (lab if not dia else None)
         if isinstance(it, str) and it.strip() and not _num(it):
             member = re.sub(r"\s+", " ", it.strip())
-        dia, cl, bars = _num(get(r, "dia")), _num(get(r, "cl")), _num(get(r, "bars"))
+            heads.append((i, member))
         if not dia or int(dia) != dia or int(dia) not in uw or cl is None or bars is None:
             continue
-        desc = get(r, "desc")
+        desc = get(r, "desc") if "label" not in cols else lab
         parsed.append(dict(row=i, member=member, desc=desc.strip() if isinstance(desc, str) else desc,
-                           tot=_num(get(r, "tot")) or 1, nos=_num(get(r, "nos")) or 1, bars=bars, dia=int(dia), cl=cl))
+                           block=len(heads), tot=_num(get(r, "tot")) or 1, nos=_num(get(r, "nos")) or 1, bars=bars, dia=int(dia), cl=cl))
     if scale == 1.0 and parsed:
         cls = sorted(p["cl"] for p in parsed if p["cl"] > 0)
         if cls and cls[len(cls) // 2] < 30:          # a median cut length under 30 is in metres
@@ -140,7 +164,13 @@ def read_sheet(ws, unit_weights=None) -> dict | None:
     for p in parsed:
         p["cl"] *= scale
         p["kg"] = p["tot"] * p["nos"] * p["bars"] * p["cl"] / 1000 * uw[p["dia"]]
-    return dict(declared=declared, rows=parsed, columns=cols, length_scale=scale)
+    return dict(declared=declared, rows=parsed, columns=cols, length_scale=scale, unit_weights=uw, heads=heads,
+                total_row=total_row)
+
+
+_SUM = re.compile(r"SUM\(\$?[A-Z]+\$?(\d+):\$?[A-Z]+\$?(\d+)\)", re.I)
+MAIN_BAR = re.compile(r"\b(MS|M S|THRU|THROUGH|MAIN|CONT|CONTINUOUS)\b", re.I)
+NOT_STRAIGHT = re.compile(r"RING|STIRRUP|LINK|TIE|CHAIR|PIN|SPACER", re.I)
 
 
 def read_workbook(path: str) -> dict[str, dict]:
@@ -153,6 +183,23 @@ def read_workbook(path: str) -> dict[str, dict]:
         s = read_sheet(ws)
         if s and s["rows"]:
             res[ws.title] = s
+    # what the sheet's own total formula sums (a SUM range that stops short leaves rows out of the total)
+    need = {n: s["total_row"] for n, s in res.items() if s.get("total_row")}
+    if need:
+        wbf = openpyxl.load_workbook(path, read_only=True)
+        for n, (r, c) in need.items():
+            f = next(wbf[n].iter_rows(min_row=r, max_row=r, min_col=c + 1, max_col=c + 1, values_only=True))[0]
+            # the weight row multiplies the length row above it; follow one reference back to the SUM
+            for _ in range(3):
+                m = _SUM.search(str(f or ""))
+                if m:
+                    res[n]["total_sums_rows"] = (int(m.group(1)), int(m.group(2)))
+                    break
+                ref = re.search(r"\b[A-Z]+(\d+)\b", str(f or "")[1:])
+                if not ref:
+                    break
+                f = next(wbf[n].iter_rows(min_row=int(ref.group(1)), max_row=int(ref.group(1)), min_col=c + 1,
+                                          max_col=c + 1, values_only=True))[0]
     return res
 
 
@@ -167,6 +214,26 @@ def audit(sheets: dict[str, dict]) -> list[dict]:
         if declared and abs(parsed - declared) > max(0.05, 0.005 * declared):
             out.append(dict(sheet=name, check="total", tonnes=round(parsed - declared, 2),
                             text=f"rows add up to {parsed:.2f} t, the sheet's own total says {declared:.2f} t"))
+        span = s.get("total_sums_rows")
+        if span:
+            out_rows = [r for r in rows if not span[0] <= r["row"] <= span[1]]
+            if out_rows:
+                t = sum(r["kg"] for r in out_rows) / 1000
+                out.append(dict(sheet=name, check="total range", tonnes=round(t, 2),
+                                text=f"the sheet's total sums rows {span[0]}-{span[1]} only: {len(out_rows)} bar rows "
+                                     f"({out_rows[0]['row']}-{out_rows[-1]['row']}, {t:.2f} t) are left out of it"))
+        # a beam's through bars run past its extra bars: a through bar under half the longest extra is a slip
+        short_main = []
+        for blk in {r.get("block") for r in rows}:
+            br = [r for r in rows if r.get("block") == blk]
+            if not any(NOT_STRAIGHT.search(str(r["desc"] or "")) for r in br):
+                continue
+            extra = max((r["cl"] for r in br if re.search(r"EXTRA|EXT\b", str(r["desc"] or ""), re.I)), default=0)
+            short_main += [(r["member"], r) for r in br if MAIN_BAR.search(str(r["desc"] or "")) and r["cl"] < 0.5 * extra]
+        if short_main:
+            out.append(dict(sheet=name, check="short main", tonnes=0,
+                            text=f"{len(short_main)} through bar row(s) shorter than half the member's longest extra bar, e.g. "
+                                 + ", ".join(f"{m} row {r['row']} ({r['cl']:.0f} mm)" for m, r in short_main[:3])))
         key = tuple((r["dia"], round(r["bars"], 2), round(r["cl"])) for r in rows)
         if key in sig and len(rows) > 5:
             out.append(dict(sheet=name, check="copy", tonnes=round(parsed, 2), text=f"identical rows to sheet '{sig[key]}' (fine if the drawings are the same; check it is not a copy)"))
@@ -203,25 +270,31 @@ def benchmark_json(sheets: dict[str, dict], project: str = "") -> dict:
                 marks={name: marks(s) for name, s in sheets.items()})
 
 
+_MARK = re.compile(r"(?<![A-Z0-9])([A-Z]{1,3})\s*-?\s*(\d+[A-Z]{0,2})(?![A-Z0-9])")
+
+
 def mark_key(m: str | None) -> str:
-    """Member mark for matching across workbooks: 'B-12 (230x600)' -> 'B12'."""
-    m = re.sub(r"[\(\[\{].*", "", str(m or "")).upper()
-    return re.sub(r"[^A-Z0-9]", "", m)
+    """Member mark for matching across workbooks, or '' for a heading: 'B-12 (230x600)' -> 'B12',
+    'Slab No (S5)' -> 'S5', 'F-2 AT C-1' -> 'F2', 'S.B-3' -> 'SB3', 'HORIZONTAL BEAMS' -> ''."""
+    t = re.sub(r"[\(\[\{].*?[\)\]\}]", " ", str(m or "").upper().replace(".", ""))
+    hit = _MARK.search(t) or _MARK.search(str(m or "").upper().replace(".", ""))
+    return hit.group(1) + hit.group(2) if hit else ""
 
 
 def marks(sheet: dict) -> dict[str, dict]:
-    """{mark: {nos, kg, kg_each}} for one sheet: nos = the commonest member count of its rows."""
+    """{mark: {nos, kg, kg_each}} for one sheet. nos adds up the blocks of a mark, each counted by its commonest
+    member count: GBPL writes a mark once with TOTAL ITEM, Radisson writes one block per member."""
     agg: dict[str, dict] = {}
     for r in sheet["rows"]:
         k = mark_key(r["member"])
         if not k:
             continue
-        a = agg.setdefault(k, dict(kg=0.0, tots=collections.Counter()))
+        a = agg.setdefault(k, dict(kg=0.0, blocks=collections.defaultdict(collections.Counter)))
         a["kg"] += r["kg"]
-        a["tots"][r["tot"]] += 1
+        a["blocks"][r.get("block", 0)][r["tot"]] += 1
     out = {}
     for k, a in agg.items():
-        nos = a["tots"].most_common(1)[0][0]
+        nos = sum(c.most_common(1)[0][0] for c in a["blocks"].values())
         out[k] = dict(nos=nos, kg=round(a["kg"], 1), kg_each=round(a["kg"] / nos, 1) if nos else None)
     return out
 
