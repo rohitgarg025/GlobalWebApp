@@ -22,7 +22,7 @@ from .dxf.rules import stirrup_rule
 from .config import settings
 from .conventions import get_conventions
 from .dxf.index import DxfIndex, load_dxf
-from .dxf.levels import describe as describe_level, framing_level, toc as toc_level
+from .dxf.levels import describe as describe_level, floor_levels, framing_level, storey_height, toc as toc_level
 from .dxf.plan_counts import beam_counts, column_counts, slab_panel_counts
 from .dxf.paperspace import paper_sheets
 from .dxf.sheets import _mark_superseded, find_sheets
@@ -530,12 +530,14 @@ def run(paths: list[str], opt: JobOptions, out_dir: Path, progress: Progress | N
                 res.review.append(ReviewItem(element="column", text="No column layout plan used: column numbers taken as 1 per mark. "
                                              "Pass column_counts, or column_layout_filter / sheet_ids for the right floor's layout plan."))
             ccount.update({k.upper().replace("-", ""): v for k, v in opt.column_counts.items()})
-            mems, rv = column_members(entries, legend, ccount, conv)
+            cconv, how = _column_height(conv, opt, indexes)
+            res.review.append(ReviewItem(element="column", severity="info" if how.startswith("storey height") else "assumption", text=how))
+            mems, rv = column_members(entries, legend, ccount, cconv)
             res.members += mems
             res.review += rv + [ReviewItem(element="column", text=i) for i in issues]
             res.review.append(ReviewItem(element="column", severity="info", text=f"Floor bands seen in the schedule: {bands}"))
             res.review.append(ReviewItem(element="column", severity="assumption",
-                                         text=f"Column height {conv.floor_height_mm:.0f} mm, lap {conv.column_lap_d:g}d, confining rule "
+                                         text=f"Column height {cconv.floor_height_mm:.0f} mm, lap {conv.column_lap_d:g}d, confining rule "
                                               f"{conv.column_confining_rule}, ties in joint: {conv.column_ties_in_joint}"))
             (out_dir / "columns.json").write_text(json.dumps([{"sheet": s_, **e.model_dump()} for e, s_ in entries], indent=1))
 
@@ -558,6 +560,25 @@ def run(paths: list[str], opt: JobOptions, out_dir: Path, progress: Progress | N
     (out_dir / "result.json").write_text(res.model_dump_json(indent=1))
     progress("done", 1.0)
     return res
+
+
+def _column_height(conv, opt, indexes):
+    """CL5: the storey height of the floor asked for, from the floor levels written on the drawings
+    (level of the floor above less its own); the preset constant only when no level is found or the
+    height was given as an override."""
+    if "floor_height_mm" in opt.conventions:
+        return conv, f"storey height {conv.floor_height_mm:.0f} mm as given"
+    if not opt.column_band:
+        return conv, f"no floor asked for: storey height is the preset's {conv.floor_height_mm:.0f} mm"
+    lv, notes = floor_levels([t for ix_ in indexes.values() for t in ix_.texts])
+    name = opt.column_band.split("(")[0]
+    parts = re.split(r"\s+TO\s+", name.upper(), maxsplit=1)
+    frm, to = (parts[0], parts[1]) if len(parts) == 2 else (parts[0], None)
+    H, how = storey_height(lv, frm, to)
+    if H is None or H <= 0:
+        return conv, (f"storey height not found from the drawing levels ({how}): the preset's {conv.floor_height_mm:.0f} mm "
+                      f"is used - give floor_height_mm if it differs") + ("; " + "; ".join(notes) if notes else "")
+    return conv.model_copy(update={"floor_height_mm": H}), f"storey height {H:.0f} mm from {how}" + ("; " + "; ".join(notes) if notes else "")
 
 
 def _columns_multi(cs, indexes, llm, opt):

@@ -246,3 +246,33 @@ class DwgReadFallbackTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FloorLevelTest(unittest.TestCase):
+    def test_storey_heights_from_levels(self):
+        """CL5: storey height = level of the floor above less its own, from the level table on the drawing."""
+        from app.services.bbs.dxf.levels import floor_key, floor_levels, storey_height
+        self.assertEqual(floor_key("SEVENTH FLOOR"), floor_key("Seventh FL."))
+        self.assertEqual(floor_key("7th floor"), "SEVENTH")
+        lv, notes = floor_levels(["Seventh FL. Level FFL +29200mm", "EighthFL. Level FFL +32700mm",
+                                  "Service FL. Level FFL +9300mm", "First FL. Level FFL +5800mm",
+                                  "Second FL. Level FFL +11.700", "Seventh FL. Level FFL +29200mm",
+                                  "Seventh FL. Level FFL +29250mm", "LVL+166 MM"])
+        self.assertEqual(lv["EIGHTH"], 32700)
+        self.assertEqual(lv["SECOND"], 11700)                  # metres with three decimals
+        self.assertEqual(len(notes), 1)                        # seventh given two levels: the commoner kept
+        self.assertEqual(storey_height(lv, "SEVENTH FLOOR", "EIGHTH FLOOR")[0], 3500)
+        self.assertEqual(storey_height(lv, "FIRST FLOOR")[0], 3500)       # next floor up is the service floor
+        self.assertIsNone(storey_height(lv, "NINTH FLOOR", "TENTH FLOOR")[0])
+
+    def test_job_column_height(self):
+        from types import SimpleNamespace
+        from app.services.bbs.pipeline import _column_height
+        conv = get_conventions("gbpl_c3_site")
+        ix_ = SimpleNamespace(texts=[SimpleNamespace(text=t) for t in ("Sixth FL. Level FFL +25700mm", "Seventh FL. Level FFL +29200mm")])
+        c2, how = _column_height(conv, SimpleNamespace(conventions={}, column_band="6th floor (band 5TH TO 7TH FLOOR)"), {"f": ix_})
+        self.assertEqual(c2.floor_height_mm, 3500)
+        self.assertIn("from levels", how)
+        c3, how = _column_height(conv, SimpleNamespace(conventions={}, column_band="9th floor"), {"f": ix_})
+        self.assertEqual(c3.floor_height_mm, conv.floor_height_mm)
+        self.assertIn("not found", how)

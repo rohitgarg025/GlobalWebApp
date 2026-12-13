@@ -6,7 +6,8 @@
 
 --floor FILE[:SET]   a file with one or more floor sets (framing / beam / bottom extra / top extra sheets)
 --columns FILE       column schedule + ring details
---storeys JSON       [["FIFTH FLOOR", "SIXTH FLOOR", 3500, "5th-6th columns"], ...] storey bands to take off
+--storeys JSON       [["FIFTH FLOOR", "SIXTH FLOOR", 3500, "5th-6th columns"], ...] storey bands to take off;
+                     a null height is read from the floor levels on the drawings (--levels FILE adds a file)
 --slabs FILE:PLAN    slab steel on a plan read in code (panels, tags, called-out bars); PLAN is a sheet id
 --beams FILE[:DETAIL[:PLAN]]  beam elevations read in code (SG Structures style); DETAIL / PLAN are sheet ids
                      (sheet_report lists them). Without them every beam detail sheet is paired with the
@@ -29,9 +30,34 @@ from .extract.column_schedule import column_members, core_details, read_schedule
 from .models import BBSResult, ReviewItem
 
 
+def _storey_heights(storeys: list, files: list[str], work: Path, res: BBSResult) -> list:
+    """CL5: a storey given without a height ([from, to, null, label]) takes it from the floor levels written
+    on the drawings; one with no level found is left out and listed, never given a constant."""
+    if all(s[2] for s in storeys):
+        return storeys
+    from .dxf.index import load_dxf
+    from .dxf.levels import floor_levels, storey_height
+    texts = []
+    for f in dict.fromkeys(files):
+        texts += load_dxf(str(ensure_dxf(f, work))).texts
+    lv, notes = floor_levels(texts)
+    res.review += [ReviewItem(element="column", ref="levels", text=n) for n in notes]
+    out = []
+    for frm, to, H, label in storeys:
+        if not H:
+            H, how = storey_height(lv, frm, to)
+            if H is None or H <= 0:
+                res.review.append(ReviewItem(element="column", ref=label,
+                                             text=f"{label}: storey height not found ({how}); give the level or the height - not taken off"))
+                continue
+            res.review.append(ReviewItem(element="column", severity="info", ref=label, text=f"{label}: storey height {H:.0f} mm from {how}"))
+        out.append((frm, to, H, label))
+    return out
+
+
 def run(floors: list[str], columns: str | None, storeys: list, preset: str, out: str, project: str = "",
         beams: list[str] | None = None, slabs: list[str] | None = None, rafts: list[str] | None = None,
-        overrides: dict | None = None, raft_layouts: list[str] | None = None) -> BBSResult:
+        overrides: dict | None = None, raft_layouts: list[str] | None = None, levels: list[str] | None = None) -> BBSResult:
     conv = get_conventions(preset)
     if overrides:
         conv = conv.model_copy(update=overrides)
@@ -51,9 +77,10 @@ def run(floors: list[str], columns: str | None, storeys: list, preset: str, out:
         doc, _ = recover.readfile(ensure_dxf(columns, work))
         msp = doc.modelspace()
         cells = read_schedule(msp)
+        storeys = _storey_heights(storeys, [columns] + [f.partition(":")[0] for f in floors] + list(levels or []), work, res)
         cores, core_issues = core_details(msp, cells)
         mems, rv = column_members(cells, ring_sets(msp), [tuple(s) for s in storeys], conv, sheet_id=Path(columns).stem[:40], cores=cores)
-        rv += [ReviewItem(element="column", severity="warning", ref=Path(columns).stem[:40], text=t) for t in core_issues]
+        rv += [ReviewItem(element="column", ref=Path(columns).stem[:40], text=t) for t in core_issues]
         res.members += mems
         res.review += rv
     for spec in beams or []:
@@ -117,12 +144,13 @@ def main(argv=None):
     ap.add_argument("--rafts", action="append", default=[], help="FILE[:AREA_M2] raft drawn one sheet per face and direction")
     ap.add_argument("--raft-layout", action="append", default=[], help="file holding the raft depth layout (RAFT DEPTH=, D= zones)")
     ap.add_argument("--storeys")
+    ap.add_argument("--levels", action="append", help="drawing(s) carrying the floor level table, for storeys given without a height")
     ap.add_argument("--preset", default="is_code_default")
     ap.add_argument("--project", default="")
     ap.add_argument("--out", required=True)
     a = ap.parse_args(argv)
     storeys = json.loads(Path(a.storeys).read_text()) if a.storeys else []
-    res = run(a.floor, a.columns, storeys, a.preset, a.out, a.project, a.beams, a.slabs, a.rafts, raft_layouts=a.raft_layout)
+    res = run(a.floor, a.columns, storeys, a.preset, a.out, a.project, a.beams, a.slabs, a.rafts, raft_layouts=a.raft_layout, levels=a.levels)
     conv = get_conventions(a.preset)
     t = sum(r.kg(conv) for m in res.members for r in m.rows) / 1000
     print(f"{len(res.members)} members, {t:.2f} t, {len(res.review)} review items -> {a.out}")

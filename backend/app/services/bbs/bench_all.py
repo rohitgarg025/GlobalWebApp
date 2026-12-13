@@ -48,7 +48,7 @@ def _git_commit() -> str:
 
 def run_one(b: dict, base: Path, out_dir: Path) -> dict:
     p = lambda x: str((base / x).resolve())          # noqa: E731
-    need = [b["site"]] + ([b["workbook"]] if b.get("kind") == "workbook" else b.get("floors", []) + [x.split(":")[0] for x in b.get("beams", []) + b.get("slabs", []) + b.get("rafts", [])] + b.get("raft_layouts", [])
+    need = [b["site"]] + ([b["workbook"]] if b.get("kind") == "workbook" else b.get("floors", []) + [x.split(":")[0] for x in b.get("beams", []) + b.get("slabs", []) + b.get("rafts", [])] + b.get("raft_layouts", []) + b.get("levels", [])
                                                                    + ([b["columns"]] if b.get("columns") else []))
     if b.get("storeys"):
         need.append(b["storeys"])
@@ -68,7 +68,8 @@ def run_one(b: dict, base: Path, out_dir: Path) -> dict:
                  beams=[(p(x.split(":")[0]) + x[len(x.split(":")[0]):]) for x in b.get("beams", [])],
                  slabs=[(p(x.split(":")[0]) + x[len(x.split(":")[0]):]) for x in b.get("slabs", [])],
                  rafts=[(p(x.split(":")[0]) + x[len(x.split(":")[0]):]) for x in b.get("rafts", [])],
-                 overrides=b.get("conventions"), raft_layouts=[p(x) for x in b.get("raft_layouts", [])])
+                 overrides=b.get("conventions"), raft_layouts=[p(x) for x in b.get("raft_layouts", [])],
+                 levels=[p(x) for x in b.get("levels", [])])
     site = json.loads(Path(p(b["site"])).read_text())
     site["map"] = {**site.get("map", {}), **b.get("map", {})}
     if b.get("elements"):

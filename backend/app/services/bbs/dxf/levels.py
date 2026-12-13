@@ -12,6 +12,7 @@ A TOC level (TOC +2175, T.O.C. LVL +3.150) is read too, and is the better key wh
 one level share it. Anything not read returns None and the caller asks (Review Items), never guesses."""
 from __future__ import annotations
 
+import collections
 import re
 
 _WORDS = {"FIRST": 1, "SECOND": 2, "THIRD": 3, "FOURTH": 4, "FIFTH": 5, "SIXTH": 6, "SEVENTH": 7, "EIGHTH": 8,
@@ -122,3 +123,61 @@ def same_level(a: str, b: str) -> bool | None:
     if fa is not None and fb is not None:
         return fa == fb
     return None
+
+
+# CL5: floor levels written on the drawings ('Seventh FL. Level FFL +29200mm') so storey heights come from
+# the drawing, not a preset constant. A storey's height is the level of the floor above less its own.
+LEVEL_RX = re.compile(r"^\s*(.*?)\s*FL(?:OOR)?\b\.?\s*(?:LEVEL|LVL)\.?\s*(?:FFL|SFL|TOS|TOC)?\.?\s*[:=]?\s*"
+                      r"([+-])?\s*(\d{1,3}[.,]\d{3}|\d{3,6})\s*(MM|M)?\s*$", re.I)
+TAIL = re.compile(r"(FLOOR|FLR|FL)$")
+
+
+_ORDW = ["GROUND", "FIRST", "SECOND", "THIRD", "FOURTH", "FIFTH", "SIXTH", "SEVENTH", "EIGHTH", "NINTH", "TENTH",
+       "ELEVENTH", "TWELFTH", "THIRTEENTH", "FOURTEENTH", "FIFTEENTH", "SIXTEENTH", "SEVENTEENTH", "EIGHTEENTH",
+       "NINETEENTH", "TWENTIETH"]
+
+
+def floor_key(name: str) -> str:
+    """'SEVENTH FLOOR' = 'Seventh FL.' = '7th floor' = 'SEVENTH'; 'BASEMENT-1' = 'BASEMENT 1'."""
+    u = re.sub(r"\b(\d{1,2})\s*(?:ST|ND|RD|TH)\b", lambda m: _ORDW[int(m.group(1))] if int(m.group(1)) < len(_ORDW) else m.group(0),
+               name.upper())
+    k = re.sub(r"[^A-Z0-9]", "", u)
+    return TAIL.sub("", k) or k
+
+
+def _mm(sign: str | None, num: str, unit: str | None) -> float:
+    v = float(num.replace(",", ".")) * 1000 if re.search(r"[.,]", num) or (unit or "").upper() == "M" else float(num)
+    return -v if sign == "-" else v
+
+
+def floor_levels(texts) -> tuple[dict[str, float], list[str]]:
+    """{floor key: level mm} from every 'X FL. Level FFL +nnnn' text; a floor given two levels keeps the
+    commoner one and says so."""
+    seen: dict[str, collections.Counter] = collections.defaultdict(collections.Counter)
+    for t in texts:
+        m = LEVEL_RX.match(getattr(t, "text", t))
+        if m and m.group(1).strip():
+            seen[floor_key(m.group(1))][_mm(m.group(2), m.group(3), m.group(4))] += 1
+    out, notes = {}, []
+    for k, c in seen.items():
+        out[k] = c.most_common(1)[0][0]
+        if len(c) > 1:
+            notes.append(f"floor {k} is given levels {sorted(c)}; {out[k]:.0f} taken (written most often)")
+    return out, notes
+
+
+def storey_height(levels: dict[str, float], frm: str, to: str | None = None) -> tuple[float | None, str]:
+    """Height from floor `frm` to floor `to`, or to the next level above `frm` when `to` is not given."""
+    a = levels.get(floor_key(frm))
+    if a is None:
+        return None, f"no level written for {frm}"
+    if to:
+        b = levels.get(floor_key(to))
+        if b is None:
+            return None, f"no level written for {to}"
+        return b - a, f"levels {frm} {a:+.0f}, {to} {b:+.0f}"
+    above = [(v, k) for k, v in levels.items() if v > a]
+    if not above:
+        return None, f"no level above {frm} ({a:+.0f})"
+    b, k = min(above)
+    return b - a, f"levels {frm} {a:+.0f}, next floor up {k} {b:+.0f}"
