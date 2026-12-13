@@ -64,6 +64,8 @@ class DxfIndex:
     hsegs: np.ndarray | None = None                   # (n, 3) y, x0, x1  horizontal line pieces
     vsegs: np.ndarray | None = None                   # (n, 3) x, y0, y1  vertical line pieces
     audit_errors: int = 0
+    exploded: int = 0                                 # block inserts read entity by entity (SH9)
+    ignored: dict = field(default_factory=dict)       # layer -> entities not indexed (architectural, SH10)
 
     # ------------------------------------------------------------------ queries
     def ents_in(self, x0, y0, x1, y1, max_rel_size: float = 4.0):
@@ -121,8 +123,23 @@ def _dim_of(e) -> DimItem | None:
                    angle=float(e.dxf.get("angle", 0) or 0), x=tm[0], y=tm[1])
 
 
-def load_dxf(path: str, expand_block_text: bool = True, max_block_entities: int = 3000) -> DxfIndex:
-    """Read the file and index it. Typical 150 MB file: 1-3 minutes, 1-3 GB RAM."""
+# SH10: architectural background drawn into structural sheets (JAG: SS_FURNITURE, SS_DOOR, GLASS, sanitary
+# fittings; RAD: I-FURN-FREE, FLOORING) carries no steel. Entities on these layers are not indexed. Cut-out,
+# shaft and opening layers stay (they deduct from slabs) even when named after plumbing or electrics.
+ARCH_LAYERS = (r"FURNITURE|\bFURN|SANITAR|PLUMBING(?!.*(CUT|SHAFT|OPEN))|\b[WRS]WP\b|GLASS|GLAZ|WINDOW|DOOR"
+               r"|\bTILE|FLOORING|LANDSCAP|ARCHI|INTERIOR|WARDROBE")
+KEEP_LAYERS = r"CUT\s*-?\s*OUT|SHAFT|OPENING"
+
+
+def load_dxf(path: str, expand_block_text: bool = True, max_block_entities: int = 3000,
+             explode_min: int = 100, explode_depth: int = 3,
+             ignore_layers: str | None = ARCH_LAYERS, keep_layers: str | None = KEEP_LAYERS) -> DxfIndex:
+    """Read the file and index it. Typical 150 MB file: 1-3 minutes, 1-3 GB RAM.
+
+    SH9: a block insert of `explode_min` entities or more is a drawing stored as a block (JWC keeps a whole
+    framing plan, 713 entities, in one insert): its geometry is indexed entity by entity, nested to
+    `explode_depth`, with layer '0' taken from the insert as AutoCAD shows it. Smaller blocks are symbols
+    (arrows, section marks, title blocks) and stay one entity, with their text read as before."""
     doc, auditor = recover.readfile(path)
     msp = doc.modelspace()
     idx = DxfIndex(path=path, doc=doc, audit_errors=len(auditor.errors))
@@ -136,8 +153,44 @@ def load_dxf(path: str, expand_block_text: bool = True, max_block_entities: int 
             hs.append((a[1], min(a[0], b[0]), max(a[0], b[0])))
         elif abs(dx) <= 1e-3 * abs(dy) and abs(dy) > 0:
             vs.append((a[0], min(a[1], b[1]), max(a[1], b[1])))
-    for e in msp:
+
+
+    def entities():
+        stack = [(e, 0) for e in reversed(list(msp))]
+        while stack:
+            e, depth = stack.pop()
+            if e.dxftype() == "INSERT" and depth < explode_depth and not skipped(e.dxf.get("layer", "0")):
+                blk = doc.blocks.get(e.dxf.name)
+                if blk is not None and len(blk) >= explode_min:
+                    try:
+                        parts = list(e.virtual_entities())
+                    except Exception:
+                        parts = None
+                    if parts:
+                        idx.exploded += 1
+                        for v in parts:
+                            if v.dxf.get("layer", "0") == "0":
+                                v.dxf.layer = e.dxf.layer
+                        for a in getattr(e, "attribs", []):
+                            parts.append(a)
+                        stack.extend((v, depth + 1) for v in reversed(parts))
+                        continue
+            yield e
+
+    ign = re.compile(ignore_layers, re.I) if ignore_layers else None
+    keep = re.compile(keep_layers, re.I) if keep_layers else None
+    skip_cache: dict[str, bool] = {}
+
+    def skipped(layer: str) -> bool:
+        if layer not in skip_cache:
+            skip_cache[layer] = bool(ign and ign.search(layer) and not (keep and keep.search(layer)))
+        return skip_cache[layer]
+
+    for e in entities():
         t = e.dxftype()
+        if skipped(e.dxf.get("layer", "0")):
+            idx.ignored[e.dxf.layer] = idx.ignored.get(e.dxf.layer, 0) + 1
+            continue
         try:
             bb = ezbbox.extents([e], fast=True, cache=cache)
         except Exception:
@@ -158,7 +211,7 @@ def load_dxf(path: str, expand_block_text: bool = True, max_block_entities: int 
                     seg(a, b2)
             except Exception:
                 pass
-        if t in ("TEXT", "MTEXT"):
+        if t in ("TEXT", "MTEXT", "ATTRIB"):
             r = _text_of(e)
             if r and clean_text(r[0]):
                 idx.texts.append(TextItem(e.dxf.layer, r[1], r[2], clean_text(r[0]), r[3], r[4], t))
@@ -185,12 +238,13 @@ def load_dxf(path: str, expand_block_text: bool = True, max_block_entities: int 
                         for v in e.virtual_entities():
                             if v.dxftype() in ("TEXT", "MTEXT"):
                                 r = _text_of(v)
-                                if r and clean_text(r[0]):
+                                if r and clean_text(r[0]) and not skipped(v.dxf.get("layer", "0")):
                                     idx.texts.append(TextItem(v.dxf.layer, r[1], r[2], clean_text(r[0]), r[3], r[4], "BLOCK"))
                 except Exception:
                     pass
     idx.boxes = np.array(boxes, dtype=float) if boxes else np.zeros((0, 4))
     idx.hsegs = np.array(hs, dtype=float) if hs else np.zeros((0, 3))
     idx.vsegs = np.array(vs, dtype=float) if vs else np.zeros((0, 3))
+    log.info("loaded %s: %d block inserts exploded", path, idx.exploded)
     log.info("loaded %s: %d entities, %d texts, %d dims, %d leaders", path, len(idx.ents), len(idx.texts), len(idx.dims), len(idx.leaders))
     return idx

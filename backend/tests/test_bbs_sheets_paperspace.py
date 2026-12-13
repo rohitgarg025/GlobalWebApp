@@ -217,3 +217,86 @@ class SplitPlanTest(unittest.TestCase):
         self.assertTrue(any("overlapping up to 7000" in r.text for r in review))
         # parts that do not overlap are two areas of the floor: kept apart
         self.assertEqual(sorted(s.id for s in sel["slab_top_extra"]), ["F1-P03", "F1-P04"])
+
+
+class BlockPlanTest(unittest.TestCase):
+    """SH9: a plan stored as one big block insert is indexed entity by entity; small symbol blocks stay whole."""
+    def test_big_block_exploded(self):
+        import tempfile, os, ezdxf
+        from app.services.bbs.dxf.index import load_dxf
+        doc = ezdxf.new()
+        big = doc.blocks.new("PLAN")
+        for i in range(120):
+            big.add_line((i * 100, 0), (i * 100, 5000))                 # layer 0: takes the insert's layer
+        big.add_text("B-1(230X600)", dxfattribs={"height": 100}).set_placement((50, 2500))
+        sym = doc.blocks.new("ARROW")
+        for i in range(3):
+            sym.add_line((0, 0), (10, i))
+        msp = doc.modelspace()
+        msp.add_blockref("PLAN", (1000, 1000), dxfattribs={"layer": "BEAM SS"})
+        msp.add_blockref("ARROW", (0, 0))
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "b.dxf")
+            doc.saveas(p)
+            idx = load_dxf(p)
+        self.assertEqual(idx.exploded, 1)
+        self.assertEqual(len(idx.ents), 120 + 1 + 1)                      # plan lines + its text + the arrow
+        self.assertEqual(sum(1 for la in idx.layers if la == "BEAM SS"), 121)
+        self.assertEqual(len(idx.vsegs), 120)
+        self.assertEqual([t.text for t in idx.texts], ["B-1(230X600)"])
+        self.assertAlmostEqual(min(idx.vsegs[:, 0]), 1000)
+
+
+class ArchLayersTest(unittest.TestCase):
+    """SH10: architectural background is not indexed; cut-outs named after services stay."""
+    def test_furniture_dropped_cutouts_kept(self):
+        import tempfile, os, ezdxf
+        from app.services.bbs.dxf.index import load_dxf
+        doc = ezdxf.new()
+        msp = doc.modelspace()
+        for la in ("SS_FURNITURE", "I-FURN-FREE", "SS_DOOR", "GLASS"):
+            msp.add_line((0, 0), (1000, 0), dxfattribs={"layer": la})
+        msp.add_text("1200X1500", dxfattribs={"layer": "SS_WINDOW", "height": 100})
+        for la in ("BEAM SS", "PLUMBING PIPE CUT OUT_SS", "Plumbing Shaft", "RCC WALL"):
+            msp.add_line((0, 0), (1000, 0), dxfattribs={"layer": la})
+        furn = doc.blocks.new("SOFA")
+        for i in range(150):
+            furn.add_line((i, 0), (i, 10))
+        msp.add_blockref("SOFA", (0, 0), dxfattribs={"layer": "SS_FURNITURE"})
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "a.dxf")
+            doc.saveas(p)
+            idx = load_dxf(p)
+        self.assertEqual(sorted(idx.layers), ["BEAM SS", "PLUMBING PIPE CUT OUT_SS", "Plumbing Shaft", "RCC WALL"])
+        self.assertEqual(idx.texts, [])
+        self.assertEqual(idx.ignored["SS_FURNITURE"], 2)                   # the line and the whole sofa insert
+        self.assertEqual(idx.exploded, 0)
+
+
+class ArrowClampTest(unittest.TestCase):
+    """SH11: a symbol block inserted at a huge scale is drawn at a few text heights, about its insertion point."""
+    def test_big_arrow_clamped(self):
+        import tempfile, os, ezdxf
+        from ezdxf import bbox as ezbbox
+        from app.services.bbs.dxf.index import load_dxf
+        from app.services.bbs.dxf.render import _clamp_symbols, render_region
+        doc = ezdxf.new()
+        arrow = doc.blocks.new("ARW")
+        arrow.add_solid([(0, 0), (-1, 0.3), (-1, -0.3)])
+        msp = doc.modelspace()
+        msp.add_blockref("ARW", (5000, 5000), dxfattribs={"xscale": 4000, "yscale": 4000})
+        msp.add_blockref("ARW", (2000, 2000), dxfattribs={"xscale": 150, "yscale": 150})
+        msp.add_text("2-16# THRU", dxfattribs={"height": 100}).set_placement((1000, 1000))
+        msp.add_line((0, 0), (10000, 10000))
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "r.dxf")
+            doc.saveas(p)
+            idx = load_dxf(p)
+        region = (0, 0, 10000, 10000)
+        ents = _clamp_symbols(idx, idx.ents_in(*region, max_rel_size=1e9), region)
+        sizes = sorted(round(max(ezbbox.extents([e]).size.x, ezbbox.extents([e]).size.y)) for e in ents if e.dxftype() == "INSERT")
+        self.assertEqual(sizes, [150, 300])                                  # the small one untouched, the big one at 3 x 100
+        big = [e for e in ents if e.dxftype() == "INSERT" and e.dxf.insert.x == 5000]
+        self.assertEqual(len(big), 1)
+        self.assertEqual([e.dxf.xscale for e in idx.ents if e.dxftype() == "INSERT" and e.dxf.insert.x == 5000], [4000])
+        self.assertTrue(render_region(idx, region, long_edge_px=400).startswith(b"\x89PNG"))

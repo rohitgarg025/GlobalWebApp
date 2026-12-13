@@ -23,7 +23,9 @@ NOTATION (Indian practice)
   are often written as the code plus length, e.g. "C1\\X1400" or "C1 1400" (code C1 for 1400 mm);
   a zone with only a code takes the rest of the span.
 - "T&B" = top and bottom; "U.N.O." = unless noted otherwise; "TYP." = typical; "c/c" = spacing.
-- Beam size labels "B13 (500X600)" are width x overall depth in mm.
+- Beam size labels "B13 (500X600)" are width x overall depth in mm. A size with no member mark next to it
+  ("Cutout In Slab 1400x265", a window "1200X1500", furniture) is not a member: never read it as one.
+  Architectural background (furniture, doors, windows, sanitary fittings) carries no steel: ignore it.
 
 BEAM ELEVATIONS
 - Each continuous beam line is drawn as one elevation: supports (columns or crossing beams) are

@@ -390,6 +390,13 @@ def run(paths: list[str], opt: JobOptions, out_dir: Path, progress: Progress | N
     res = BBSResult(project=opt.project, sheets=sheets, conventions=conv.name)
     res.review += review
     ix = lambda s: indexes[s.id.split("-")[0]]  # noqa: E731
+    for fid, idx in indexes.items():
+        if idx.ignored:
+            top = sorted(idx.ignored.items(), key=lambda kv: -kv[1])
+            res.review.append(ReviewItem(element="general", severity="info", ref=fid,
+                                         text=f"{fid} {Path(idx.path).name}: {sum(idx.ignored.values())} entities on architectural "
+                                              "layers not read (SH10): " + ", ".join(f"{k} ({v})" for k, v in top[:8])
+                                              + (f" and {len(top) - 8} more" if len(top) > 8 else "")))
 
     # ---------------- beams
     if "beams" in opt.elements:
