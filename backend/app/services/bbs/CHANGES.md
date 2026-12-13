@@ -89,7 +89,7 @@ There are 68 changes, grouped by the stage of the job they belong to.
 | IN1 | Accept DWG. Convert with LibreDWG `dwg2dxf` 0.15 or later, run as a separate program (GPLv3). An empty or near-empty result stops the job with "export as DXF". | RAD, COM3 | H1, R1 | In patch |
 | IN2 | Fallback when the DXF loses its ENTITIES section: read `dwgread -O JSON` (model space = `entmode == 2`). | RAD | R1 | To do |
 | IN3 | Sheet identity = title + level (TOC) + drawing number. Never the file name ("whatsup", "Latest", "R4"). The same drawing number can sit on several sheets. | JWC, JAG, RAD | A9, A14, R12 | Partly done (4801e85): sheets with the same drawing number and title are copies only if their content matches |
-| IN4 | Two uploads with the same identity: show both with their revision and date, and ask which is current. Never merge them. | JWC | A14 | To do |
+| IN4 | Two uploads with the same identity: show both with their revision and date, and ask which is current. Never merge them. | JWC | A14 | Done (9ff888a): later revision / date used, the other issue dropped and both named on a check item; no in-app question step, the choice is changed with sheet_ids |
 | IN5 | Floor naming: "Nth floor framing plan" is the site's "(N−1)th floor roof". Match floors by TOC level, and ask when unsure. | COM3 | I2 | To do |
 | IN6 | A shuttering or GA plan with no bars: use it for member counts and sizes only, and name the reinforcement drawing that is missing. | RAD | H10, R16 | To do |
 
