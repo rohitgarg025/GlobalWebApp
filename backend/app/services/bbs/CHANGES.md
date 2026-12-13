@@ -130,8 +130,8 @@ One tokenizer is shared by every reader. It returns count, dia, spacing, legs, f
 
 | ID | Change | Seen in | Was | Status |
 | --- | --- | --- | --- | --- |
-| RF1 | Pick outlines by what they contain, not by size. Flag an outline much smaller than the plan. Today DEN's 105 m² footing is taken as a 3,550 m² raft, and BITS reads only the largest of 3 rafts. | BITS, DEN | C2 | To do |
-| RF2 | Raft and footings in one layout: classify each shape as raft, footing or combined footing. | BITS, JAG, DEN | C7 | To do |
+| RF1 | Pick outlines by what they contain, not by size. Flag an outline much smaller than the plan. Today DEN's 105 m² footing is taken as a 3,550 m² raft, and BITS reads only the largest of 3 rafts. | BITS, DEN | C2 | Done (e8d7f80): outlines by content, dotted building line refused, several rafts each taken off, small outline flagged. DEN checked; BITS (3 rafts) not uploaded |
+| RF2 | Raft and footings in one layout: classify each shape as raft, footing or combined footing. | BITS, JAG, DEN | C7 | Partly done (e8d7f80): each outline classed raft / combined footing / footing (preset raft_min_area_m2); footings listed, not yet sent to the footing reader |
 | RF3 | Voids drawn as loose lines: polygonize them. X + `VOID` = an opening, deducted from the area. | BITS | C3 | To do |
 | RF4 | One "local depth over a polygon" model for raft thickenings (`D=1200`), pedestals (`P.D=1050`) and slab drops (`D-450`). | BITS, JAG, DEN, JWC, COM3 | C4 | Partly in patch |
 | RF5 | Through mesh from plan notes and spec dimensions (`B/W AT BOTTOM`, `MAIN REINF. AT TOP & BOTTOM`, `#25@200 B/W AT TOP & BOTT.`), not only legend rows. | all | C8 | Partly in patch |
