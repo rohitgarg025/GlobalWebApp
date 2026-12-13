@@ -169,6 +169,22 @@ def run_foundations(sel, ix, llm, opt, conv: Conventions, res: BBSResult, out_di
         counts.update({k.upper().replace("-", ""): v for k, v in getattr(opt, "footing_counts", {}).items()})
         fs = sel.get("footing_detail", []) + [x for x in face_sheets if re.search(r"FOOTING\s*(SCHEDULE|DETAIL)", x.title or "", re.I)]
         entries = []
+        # RF11: footings drawn as small rafts (outline + main mesh note + extra plan) are read in code
+        from .extract.mesh_footings import mesh_footing_members, mesh_footings
+        mesh_read, mesh_ids = set(), set()
+        for x in fs:
+            found = mesh_footings(ix(x), x.bbox)
+            if found:
+                mems, r = mesh_footing_members(found, conv, x.id)
+                res.members += mems
+                rv += r
+                mesh_read |= {re.sub(r"[\s\-]", "", f["mark"].upper()) for f in found}
+                mesh_ids.add(x.id)
+                (out_dir / f"{x.id}_mesh_footings.json").write_text(json.dumps(
+                    [dict(mark=f["mark"], area_m2=f["outline"].area / 1e6, mesh=f["mesh"], depth=f["depth"],
+                          zones=[[z.area / 1e6, D] for z, D in f["zones"]], extras=[e.model_dump() for e in f["extras"]])
+                     for f in found], indent=1))
+        fs = [x for x in fs if x.id not in mesh_ids]
         if fs:
             progress(f"footings: {len(fs)} sheet(s)", 0.9)
             for fid in sorted({x.id.split("-")[0] for x in fs}):
@@ -178,7 +194,7 @@ def run_foundations(sel, ix, llm, opt, conv: Conventions, res: BBSResult, out_di
         mems, r = footing_members(entries, counts, conv)
         res.members += mems
         rv += r
-        read = {re.sub(r"[\s\-]", "", m_.upper()) for e, _ in entries for m_ in e.marks}
+        read = {re.sub(r"[\s\-]", "", m_.upper()) for e, _ in entries for m_ in e.marks} | mesh_read
         rv += missing_footings(counts, read, plan.id if plan else "")
         if counts:
             rv.append(ReviewItem(element="footing", severity="assumption", ref=plan.id if plan else "",

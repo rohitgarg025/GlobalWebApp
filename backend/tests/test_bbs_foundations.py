@@ -454,3 +454,44 @@ class RaftDepthTests(unittest.TestCase):
         self.assertEqual(rows[0].dia, 16)
         self.assertAlmostEqual(rows[0].cut_m, (2 * (1200 - 100 - 64) + 1235) / 1000)
         self.assertEqual(mems[0].element, "chair")
+
+
+class MeshFootingTests(unittest.TestCase):
+    def test_combined_footing_drawn_as_raft(self):
+        """RF11: outline + mark + depth tags + main mesh dimension, and an extra plan (a copy of the
+        outline) whose extra zones are distribution dimensions crossed by a drawn bar."""
+        import ezdxf
+        from app.services.bbs.conventions import get_conventions
+        from app.services.bbs.dxf.index import load_dxf
+        from app.services.bbs.extract.mesh_footings import mesh_footing_members, mesh_footings
+        with tempfile.TemporaryDirectory() as d:
+            p = str(Path(d) / "cf.dxf")
+            doc = ezdxf.new(); msp = doc.modelspace()
+            for oy in (0, -30000):                                   # footing plan, then the extra plan
+                msp.add_lwpolyline([(0, oy), (20000, oy), (20000, oy + 10000), (0, oy + 10000)], close=True, dxfattribs={"layer": "FOOTING L"})
+                msp.add_lwpolyline([(2000, oy + 2000), (7000, oy + 2000), (7000, oy + 7000), (2000, oy + 7000)], close=True,
+                                   dxfattribs={"layer": "FOOTING L"})
+            msp.add_text("CF-1", dxfattribs={"insert": (10000, 9000), "height": 200})
+            msp.add_text("D-1500", dxfattribs={"insert": (12000, 5000), "height": 200})
+            msp.add_text("D-2100", dxfattribs={"insert": (3000, 6000), "height": 200})
+            msp.add_linear_dim(base=(0, 8000), p1=(0, 8000), p2=(20000, 8000),
+                               text="#25@200 C/C B/W AT TOP & BOTT. MAIN REINFORCEMENT", dxfattribs={"layer": "DIM"}).render()
+            # extra zone: bars run in y across the 5000 zone, spread over x by the dimension
+            msp.add_linear_dim(base=(2000, -26000), p1=(2000, -26000), p2=(7000, -26000), angle=0,
+                               text="#32@100 C/C EXT. At Bottom", dxfattribs={"layer": "DIM"}).render()
+            msp.add_line((4500, -28000), (4500, -23000), dxfattribs={"layer": "STEEL M"})
+            msp.add_linear_dim(base=(15000, -24000), p1=(15000, -27000), p2=(15000, -24000), angle=90,
+                               text="#20@100 C/C EXT. AT TOP", dxfattribs={"layer": "DIM"}).render()   # no bar drawn
+            doc.saveas(p)
+            idx = load_dxf(p)
+            found = mesh_footings(idx, (-5000, -40000, 40000, 20000))
+            self.assertEqual(len(found), 1)
+            f = found[0]
+            self.assertEqual((f["mark"], f["mesh"], f["depth"]), ("CF-1", (25, 200), 1500))
+            self.assertEqual([D for _, D in f["zones"]], [2100])
+            self.assertEqual([(e.position, e.direction, e.dia, e.spacing_mm, e.bar_length_mm, e.distribution_mm) for e in f["extras"]],
+                             [("bottom", "y", 32, 100, 5000, 5000)])
+            self.assertTrue(any("no drawn bar" in n for n in f["notes"]))
+            mems, rv = mesh_footing_members(found, get_conventions("gbpl_c3_site"), "S1")
+            self.assertTrue(mems and all(m.element == "footing" and m.item.startswith("CF-1") for m in mems))
+            self.assertEqual(sorted({r.dia for m in mems for r in m.rows}), [25, 32])

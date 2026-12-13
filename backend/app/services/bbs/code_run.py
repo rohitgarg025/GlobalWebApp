@@ -57,7 +57,8 @@ def _storey_heights(storeys: list, files: list[str], work: Path, res: BBSResult)
 
 def run(floors: list[str], columns: str | None, storeys: list, preset: str, out: str, project: str = "",
         beams: list[str] | None = None, slabs: list[str] | None = None, rafts: list[str] | None = None,
-        overrides: dict | None = None, raft_layouts: list[str] | None = None, levels: list[str] | None = None) -> BBSResult:
+        overrides: dict | None = None, raft_layouts: list[str] | None = None, levels: list[str] | None = None,
+        footings: list[str] | None = None) -> BBSResult:
     conv = get_conventions(preset)
     if overrides:
         conv = conv.model_copy(update=overrides)
@@ -117,6 +118,22 @@ def run(floors: list[str], columns: str | None, storeys: list, preset: str, out:
             mems, rv = slab_panel_members(plan, conv, sid, fck, fy, cov)
         res.members += mems
         res.review += rv
+    for path in footings or []:      # RF11: footings drawn as small rafts (outline + main mesh + extra plan)
+        from .dxf.index import load_dxf
+        from .extract.mesh_footings import mesh_footing_members, mesh_footings
+        from .pipeline import file_sheets
+        idx = load_dxf(ensure_dxf(path, work))
+        n = 0
+        for sh in file_sheets(idx):
+            if sh.kind != "footing_detail":
+                continue
+            found = mesh_footings(idx, sh.bbox)
+            n += len(found)
+            mems, rv = mesh_footing_members(found, conv, sh.id)
+            res.members += mems
+            res.review += rv
+        if not n:
+            res.review.append(ReviewItem(element="footing", ref=Path(path).name, text=f"{Path(path).name}: no footing drawn with a main mesh note"))
     for spec in rafts or []:         # RF6: raft drawn one sheet per face and direction; FILE[:AREA_M2]
         from .dxf.index import load_dxf
         from .extract.raft_faces import face_rafts
@@ -143,6 +160,7 @@ def main(argv=None):
     ap.add_argument("--slabs", action="append", default=[])
     ap.add_argument("--rafts", action="append", default=[], help="FILE[:AREA_M2] raft drawn one sheet per face and direction")
     ap.add_argument("--raft-layout", action="append", default=[], help="file holding the raft depth layout (RAFT DEPTH=, D= zones)")
+    ap.add_argument("--footings", action="append", help="drawing with footings drawn as small rafts (main mesh note + extra plan)")
     ap.add_argument("--storeys")
     ap.add_argument("--levels", action="append", help="drawing(s) carrying the floor level table, for storeys given without a height")
     ap.add_argument("--preset", default="is_code_default")
@@ -150,7 +168,7 @@ def main(argv=None):
     ap.add_argument("--out", required=True)
     a = ap.parse_args(argv)
     storeys = json.loads(Path(a.storeys).read_text()) if a.storeys else []
-    res = run(a.floor, a.columns, storeys, a.preset, a.out, a.project, a.beams, a.slabs, a.rafts, raft_layouts=a.raft_layout, levels=a.levels)
+    res = run(a.floor, a.columns, storeys, a.preset, a.out, a.project, a.beams, a.slabs, a.rafts, raft_layouts=a.raft_layout, levels=a.levels, footings=a.footings)
     conv = get_conventions(a.preset)
     t = sum(r.kg(conv) for m in res.members for r in m.rows) / 1000
     print(f"{len(res.members)} members, {t:.2f} t, {len(res.review)} review items -> {a.out}")
