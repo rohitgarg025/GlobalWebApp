@@ -221,7 +221,8 @@ def _title_block(T, ax: float, ay: float, h: float) -> dict:
     for t in below:
         m = PS_REV.match(re.sub(r"\s*-\s*", " - ", t[2]).replace(" - ", " "))
         if m:
-            rev = f"R{int(re.sub(r'\D', '', m.group(1)) or 0)}"
+            digits = re.sub(r"\D", "", m.group(1))
+            rev = f"R{int(digits or 0)}"
     dates = []
     for t in below:
         for m in PS_DATE.finditer(t[2]):
