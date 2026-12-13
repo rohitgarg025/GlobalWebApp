@@ -24,18 +24,18 @@ def steel_from_text(text: str, default: int | None = None) -> int | None:
     return int(m.group(1)) if m else default
 
 
-def ld_d(fck: int, fy: int) -> tuple[float, str]:
+def ld_d(fck: int, fy: int, rounding: str = "up") -> tuple[float, str]:
     """Development length in bar diameters, IS 456 cl 26.2.1: Ld = phi*sigma_s / (4*tau_bd),
     sigma_s = 0.87 fy, tau_bd from Table 26.2.1.1 increased 60 % for deformed bars (cl 26.2.1.1)."""
     tbd = _TBD.get(fck, _TBD[min(_TBD, key=lambda g: abs(g - fck))]) * 1.6
     n = 0.87 * fy / (4 * tbd)
-    n = math.ceil(n)
-    return n, f"IS 456 cl 26.2.1: Ld = 0.87fy/(4x1.6tbd) = {n}d (M{fck}, Fe{fy})"
+    n = round(n) if rounding == "nearest" else math.ceil(n)      # consultants differ: JAG rounds up, JWC to nearest
+    return n, f"IS 456 cl 26.2.1: Ld = 0.87fy/(4x1.6tbd) = {n}d (M{fck}, Fe{fy}, rounded {rounding})"
 
 
-def lap_d(fck: int, fy: int) -> tuple[float, str]:
+def lap_d(fck: int, fy: int, rounding: str = "up") -> tuple[float, str]:
     """Tension lap, IS 456 cl 26.2.5.1(c): the larger of Ld and 30 phi."""
-    ld, _ = ld_d(fck, fy)
+    ld, _ = ld_d(fck, fy, rounding)
     n = max(ld, 30)
     return n, f"IS 456 cl 26.2.5.1: lap = max(Ld, 30d) = {n:g}d"
 

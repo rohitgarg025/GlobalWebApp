@@ -99,7 +99,7 @@ def drop_members(caps, conv: Conventions, sheet_id: str) -> list[BBSMember]:
     by = collections.Counter((round(c["w"] / 25) * 25, round(c["h"] / 25) * 25, c["D"], bool(c.get("assumed"))) for c in caps)
     for (w, h, D, assumed), k in sorted(by.items()):
         leg = D - 2 * conv.beam_cover_mm
-        ded = 4 * conv.bend_deduction_d * d
+        ded = 4 * conv.bend_d("slab") * d
         m = BBSMember(element="slab", item=f"Drop {w:.0f}x{h:.0f} D{D}", dims=f"{w:.0f}x{h:.0f}x{D}", sheet_id=sheet_id,
                       remark="size assumed (no outline)" if assumed else "")
         src = "assumption" if assumed else "drawing"
@@ -176,10 +176,10 @@ def beam_members_code(msp, box, conv: Conventions, sheet_id: str) -> tuple[list[
             n = int(z["w"] // z["sp"]["spacing"]) + 1
             d = z["sp"]["dia"]; legs = z["sp"].get("legs", 2)
             a1, a2 = b - 2 * c, D - 2 * c
-            ring = 2 * (a1 + a2) + 2 * conv.beam_ring_hook_d * d - 3 * conv.bend_deduction_d * d
+            ring = 2 * (a1 + a2) + 2 * conv.beam_ring_hook_d * d - 3 * conv.bend_d("beam") * d
             m.rows.append(BBSRow(desc=f"Rings {z['text']}", dim=f"zone {z['w']:.0f}", nbar=n, dia=d, cut_m=round(ring) / 1000))
             if legs > 2:
-                inner = 2 * (a1 / (legs - 1) + a2) + 2 * conv.beam_ring_hook_d * d - 3 * conv.bend_deduction_d * d
+                inner = 2 * (a1 / (legs - 1) + a2) + 2 * conv.beam_ring_hook_d * d - 3 * conv.bend_d("beam") * d
                 m.rows.append(BBSRow(desc=f"Inner rings ({legs}L)", dim=f"zone {z['w']:.0f}", nbar=n * ((legs - 2) // 2), dia=d,
                                      cut_m=round(inner) / 1000, source="assumption", basis="inner ring width = (b-2c)/(legs-1)"))
         seen = set()

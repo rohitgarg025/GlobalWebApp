@@ -28,6 +28,8 @@ def _leg(conv: Conventions, depth: float, d: int) -> float:
         return depth - 2 * conv.beam_cover_mm
     if conv.beam_end_leg == "12d":
         return 12 * d
+    if conv.beam_end_leg == "half_depth_plus":
+        return depth / 2 + conv.beam_end_leg_extra_mm
     return depth / 2
 
 
@@ -73,7 +75,7 @@ def beam_members(lines: list[BeamLineExtract], legend: list[StirrupLegendEntry],
                 if cond == "bent":
                     legs += given if given else _leg(conv, sp.depth_mm if sp else 600, b.dia)
                     bends += 1
-            cut = L + legs - bends * conv.bend_deduction_d * b.dia
+            cut = L + legs - bends * conv.bend_d("beam") * b.dia
             covered = [s for s in line.spans if min(b.x_end, s.x_end) - max(b.x_start, s.x_start) > 0.9 * (s.x_end - s.x_start)]
             kind = "Main Bar" if covered else "Extra"
             where = [s.mark for s in line.spans if min(b.x_end, s.x_end) > max(b.x_start, s.x_start)]
@@ -140,17 +142,17 @@ def beam_members(lines: list[BeamLineExtract], legend: list[StirrupLegendEntry],
             for k, (code, d, legs_n, s, length) in enumerate(zones):
                 n = count_at_spacing(length, s, conv.beam_ring_plus_one_per_zone) + (1 if k == 0 else 0)
                 tag = f"#{d} ({legs_n}L) @{s} c/c"
-                cut, f = ring(a, h, d, conv.beam_ring_hook_d, conv.beam_ring_bends, conv.bend_deduction_d)
+                cut, f = ring(a, h, d, conv.beam_ring_hook_d, conv.beam_ring_bends, conv.bend_d("beam"))
                 rows.append(BBSRow(desc=f"Ring {code} {tag}", dim=f"{a:.0f}x{h:.0f}", nos_members=nos, nbar=n, dia=d,
                                    cut_m=m(cut), cut_formula=f, remark=sp.mark, source=src, basis=basis))
                 inner = legs_n // 2 - 1
                 if inner > 0:
                     wi = a / (legs_n - 1) + conv.beam_inner_ring_extra_mm
-                    cut, f = ring(wi, h, d, conv.beam_ring_hook_d, conv.beam_ring_bends, conv.bend_deduction_d)
+                    cut, f = ring(wi, h, d, conv.beam_ring_hook_d, conv.beam_ring_bends, conv.bend_d("beam"))
                     rows.append(BBSRow(desc=f"Inner ring {code} {tag}", dim=f"{wi:.0f}x{h:.0f}", nos_members=nos, nos=inner, nbar=n,
                                        dia=d, cut_m=m(cut), cut_formula=f, remark=sp.mark, source=src, basis=basis))
                 if legs_n % 2:
-                    cut, f = link(h, d, conv.beam_ring_hook_d, 2, conv.bend_deduction_d)
+                    cut, f = link(h, d, conv.beam_ring_hook_d, 2, conv.bend_d("beam"))
                     rows.append(BBSRow(desc=f"Link {code} {tag}", dim=f"{h:.0f}", nos_members=nos, nbar=n, dia=d,
                                        cut_m=m(cut), cut_formula=f, remark=sp.mark, source=src, basis=basis))
         mem.rows = rows

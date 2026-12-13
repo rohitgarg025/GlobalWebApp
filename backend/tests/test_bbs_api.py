@@ -110,7 +110,7 @@ class BbsApiTests(unittest.TestCase):
 
     def test_conventions(self):
         names = {c["name"] for c in self.client.get("/api/bbs/conventions").json()}
-        self.assertEqual(names, {"gbpl_site", "gbpl_c3_site", "is_code_default"})
+        self.assertEqual(names, {"gbpl_site", "gbpl_c3_site", "is_code_default", "bits_site", "bits_designed", "radisson_site"})
 
     def test_needs_bbs_module(self):
         self.as_user([])
