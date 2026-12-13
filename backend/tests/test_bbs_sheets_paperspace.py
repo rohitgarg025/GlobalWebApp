@@ -144,3 +144,39 @@ class TwoIssuesTest(unittest.TestCase):
         sel, review = pipeline.select_sheets(sheets, pipeline.JobOptions())
         self.assertEqual([s.id for s in sel["framing_plan"]], ["F2-P01"])
         self.assertTrue(any("cannot tell which is current" in r.text for r in review))
+
+
+class LevelsTest(unittest.TestCase):
+    """IN5: 'Nth floor framing' is the site's '(N-1)th floor roof'; sheets are matched by level."""
+    def test_titles_and_site_names(self):
+        from app.services.bbs.dxf.levels import describe, framing_level, same_level, site_level, toc
+        self.assertEqual(framing_level("SEVENTH FLOOR FRAMING PLAN-1"), 7)
+        self.assertEqual(framing_level("PALACE BLOCK GROUND FLOOR ROOF BEAM DETAILS"), 1)   # SG names the roof
+        self.assertEqual(framing_level("BASEMENT-2 FLOOR FRAMING PLAN (PART-1)"), -2)
+        self.assertEqual(framing_level("TERRACE FLOOR BEAM DETAILS"), "T")
+        self.assertIsNone(framing_level("COLUMN SCHEDULE"))
+        self.assertEqual(site_level("6th Floor Roof Slab"), 7)
+        self.assertEqual(site_level("GF Roof"), 1)
+        self.assertEqual(site_level("Haveli LG roof"), 0)
+        self.assertIsNone(site_level("7th floor slab"))          # on the 7th, or its framing? ask
+        self.assertEqual(toc("TOC +2175 PART-3 SHUTTERING"), 2175)
+        self.assertEqual(toc("T.O.C. LVL +3.150"), 3150)
+        self.assertTrue(same_level("FIRST FLOOR FRAMING PLAN", "GROUND FLOOR ROOF BEAM DETAILS"))
+        self.assertFalse(same_level("TOC +2175 PART-3 SHUTTERING", "TOC -1325 PART-3 SHUTTERING"))
+        self.assertIn("6th floor roof", describe("SEVENTH FLOOR BEAM DETAILS"))
+
+    def test_mixed_levels_flagged(self):
+        sheets = [SheetInfo(id="F1-P01", bbox=(0, 0, 1, 1), kind="framing_plan", title="SEVENTH FLOOR FRAMING PLAN"),
+                  SheetInfo(id="F1-P02", bbox=(0, 0, 1, 1), kind="framing_plan", title="EIGHTH FLOOR FRAMING PLAN")]
+        _, review = pipeline.select_sheets(sheets, pipeline.JobOptions())
+        self.assertTrue(any("several levels" in r.text for r in review))
+        _, review = pipeline.select_sheets(sheets[:1], pipeline.JobOptions())
+        self.assertFalse(any("several levels" in r.text for r in review))
+
+    def test_detail_paired_with_plan_of_its_level(self):
+        from app.services.bbs.extract.beam_set import pair_sheets
+        s = lambda i, k, t: SheetInfo(id=i, bbox=(0, 0, 1, 1), kind=k, title=t)      # noqa: E731
+        pairs = pair_sheets([s("D1", "beam_detail", "GROUND FLOOR ROOF BEAM DETAILS"),
+                             s("P0", "framing_plan", "GROUND FLOOR FRAMING PLAN"),
+                             s("P1", "framing_plan", "FIRST FLOOR FRAMING PLAN")])
+        self.assertEqual([(d.id, p.id) for d, p in pairs], [("D1", "P1")])

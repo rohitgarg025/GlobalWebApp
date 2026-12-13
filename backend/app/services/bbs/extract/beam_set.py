@@ -3,32 +3,25 @@ from the framing plan (dxf/plan_counts.py, with each beam's length from its elev
 compute/beams.py with the preset. No Claude call."""
 from __future__ import annotations
 
-import re
-
 from ..compute.beams import beam_members
 from ..conventions import Conventions
 from ..dxf.index import DxfIndex
+from ..dxf.levels import same_level
 from ..dxf.plan_counts import beam_counts
 from ..models import BBSMember, ReviewItem, SheetInfo
 from .beam_elevations import read_elevations
 
-_TOC = re.compile(r"TOC\s*([+-]?\s*\d+)", re.I)
-
-
-def _toc(title: str) -> str:
-    m = _TOC.search(title or "")
-    return m.group(1).replace(" ", "") if m else ""
-
-
 def pair_sheets(sheets: list[SheetInfo]) -> list[tuple[SheetInfo, SheetInfo | None]]:
-    """Each beam detail sheet with its framing plan: the plan of the same level (TOC in the title), or the
-    only plan of the file. A detail sheet with no plan is returned with None (1 no. per mark, flagged)."""
+    """Each beam detail sheet with its framing plan: the plan of the same level (TOC, else the floor named in
+    the title, IN5 - a 'ground floor roof' detail sheet goes with the 'first floor framing' plan), or the only
+    plan of the file when the titles name no level. A detail sheet with no plan is returned with None."""
     details = [s for s in sheets if s.kind == "beam_detail" and not s.off_sheet and not s.superseded_by]
     plans = [s for s in sheets if s.kind == "framing_plan" and not s.off_sheet and not s.superseded_by]
     out = []
     for d in details:
-        same = [p for p in plans if _toc(p.title) and _toc(p.title) == _toc(d.title)]
-        out.append((d, same[0] if same else (plans[0] if len(plans) == 1 and not _toc(plans[0].title) else None)))
+        same = [p for p in plans if same_level(p.title, d.title)]
+        unknown = [p for p in plans if same_level(p.title, d.title) is None]
+        out.append((d, same[0] if same else (unknown[0] if len(plans) == 1 and unknown else None)))
     return out
 
 

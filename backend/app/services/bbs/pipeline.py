@@ -21,6 +21,7 @@ from .dxf.rules import stirrup_rule
 from .config import settings
 from .conventions import get_conventions
 from .dxf.index import DxfIndex, load_dxf
+from .dxf.levels import describe as describe_level, framing_level, toc as toc_level
 from .dxf.plan_counts import beam_counts, column_counts, slab_panel_counts
 from .dxf.paperspace import paper_sheets
 from .dxf.sheets import _mark_superseded, find_sheets
@@ -103,6 +104,7 @@ def file_sheets(idx) -> list[SheetInfo]:
     for s in out:
         texts = sorted(t.text for t in idx.texts_in(*s.bbox))
         s.content_sig = hashlib.sha1("\n".join(texts).encode()).hexdigest()[:12]
+        s.level = describe_level(s.title)
     return out
 
 
@@ -239,6 +241,22 @@ def select_sheets(sheets: list[SheetInfo], opt: JobOptions) -> tuple[dict[str, l
     out = defaultdict(list)
     for s in chosen:
         out[s.kind].append(s)
+    # floor sheets of several levels in one job (IN5): the totals would mix floors - say so
+    floor_kinds = ("beam_detail", "framing_plan", "slab_rf", "slab_bottom_extra", "slab_top_extra")
+    levels = defaultdict(list)
+    for s in chosen:
+        if s.kind in floor_kinds:
+            tc = toc_level(s.title)
+            lv = f"TOC {tc:+.0f}" if tc is not None else framing_level(s.title)
+            levels[str(lv) if lv is not None else "?"].append(s)
+    named = {k: v for k, v in levels.items() if k != "?"}
+    if len(named) > 1:
+        review.append(ReviewItem(element="general", severity="check",
+                                 text="Sheets of several levels selected: " + "; ".join(
+                                     f"{v[0].level or k} ({', '.join(s.id for s in v)})" for k, v in sorted(named.items()))
+                                 + ". Each level is taken off, and the beam / slab totals add them up; use title_filter "
+                                   "or sheet_ids for one level. Site BBS sheets name the floor below "
+                                   "('Nth floor framing' = '(N-1)th floor roof')."))
     return out, review
 
 
