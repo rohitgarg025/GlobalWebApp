@@ -1,8 +1,9 @@
-# LibreDWG (dwg2dxf) for the Quantity Takeoff module, built from the GNU release
+# LibreDWG (dwg2dxf, dwgread) for the Quantity Takeoff and BBS modules, built from the GNU release.
+# 0.15 or later: 0.13 loses the drawing of some AC1018 files and cannot decode some AC1032 files.
 FROM python:3.11-slim AS libredwg
-ARG LIBREDWG_VERSION=0.13.3
+ARG LIBREDWG_VERSION=0.15
 RUN apt-get update \
- && apt-get install -y --no-install-recommends build-essential curl ca-certificates xz-utils texinfo \
+ && apt-get install -y --no-install-recommends build-essential curl ca-certificates xz-utils texinfo pkg-config \
  && rm -rf /var/lib/apt/lists/*
 RUN curl -fsSL "https://ftp.gnu.org/gnu/libredwg/libredwg-${LIBREDWG_VERSION}.tar.xz" | tar -xJ \
  && cd "libredwg-${LIBREDWG_VERSION}" \

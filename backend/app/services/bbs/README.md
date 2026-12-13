@@ -87,7 +87,67 @@ off: readers that report where they read (raft extras, any-member) are matched c
 callout; schedule and legend readers cover their sheet. The workbook's Coverage sheet shows it.
 
 `python -m app.services.bbs.benchmark BBS.xlsx site.json` scores a workbook against a site BBS
-(tonnes per element and dia); keep drawings and site files outside the repository.
+(tonnes per element and dia); add `--marks ref.json [--set NAME] [--sheet "Beam Steel"]` to score
+each member mark too (count and kg, flagged past 2 %), so errors that offset each other show. The
+unit weights are read from the workbook's own formulas (its preset), not one global table.
+
+`python -m app.services.bbs.bench_all MANIFEST.json --record scores.jsonl` re-runs every benchmark
+(code runs on the drawings, or workbooks from the web job), checks each element and dia against its
+target and appends the scores with the git commit. A benchmark whose files are missing is reported as
+skipped, never passed. The manifest format is in `bench_all.py`. Keep drawings, site files, manifests
+and score records outside the repository.
+
+## Code-only readers (added with Commercial-3)
+
+Some consultants draw everything a BBS needs as geometry and dimension text, so it can be read
+exactly by code, with no Claude call. These readers came out of Commercial-3 (Jagatpura, Vijaytech,
+49 DWGs, 2,658 t site BBS) and are run with `code_run.py`:
+
+    python -m app.services.bbs.code_run --preset gbpl_c3_site --floor FLOOR.dwg[:set] \
+        --columns COLUMN_SCHEDULE.dwg --storeys storeys.json --out BBS.xlsx
+
+| File | What it reads |
+|---|---|
+| `dxf/convert.py` | DWG -> DXF with LibreDWG `dwg2dxf` (>= 0.15, set `BBS_DWG2DXF`); a near-empty result is an error asking for a DXF export |
+| `dxf/dwgjson.py` | IN2 fallback: rebuild the DXF from `dwgread -O JSON` (model space, paper space, blocks) when dwg2dxf fails or loses the drawing (`BBS_DWGREAD`) |
+| `dxf/paperspace.py` | sheets in paper space: viewport model boxes (with `view_target_point`), title blocks, and each viewport classified by its content (framing / beam / bottom extra / top extra) |
+| `dxf/dimbars.py` | bar zones: a dimension whose text is a bar spec measures the distribution width; the drawn bars its dimension line crosses (dots) give the lengths; a bar seen through two zones is counted once with the larger count |
+| `compute/flat_slab.py` | one flat-slab floor: main mesh both ways, bottom / top extras, drops (bottom mesh + shear pins), chairs (preset rate), beams from ring-zone dimensions and CONT / EXT callouts |
+| `extract/column_schedule.py` | column schedule tables (SIZE / REINF. / RINGS per storey band) and ring sets measured from the ring detail panels |
+| `extract/beam_elevations.py` | beam elevations drawn as geometry (SG Structures / Radisson): extent from the stirrup dimension chain by the label, sections from repeated labels, bars by layer role (`layer_roles` in the preset replaces a default), callouts tied to bars through leaders, supports from column / wall lines (cross beams when fewer than two), each elevation's notes on Review Items |
+| `extract/beam_set.py` | one beam detail sheet with its framing plan (same TOC in the title): reader + plan counts + `compute/beams.py`; `code_run --beams FILE[:DETAIL[:PLAN]]` |
+| `dxf/notation.py` | shared callout tokenizer: `2-16# Thru.`, `4-25#+4-20#`, `2X4-10# S.F.R`, stirrup specs `[2-L] 8#As per Sch.`, `6L-10@100C/C` |
+| `site_bbs.py` | a site BBS workbook (columns found by header words, so GBPL, Radisson and BITS layouts; cut lengths in m are scaled): rows per element sheet, checks (rows vs the sheet's own total, copied sheets, fractional bars, blank lengths, blocks entered twice) and a benchmark JSON with per-mark totals |
+
+Sheets in paper space (`dxf/paperspace.py: paper_sheets`, used by the web job): one sheet per drawing
+viewport, titled from the title block on its right (`SHEET TITLE:` / `DRG. NO. - x` / revision / date).
+Model-space drawing in no viewport is listed on Review Items and not read. Same drawing number and title
+counts as a copy only when the content matches. `python -m app.services.bbs.sheet_report FILE.dxf ...`
+lists every sheet and fails if one is dropped without a review line.
+
+Commercial-3 results (from `Commercial3_BBS_from_drawings.xlsx`): typical floors 1-10 % under the
+site BBS, columns about 10 % under (the site's column sheets also hold the staircases), basements and
+footings 15-50 % under (podium, ramp and footing-edge steel are on drawings not read yet).
+The flat-slab and column-schedule code readers are not wired into the web job yet. The beam elevation
+reader is: with `beam_reader="auto"` (the default) a beam detail sheet it reads well skips Claude.
+
+Radisson beams from the drawings (`code_run --beams`, preset `radisson_site`, counts from the framing
+plan): Haveli LG roof 25.86 t vs 26.14 t reference (-1.1 %, 42 of 44 marks within 2 %); Palace GF roof
+61.97 t vs 58.96 t (+5.1 %, 25 of 32). The Palace misses are mostly reference errors (see CHANGES.md).
+Plan counts use each beam's elevation length: two labels of a mark on one line are the two ends of one
+beam only when they are closer than the beam is long.
+
+## Presets: values per element
+
+Every number that differed between projects is a preset field, so the readers stay generic. Values
+set per element: bend deduction (`bend_deduction_by_element`, e.g. raft 1d, column 2d), steel and
+concrete grade, covers (beam top, slab top separate), laps, Ld rounding (`ld_rounding`: up or
+nearest), raft edge legs per face (`raft_edge_leg_bottom_mm` / `_top_mm`), beam end leg
+(`half_depth_plus`: D/2 + 50), inner-ring rule, side-face bars (include or report only), ring and tie
+spacing when not drawn, column starter legs, slab bar style (alternate straight / cranked, binders),
+chairs by depth and the bar-count rule. Wired into compute now: bend deduction per element, beam end
+legs, raft legs per face and Ld rounding; the other new fields are read by the readers of phase 4.
+Keep two presets where the site differs from the drawings ("as designed" and "site").
 
 ## Options worth knowing
 
@@ -96,7 +156,7 @@ callout; schedule and legend readers cover their sheet. The workbook's Coverage 
 | `sheet_ids` | Use exactly these sheets (ids from analyze, e.g. `F1-S15`). Use it when a file holds marked-up copies of a drawing. |
 | `title_filter` | Regex on sheet titles for beam, slab and plan sheets. Column schedules are kept, because a schedule covers every floor. |
 | `column_band` | Which storey to take from the column schedule, in plain words. |
-| `conventions_preset` | `is_code_default` (IS 456 / 13920 style) or `gbpl_site` (what your site engineers' BBS does: 36d column laps, 46d beam laps, no ties in the joint, 550 mm confining zone, chairs). |
+| `conventions_preset` | `is_code_default` (IS 456 / 13920 style), `gbpl_site` (what your site engineers' BBS does: 36d column laps, 46d beam laps, no ties in the joint, 550 mm confining zone, chairs), `gbpl_c3_site` (Commercial-3), `bits_site` / `bits_designed` (BITS Pilani: site practice / general notes), `radisson_site` (Radisson Kukas). |
 | `conventions` | Override any field in `conventions.py` (floor height, covers, lap d, hooks, bend deduction, stock length, chairs per m², …). |
 | `beam_counts`, `column_counts` | Override member numbers after checking the plan. |
 

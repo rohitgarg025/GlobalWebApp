@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import math
 import re
+from collections import Counter
 from dataclasses import dataclass, field
 
 from shapely.affinity import translate
@@ -17,8 +18,8 @@ from shapely.geometry import Point, Polygon
 from shapely.ops import unary_union
 
 from .index import DxfIndex, clean_text
+from .notation import spaced
 
-DIA_AT = re.compile(r"(\d{1,2})\s*(?:#|Ø|φ|%%[cC]|mm|MM|Ø)?\s*@\s*(\d{2,3})")
 OUTLINE_LAYER = re.compile(r"FOOT|RAFT|FDN|FOUND|MAT\b", re.I)
 NOT_OUTLINE_LAYER = re.compile(r"TITLE|BORDER|FRAME|KHAS|PLOT|BOUND|SITE|GRID|DIM|TEXT|HATCH|ARROW|LEGEND", re.I)
 PIT_LAYER = re.compile(r"PIT|SUMP|RCC.?WALL|LIFT|TANK|OPENING|CUT.?OUT", re.I)
@@ -40,6 +41,9 @@ class RaftGeometry:
     outline_layer: str = ""
     pits: list[Polygon] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
+    outlines: list[Polygon] = field(default_factory=list)    # every raft on the plan (outline = the largest)
+    footings: list[Polygon] = field(default_factory=list)    # footings / combined footings in the same layout
+    voids: list[Polygon] = field(default_factory=list)       # openings through the raft: deducted, no pit mesh
 
 
 def _in(box, b) -> bool:
@@ -76,6 +80,70 @@ def closed_polygons(idx: DxfIndex, box, min_area: float = 1e5, lenient_layers: r
     return out
 
 
+VOID_TEXT = re.compile(r"\bVOID\b|\bOPENING\b|CUT\s*-?\s*OUT|\bSHAFT\b", re.I)
+LOOSE_LAYER = re.compile(OUTLINE_LAYER.pattern + "|" + PIT_LAYER.pattern + r"|VOID|SHAFT", re.I)
+
+
+def _segments(idx: DxfIndex, box, layer_rx: re.Pattern | None = None) -> dict[str, list]:
+    """LINE pieces and open-polyline sides inside a sheet, by layer."""
+    out: dict[str, list] = {}
+    for e in idx.ents_in(*box, max_rel_size=1.01):
+        t = e.dxftype()
+        l = e.dxf.layer
+        if layer_rx is not None and not layer_rx.search(l):
+            continue
+        try:
+            if t == "LINE":
+                a, b = e.dxf.start, e.dxf.end
+                segs = [((a.x, a.y), (b.x, b.y))]
+            elif t == "LWPOLYLINE" and not e.closed:
+                pts = [(p[0], p[1]) for p in e.get_points()]
+                segs = list(zip(pts, pts[1:]))
+            else:
+                continue
+        except Exception:      # noqa: BLE001 - a malformed entity only loses its lines
+            continue
+        out.setdefault(l, []).extend(s for s in segs if math.dist(*s) > 1)
+    return out
+
+
+def loose_polygons(idx: DxfIndex, box, min_area: float = 1e6, snap: float = 5.0,
+                   layer_rx: re.Pattern | None = LOOSE_LAYER) -> list[tuple[str, Polygon]]:
+    """RF3: outlines drawn as loose lines (or open polylines) closed into shapes. Ends are snapped to
+    `snap` mm so a near-miss corner still closes; only faces with no other face inside are kept per
+    layer group, i.e. the shapes as drawn, not every cell of a crossing line pattern."""
+    from shapely.geometry import LineString
+    from shapely.ops import polygonize, unary_union
+    out = []
+    for l, segs in _segments(idx, box, layer_rx).items():
+        if len(segs) < 3 or len(segs) > 5000:
+            continue
+        lines = [LineString([(round(a[0] / snap) * snap, round(a[1] / snap) * snap),
+                             (round(b[0] / snap) * snap, round(b[1] / snap) * snap)]) for a, b in segs]
+        lines = [g for g in lines if g.length > 0]
+        try:
+            faces = list(polygonize(unary_union(lines)))
+        except Exception:      # noqa: BLE001 - topology failure: the layer has no usable faces
+            continue
+        for g in faces:
+            if g.area >= min_area and _in(box, g.bounds):
+                out.append((l, Polygon(g.exterior)))
+    return out
+
+
+def _has_cross(g: Polygon, segs: list) -> bool:
+    """An X across the shape: two lines each joining opposite corners of its bounds."""
+    x0, y0, x1, y1 = g.bounds
+    tol = 0.05 * max(x1 - x0, y1 - y0)
+    diag = [((x0, y0), (x1, y1)), ((x0, y1), (x1, y0))]
+    found = set()
+    for a, b in segs:
+        for k, (p, q) in enumerate(diag):
+            if (math.dist(a, p) < tol and math.dist(b, q) < tol) or (math.dist(a, q) < tol and math.dist(b, p) < tol):
+                found.add(k)
+    return len(found) == 2
+
+
 def hatch_polygons(e) -> list[Polygon]:
     from ezdxf import path as ezpath
     out = []
@@ -91,27 +159,122 @@ def hatch_polygons(e) -> list[Polygon]:
     return out
 
 
-def raft_outline(idx: DxfIndex, box) -> RaftGeometry:
-    """The raft: the largest closed shape on a foundation-like layer, else the largest closed
-    shape that is not a title block, plot line or the sheet border."""
+DOTTED = re.compile(r"DOT|DASH|HIDDEN|DOTE|CENT", re.I)
+HELD_LAYER = re.compile(r"COL|PED|PEDESTAL|PIER", re.I)             # what a raft holds, never a raft itself
+HOLDS = re.compile(r"^(?:[A-Z]{1,3})\s*-?\s*\d{1,3}[A-Z]?$")      # a column / footing / pedestal mark
+
+
+def _dotted_layers(idx: DxfIndex, layers) -> set[str]:
+    out = set()
+    for l in layers:
+        lt = ""
+        try:
+            if idx.doc is not None and idx.doc.layers.has_entry(l):
+                lt = idx.doc.layers.get(l).dxf.linetype or ""
+        except Exception:      # noqa: BLE001 - a broken layer table only loses this hint
+            lt = ""
+        if DOTTED.search(l) or DOTTED.search(lt):
+            out.add(l)
+    return out
+
+
+def raft_outline(idx: DxfIndex, box, raft_min_area_m2: float = 200.0) -> RaftGeometry:
+    """The raft: chosen by what a shape holds, not by its size (RF1). Candidates are closed shapes that
+    are not title blocks, plot lines, dimensions or the sheet border, and not drawn dotted or dashed
+    (the building line above is). A candidate holds a foundation when column / footing marks or other
+    closed shapes (columns, pedestals) lie inside it. Shapes on a foundation-named layer come first.
+    Every outermost candidate that holds a foundation is a raft (a plan can carry several); `outline`
+    is the largest. An outline much smaller than the area the plan's marks spread over is flagged.
+    RF2: each outline is classed by its size and the columns it holds: `raft_min_area_m2` or more with
+    two or more columns = raft; one column = footing; else combined footing. Only rafts are returned
+    as outlines; footings are listed."""
     polys = closed_polygons(idx, box, lenient_layers=PIT_LAYER)
+    loose = [(l, g) for l, g in loose_polygons(idx, box)
+             if not any(abs(q.area - g.area) < 0.02 * g.area and q.buffer(50).contains(g) for _, q in polys)]
+    polys += loose
     sheet_area = (box[2] - box[0]) * (box[3] - box[1])
-    named = [(l, g) for l, g in polys if OUTLINE_LAYER.search(l) and g.area < 0.7 * sheet_area]
+    dotted = _dotted_layers(idx, {l for l, _ in polys})
+    marks = [(t.x, t.y) for t in idx.texts_in(*box) if HOLDS.match(t.text.strip())]
     geo = RaftGeometry(outline=None)
-    if named:
-        geo.outline_layer, geo.outline = max(named, key=lambda t: t[1].area)
-    else:
-        rest = [(l, g) for l, g in polys if not NOT_OUTLINE_LAYER.search(l) and g.area < 0.5 * sheet_area]
-        if rest:
-            geo.outline_layer, geo.outline = max(rest, key=lambda t: t[1].area)
-            geo.notes.append(f"Raft outline taken as the largest closed shape (layer '{geo.outline_layer}'): "
-                             f"{geo.outline.area / 1e6:.1f} m2 - confirm")
+
+    def holds(g: Polygon) -> int:
+        n = sum(1 for x, y in marks if g.contains(Point(x, y)))
+        n += sum(1 for _, q in polys if q.area < 0.2 * g.area and g.contains(q.centroid))
+        return n
+
+    def pick(cands, least=1):
+        cands = [(l, g) for l, g in cands if holds(g) >= least]
+        cands.sort(key=lambda t: -t[1].area)
+        keep = []
+        for l, g in cands:
+            if not any(k.buffer(10).contains(g) for _, k in keep):
+                keep.append((l, g))
+        return keep
+
+    plain = [(l, g) for l, g in polys if l not in dotted and not NOT_OUTLINE_LAYER.search(l) and not PIT_LAYER.search(l)
+             and not HELD_LAYER.search(l)]
+    named = pick([(l, g) for l, g in plain if OUTLINE_LAYER.search(l) and g.area < 0.7 * sheet_area])
+    chosen = named or pick([(l, g) for l, g in plain if g.area < 0.5 * sheet_area], least=3)
+    if chosen:
+        from .plan_counts import COL_MARK
+        cols = [(t.x, t.y) for t in idx.texts_in(*box) if COL_MARK.match(t.text.strip())]
+        kinds = []
+        for _, g in chosen:
+            n = sum(1 for x, y in cols if g.contains(Point(x, y)))
+            kinds.append("raft" if g.area >= raft_min_area_m2 * 1e6 and n >= 2 else ("footing" if n <= 1 else "combined footing"))
+        foot = [(k, g) for k, (_, g) in zip(kinds, chosen) if k != "raft"]
+        if foot:
+            c = Counter(k for k, _ in foot)
+            geo.notes.append("Foundation outlines that are not rafts (by the marks they hold): "
+                             + ", ".join(f"{v} {k}{'s' if v > 1 else ''}" for k, v in c.items())
+                             + " - taken off as footings, not as raft mesh")
+            geo.footings = [g for _, g in foot]
+        chosen = [c_ for k, c_ in zip(kinds, chosen) if k == "raft"]
+    if not chosen and not geo.footings:
+        big = [g for l, g in polys if l in dotted and g.area < 0.7 * sheet_area]
+        if big:
+            geo.notes.append(f"Only a dotted / dashed outline ({max(g.area for g in big) / 1e6:.0f} m2) encloses the plan: "
+                             "taken as the building line, not as a raft")
+        return geo
+    if not chosen:
+        return geo
+    geo.outlines = [g for _, g in chosen]
+    geo.outline_layer, geo.outline = chosen[0]
+    if not named:
+        geo.notes.append(f"Raft outline taken as the closed shape holding the foundation (layer '{geo.outline_layer}'): "
+                         f"{geo.outline.area / 1e6:.1f} m2 - confirm")
+    if len(chosen) > 1:
+        geo.notes.append(f"{len(chosen)} separate outlines hold foundations: " + ", ".join(f"{g.area / 1e6:.1f} m2" for _, g in chosen))
+    if len(marks) >= 4:
+        from shapely.geometry import MultiPoint
+        spread = MultiPoint(marks).convex_hull.area
+        total = sum(g.area for _, g in chosen)
+        if spread > 0 and total < 0.2 * spread:
+            geo.notes.append(f"The outline(s) cover {total / 1e6:.0f} m2 while the plan's marks spread over {spread / 1e6:.0f} m2: "
+                             "isolated footings, or outlines not drawn closed - check")
+    if loose and any(g is c for _, c in chosen for _, g in loose):
+        geo.notes.append("A raft outline was drawn as loose lines and closed into a shape (RF3) - check it")
     if geo.outline is None:
         return geo
+    # RF3: voids - a shape with an X across it, or labelled VOID / OPENING / CUT OUT / SHAFT, inside a raft
+    segs = [s_ for v in _segments(idx, box).values() for s_ in v]
+    vtext = [(t.x, t.y) for t in idx.texts_in(*box) if VOID_TEXT.search(t.text)]
+    for l, g in sorted(polys, key=lambda t: -t[1].area):
+        if l in dotted or not (5e5 <= g.area <= 0.25 * geo.outline.area):
+            continue
+        if not any(o.contains(g.centroid) for o in geo.outlines):
+            continue
+        if any(v.buffer(10).contains(g) for v in geo.voids):
+            continue
+        if _has_cross(g, segs) or any(g.contains(Point(x, y)) for x, y in vtext):
+            geo.voids.append(g)
+    if geo.voids:
+        geo.notes.append(f"{len(geo.voids)} void(s) / opening(s) through the raft (X or VOID label): "
+                         + ", ".join(f"{g.area / 1e6:.1f} m2" for g in geo.voids) + " - deducted from the mesh")
     # lift pits / sumps / openings: closed shapes on pit-like layers inside the raft; keep the
     # outer face only (inner wall faces are drawn as a second, smaller rectangle)
     cand = [g for l, g in polys if PIT_LAYER.search(l) and 2e6 <= g.area <= 0.25 * geo.outline.area
-            and geo.outline.contains(g.centroid)]
+            and geo.outline.contains(g.centroid) and not any(v.buffer(10).contains(g) for v in geo.voids)]
     cand.sort(key=lambda g: -g.area)
     for g in cand:
         if not any(p.buffer(10).contains(g) for p in geo.pits):
@@ -218,18 +381,17 @@ def mesh_legend(idx: DxfIndex, box) -> dict[tuple[str, str], tuple[int, int, str
             continue
         d = re.search(r"[\"'\s]([XY])[\"'\s]*\s*DIR", u + " ").group(1).lower()
         part = "pit" if re.search(r"PIT|SUMP|TANK", u) else "raft"
-        row = [v for v in texts if v is not t and abs(v.y - t.y) < 1.2 * max(t.height, v.height) and v.x > t.x and DIA_AT.search(v.text)]
+        row = [v for v in texts if v is not t and abs(v.y - t.y) < 1.2 * max(t.height, v.height) and v.x > t.x and spaced(v.text)]
         if not row:
-            m = DIA_AT.search(t.text)
-            if not m:
+            if not spaced(t.text):
                 continue
             val = t.text
         else:
             val = min(row, key=lambda v: v.x - t.x).text
-        m = DIA_AT.search(val)
+        dia, sp = spaced(val)[0]
         top, bot = "TOP" in u, bool(re.search(r"BOT", u))
         layers = "both" if (top and bot) or "THRU" in (u + val.upper()) and not (top ^ bot) else ("top" if top else "bottom")
-        out.setdefault((part, d), (int(m.group(1)), int(m.group(2)), layers))
+        out.setdefault((part, d), (dia, sp, layers))
     return out
 
 
@@ -243,7 +405,7 @@ def code_table(idx: DxfIndex, box) -> dict[str, list[tuple[int, int]]]:
         for r in texts:
             if r.y >= hdr.y or hdr.y - r.y > 40 * h or abs(r.x - hdr.x) > 40 * h:
                 continue
-            bars = [(int(a), int(b)) for a, b in DIA_AT.findall(r.text)]
+            bars = spaced(r.text)
             if not bars:
                 continue
             left = [t for t in texts if abs(t.y - r.y) < 0.8 * max(r.height, h * 0.6) and r.x - 15 * h < t.x < r.x
@@ -260,7 +422,7 @@ def code_table_points(idx: DxfIndex, box) -> list[tuple[float, float]]:
     pts = []
     for hdr in [t for t in texts if t.text.strip().upper() in ("CODE", "CODES", "MARK")]:
         h = hdr.height or 200
-        pts += [(r.x, r.y) for r in texts if r.y < hdr.y and hdr.y - r.y <= 40 * h and abs(r.x - hdr.x) <= 40 * h and DIA_AT.search(r.text)]
+        pts += [(r.x, r.y) for r in texts if r.y < hdr.y and hdr.y - r.y <= 40 * h and abs(r.x - hdr.x) <= 40 * h and spaced(r.text)]
     return pts
 
 

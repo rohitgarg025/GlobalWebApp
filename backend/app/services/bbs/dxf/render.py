@@ -29,6 +29,41 @@ def _nice_step(span: float, n: int = 8) -> float:
     return 10 * mag
 
 
+def _clamp_symbols(idx: DxfIndex, ents: list, region, symbol_max_entities: int = 20,
+                   cap_text_heights: float = 3.0) -> list:
+    """SH11: arrowheads and other small symbol blocks inserted at a large scale (BITS: leader arrows the size
+    of a bay) render as black shapes over the bars. A symbol block (at most `symbol_max_entities` entities)
+    whose insert is larger than `cap_text_heights` x the region's text height is drawn scaled down about its
+    insertion point (the arrow tip) to that size. Only the picture changes: the index and texts are untouched."""
+    import numpy as np
+    from ezdxf import bbox as ezbbox
+    hs = [t.height for t in idx.texts_in(*region) if t.height > 0]
+    if not hs:
+        return ents
+    cap = cap_text_heights * float(np.median(hs))
+    out = []
+    for e in ents:
+        if e.dxftype() == "INSERT":
+            blk = idx.doc.blocks.get(e.dxf.name)
+            if blk is not None and 0 < len(blk) <= symbol_max_entities:
+                try:
+                    bb = ezbbox.extents([e], fast=True)
+                    size = max(bb.size.x, bb.size.y) if bb.has_data else 0.0
+                except Exception:
+                    size = 0.0
+                if size > cap:
+                    try:
+                        c = e.copy()
+                        k = cap / size
+                        for a in ("xscale", "yscale", "zscale"):
+                            c.dxf.set(a, e.dxf.get(a, 1.0) * k)
+                        e = c
+                    except Exception:  # an insert that cannot be copied is drawn as it is
+                        pass
+        out.append(e)
+    return out
+
+
 def render_region(idx: DxfIndex, region: tuple[float, float, float, float], long_edge_px: int = 2400,
                   core: tuple[float, float, float, float] | None = None, grid: bool = True) -> bytes:
     """Return PNG bytes of the region. `core` (optional) is outlined with a dashed red box."""
@@ -42,7 +77,7 @@ def render_region(idx: DxfIndex, region: tuple[float, float, float, float], long
     W, H = wpx + ml, hpx + mb
     fig = plt.figure(figsize=(W / 100, H / 100), dpi=100)
     ax = fig.add_axes([ml / W, mb / H, wpx / W, hpx / H])
-    ents = idx.ents_in(x0, y0, x1, y1)
+    ents = _clamp_symbols(idx, idx.ents_in(x0, y0, x1, y1), (x0, y0, x1, y1))
     try:
         Frontend(RenderContext(idx.doc), MatplotlibBackend(ax, adjust_figure=False), config=_CFG).draw_entities(ents)
     except Exception as exc:  # one bad entity must not lose the tile

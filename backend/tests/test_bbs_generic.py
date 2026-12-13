@@ -8,7 +8,8 @@ import unittest
 from app.services.bbs.compute.generic import generic_members
 from app.services.bbs.compute.shapes import bar_count, cut_length
 from app.services.bbs.conventions import get_conventions
-from app.services.bbs.dxf.details import BAR_RX, Callout, match
+from app.services.bbs.dxf.details import Callout, match
+from app.services.bbs.dxf.notation import is_bar_text
 from app.services.bbs.models import GenericBarSet
 
 SITE = get_conventions("gbpl_site")
@@ -68,15 +69,38 @@ class GenericComputeTests(unittest.TestCase):
 class CoverageTests(unittest.TestCase):
     def test_callout_patterns(self):
         for t in ("16#@200c/c", "12@200C/C", "3-25", "8# RINGS @100", "10#@200mm c/c", "2-20#"):
-            self.assertTrue(BAR_RX.search(t), t)
+            self.assertTrue(is_bar_text(t), t)
         for t in ("SECTION Z-Z", "SBC=35 MT/Sq.M", "RAHUL SHARMA"):
-            self.assertFalse(BAR_RX.search(t), t)
+            self.assertFalse(is_bar_text(t), t)
 
     def test_match(self):
         cs = [Callout("S1", "16#@200", 1000, 1000, 100), Callout("S1", "12#@150", 90000, 1000, 100)]
         hit, miss = match(cs, [(1500, 1200)])
         self.assertEqual([c.text for c in hit], ["16#@200"])
         self.assertEqual([c.text for c in miss], ["12#@150"])
+
+
+class CoverageDimTextTests(unittest.TestCase):
+    def test_spec_written_as_dimension_text_is_a_callout(self):                                      # NT5
+        import tempfile
+        from pathlib import Path
+        import ezdxf
+        from app.services.bbs.dxf.details import bar_callouts
+        from app.services.bbs.dxf.index import load_dxf
+        from app.services.bbs.models import SheetInfo
+        with tempfile.TemporaryDirectory() as d:
+            doc = ezdxf.new()
+            msp = doc.modelspace()
+            msp.add_linear_dim(base=(0, 500), p1=(0, 0), p2=(3000, 0), text="\\A1;#10@150 C/C").render()
+            msp.add_linear_dim(base=(0, 900), p1=(0, 0), p2=(3000, 0)).render()          # a plain length
+            msp.add_text("SECTION A-A", height=100).set_placement((0, -500))
+            path = str(Path(d) / "z.dxf")
+            doc.saveas(path)
+            sheet = SheetInfo(id="S01", bbox=(-1000, -1000, 4000, 2000), kind="raft_section", title="")
+            calls = bar_callouts(load_dxf(path), sheet)
+            self.assertEqual(len(calls), 1)
+            self.assertTrue(calls[0].text.startswith("#10@150 C/C"), calls[0].text)
+            self.assertEqual(calls[0].title, "SECTION A-A")
 
 
 class CoverageProducedTests(unittest.TestCase):
@@ -96,10 +120,7 @@ class CoverageProducedTests(unittest.TestCase):
 
 class BeamMarkTests(unittest.TestCase):
     def test_marks_with_sizes_in_any_brackets(self):
-        from app.services.bbs.dxf.plan_counts import BEAM_MARK
-        from app.services.bbs.extract.beams import MARK_LABEL
-        for t in ("B3[450X600]", "B19(450X600)", "LB8[230x775]", "B12A", "B3 (450 x 600)"):
-            self.assertTrue(MARK_LABEL.match(t), t)
-        for t in ("B19(450X600)", "B3[450X600]", "B12"):
-            self.assertTrue(BEAM_MARK.match(t), t)
-        self.assertEqual(BEAM_MARK.match("B19(450X600)").group(2), "19")
+        from app.services.bbs.dxf.notation import member_marks
+        for t in ("B3[450X600]", "B19(450X600)", "LB8[230x775]", "B12A", "B3 (450 x 600)", "B12"):
+            self.assertTrue(member_marks(t), t)
+        self.assertEqual(member_marks("B19(450X600)")[0].number, "19")

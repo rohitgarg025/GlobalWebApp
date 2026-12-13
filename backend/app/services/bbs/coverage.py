@@ -11,7 +11,8 @@ from .dxf.details import bar_callouts, match
 READER = {
     "beam_detail": ("beams", "Beams"), "slab_rf": ("slab", "Slabs"), "column_schedule": ("columns", "Column schedule"),
     "raft_mesh": ("raft", "Raft mesh (geometry + legend)"), "raft_bottom_extra": ("raft", "Raft extras / coded zones"),
-    "raft_top_extra": ("raft", "Raft extras"), "footing_detail": ("footings", "Footings"),
+    "raft_top_extra": ("raft", "Raft extras"),
+    "raft_face": ("raft", "Raft per face and direction (code)"), "footing_detail": ("footings", "Footings"),
     "raft_section": ("others", "Any member"), "wall_detail": ("others", "Any member"),
     "pedestal_detail": ("others", "Any member"), "other": ("others", "Any member"),
 }

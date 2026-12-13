@@ -50,7 +50,7 @@ class _Ctx:
         self.plan, self.conv = plan, conv
         self.cover, self.cover_basis, self.cover_src = cover
         self.fck, self.fy = fck or 25, fy or 500
-        self.ld_d, self.ld_basis = is_code.ld_d(self.fck, self.fy)
+        self.ld_d, self.ld_basis = is_code.ld_d(self.fck, self.fy, conv.ld_rounding)
         self.grade_src = "drawing" if fck and fy else "IS"
 
     def is_edge(self, p, vec) -> bool:

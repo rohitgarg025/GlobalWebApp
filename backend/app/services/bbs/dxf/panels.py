@@ -19,12 +19,11 @@ from shapely.geometry import LineString, Point, Polygon
 from shapely.ops import unary_union
 
 from .index import DxfIndex
+from .notation import count_note, spaced
 
 SUPPORT_LAYER = re.compile(r"BEAM|COL|WALL|SHEAR", re.I)
 SLAB_BAR_LAYER = re.compile(r"SLAB\s*[_\- ]?\s*(STL|STEEL|BAR|REINF|R\.?F)|SLABSTL", re.I)
-CALLOUT = re.compile(r"(\d{1,2})\s*(?:#|Ø|φ|%%[cC]|mm|MM|T|Y)\s*@\s*(\d{2,3})")
 TAG = re.compile(r"^\s*(S\d{1,2}[A-Z]?)\s*(?:/\s*(\d{3}))?\s*$", re.I)
-COUNT_NOTE = re.compile(r"(\d+)\s*NO'?S?\.?\s*(?:OF\s*)?(\d{1,2})\s*(?:mm|#|Ø)", re.I)
 
 GAP = 150.0              # beam / column lines closer than 2*GAP are taken as touching
 MIN_PANEL_AREA = 1.5e6   # mm2
@@ -44,6 +43,15 @@ def _pts(e):
     except Exception:
         return None
     return None
+
+
+def _text_box(t) -> Polygon:
+    """Approximate extent of a single-line text (width 0.8 h per character), turned by its rotation."""
+    from shapely import affinity
+    h = t.height or 150
+    w = 0.8 * h * max(len(t.text.strip()), 1)
+    box = Polygon([(t.x, t.y), (t.x + w, t.y), (t.x + w, t.y + h), (t.x, t.y + h)])
+    return affinity.rotate(box, t.rot or 0, origin=(t.x, t.y)) if t.rot else box
 
 
 def _dashed(e) -> bool:
@@ -155,7 +163,7 @@ def find_panels(idx: DxfIndex, box) -> list[Panel]:
     return [Panel(poly=p, no=k + 1) for k, p in enumerate(keep)]
 
 
-def _tags(idx: DxfIndex, box) -> list[tuple[str, int | None, float, float]]:
+def _tags(idx: DxfIndex, box, with_height: bool = False) -> list[tuple]:
     """Slab tags: a text "S4" (or "S4/150") with its thickness "150" just below it. Tags are often
     loose attribute definitions, whose tag name is what is shown."""
     items = []
@@ -176,7 +184,7 @@ def _tags(idx: DxfIndex, box) -> list[tuple[str, int | None, float, float]]:
             near = [n for n in nums if 0 < y - n[2] < 4 * h and abs(n[1] - x) < 4 * h]
             if near:
                 th = min(near, key=lambda n: math.dist((n[1], n[2]), (x, y)))[0]
-        out.append((m.group(1).upper(), th, x, y))
+        out.append((m.group(1).upper(), th, x, y, h) if with_height else (m.group(1).upper(), th, x, y))
     return out
 
 
@@ -227,15 +235,15 @@ def _pair_callouts(idx: DxfIndex, box, bars: list[Bar]) -> list[tuple[str, float
                and not SUPPORT_LAYER.search(e.dxf.layer or "") and (p := _pts(e)) and len(p) == 2]
     texts = idx.texts_in(*box)
     tbs = [(t.x, t.y) for t in texts if t.text.strip().upper() in ("T/B", "T & B", "T&B", "TOP & BOTTOM")]
-    callouts = [t for t in texts if CALLOUT.search(t.text)]
+    callouts = [t for t in texts if spaced(t.text)]
     unpaired, pending = [], []
 
     def assign(t, mine):
-        m = CALLOUT.search(t.text)
+        dia, spacing = spaced(t.text)[0]
         h = t.height or 150
         tb = any(math.dist(q, (t.x, t.y)) < 8 * h for q in tbs) or bool(re.search(r"T\s*[/&]\s*B", t.text, re.I))
         for b in mine:
-            b.dia, b.spacing, b.callout, b.tb, b.mates = int(m.group(1)), int(m.group(2)), t.text.strip(), tb, mine
+            b.dia, b.spacing, b.callout, b.tb, b.mates = dia, spacing, t.text.strip(), tb, mine
 
     for t in callouts:
         h = t.height or 150
@@ -250,21 +258,51 @@ def _pair_callouts(idx: DxfIndex, box, bars: list[Bar]) -> list[tuple[str, float
             assign(t, mine)
         else:
             pending.append(t)
-    for t in pending:
+    # callouts with no leader: the nearest free bars, measured from the text's extent (a callout written
+    # beside a bar ends near it, its insertion point can be a callout's length away)
+    # A callout sits along the bar it names: bars parallel to the text come first, and the callout
+    # closest to its parallel bar claims it first (a stacked pair: the lower one names the bar it sits on)
+    def along(t) -> str:
+        r = (t.rot or 0) % 180
+        return "Y" if 45 < r < 135 else "X"
+
+    def parallel_d(t) -> float:
+        box = _text_box(t)
+        return min((b.geom.distance(box) for b in bars if b.dia is None and b.dir == along(t)), default=1e12)
+
+    late = []
+    for t in sorted(pending, key=parallel_d):
         h = t.height or 150
-        free = sorted((b for b in bars if b.dia is None and b.dir != "D"), key=lambda b: b.geom.distance(Point(t.x, t.y)))
-        if free and free[0].geom.distance(Point(t.x, t.y)) < 4 * h:
-            d0 = free[0].geom.distance(Point(t.x, t.y))
-            assign(t, [b for b in free if b.geom.distance(Point(t.x, t.y)) < d0 + 120 and b.dir == free[0].dir])
+        box = _text_box(t)
+        free = sorted((b for b in bars if b.dia is None and b.dir != "D"),
+                      key=lambda b: (b.dir != along(t) or b.geom.distance(box) >= 4 * h, b.geom.distance(box)))
+        if free and free[0].geom.distance(box) < 4 * h:
+            d0 = free[0].geom.distance(box)
+            assign(t, [b for b in free if b.geom.distance(box) < d0 + 120 and b.dir == free[0].dir])
+        else:
+            late.append(t)
+    # SL6: two callouts stacked where the bars cross ("10#@150c/c" over "10#@175c/c") name the two
+    # directions: one that found no bar of its own takes the free bars crossing its partner's
+    for t in late:
+        h = t.height or 150
+        mates = [o for o in callouts if o is not t and abs(o.x - t.x) < 2 * h and abs(o.y - t.y) < 4 * h]
+        named = {b.dir for o in mates for b in bars if b.callout == o.text.strip() and b.mates
+                 and min(b.geom.distance(_text_box(o)), 1e9) < 6 * h}
+        box = _text_box(t)
+        other = [b for b in bars if b.dia is None and b.dir in ("X", "Y") and named and b.dir not in named
+                 and b.geom.distance(box) < 12 * h]
+        if len(named) == 1 and other:
+            d0 = min(b.geom.distance(box) for b in other)
+            assign(t, [b for b in other if b.geom.distance(box) < d0 + 400])
         else:
             unpaired.append((t.text.strip(), t.x, t.y))
     for t in texts:                               # "3 NO. 16mm" next to diagonal (trimmer / corner) bars
-        m = COUNT_NOTE.search(t.text)
-        if m:
+        cn = count_note(t.text)
+        if cn:
             diag = [b for b in bars if b.dir == "D" and b.dia is None and b.geom.distance(Point(t.x, t.y)) < 25 * (t.height or 150)]
             for b in diag:
-                b.dia, b.callout, b.mates = int(m.group(2)), t.text.strip(), diag
-                b.count = 1 if len(diag) == int(m.group(1)) else int(m.group(1))
+                b.dia, b.callout, b.mates = cn[1], t.text.strip(), diag
+                b.count = 1 if len(diag) == cn[0] else cn[0]
     return unpaired
 
 

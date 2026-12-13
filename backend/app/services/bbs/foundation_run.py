@@ -64,10 +64,27 @@ def run_foundations(sel, ix, llm, opt, conv: Conventions, res: BBSResult, out_di
     # ---------------- raft geometry (from the through-mesh plan)
     geo, ms = None, (mesh_sheets[0] if mesh_sheets else None)
     if ms:
-        geo = O.raft_outline(ix(ms), ms.bbox)
+        geo = O.raft_outline(ix(ms), ms.bbox, conv.raft_min_area_m2)
         rv += [ReviewItem(element="raft", severity="assumption", text=t, ref=ms.id) for t in geo.notes]
 
-    if "raft" in els:
+    face_sheets = sel.get("raft_face", [])
+    if "raft" in els and face_sheets:     # RF6: one sheet per face and direction, read by code
+        from .extract.raft_faces import face_rafts
+        by_file: dict[int, list] = {}
+        for s in face_sheets:           # sheets of one file share one index
+            by_file.setdefault(id(ix(s)), []).append(s)
+        for ss in by_file.values():
+            progress(f"raft faces: {', '.join(s.id for s in ss)}", 0.82)
+            others = [x for k_, xs in sel.items() for x in xs if x not in ss and k_ != "raft_face"]
+            mems, r, info = face_rafts(ix(ss[0]), ss, conv, depth, depth_sources=[(ix(x), x) for x in others])
+            res.members += mems
+            rv += r
+            for sid, inf in info.items():
+                rv.append(ReviewItem(element="raft", severity="info", ref=sid,
+                                     text=f"{inf['face']} {inf['dir'].upper()} sheet read by code: {inf.get('zones', 0)} extra zones from "
+                                          f"{inf.get('dims', 0)} distribution dimensions and {inf.get('callouts', 0)} callouts "
+                                          f"({inf.get('callouts_unused', 0)} callouts unused); rafts {inf['rafts']} m2"))
+    if "raft" in els and not face_sheets:
         if not ms:
             rv.append(ReviewItem(element="raft", severity="info", text="No raft plan found - raft not taken off"))
         else:
@@ -78,9 +95,16 @@ def run_foundations(sel, ix, llm, opt, conv: Conventions, res: BBSResult, out_di
                 if mesh:
                     rv.append(ReviewItem(element="raft", severity="assumption", ref=ms.id,
                                          text="Mesh legend read from the notes: " + ", ".join(f"{k[0]} {k[1]}: {v[0]}@{v[1]} {v[2]}" for k, v in mesh.items())))
-            mems, r = raft_members(geo.outline, geo.pits, mesh, conv, depth, ms.id)
-            res.members += mems
-            rv += r
+            outlines = geo.outlines or [geo.outline]
+            for k, outline in enumerate(outlines):      # RF1: a plan can carry several rafts
+                pits = [p for p in geo.pits if outline is not None and outline.contains(p.centroid)]
+                voids = [p for p in geo.voids if outline is not None and outline.contains(p.centroid)]
+                mems, r = raft_members(outline, pits, mesh, conv, depth, ms.id, voids=voids)
+                if len(outlines) > 1:
+                    for m_ in mems:
+                        m_.item = f"Raft {k + 1} of {len(outlines)}: {m_.item}"
+                res.members += mems
+                rv += r
         for s in te_sheets + be_sheets:
             progress(f"raft extras: {s.id} {s.title}", 0.85)
             skip = []
@@ -143,8 +167,24 @@ def run_foundations(sel, ix, llm, opt, conv: Conventions, res: BBSResult, out_di
         plan = (sel.get("foundation_layout") or mesh_sheets or [None])[0]
         counts = footing_counts(ix(plan), plan.bbox) if plan else {}
         counts.update({k.upper().replace("-", ""): v for k, v in getattr(opt, "footing_counts", {}).items()})
-        fs = sel.get("footing_detail", [])
+        fs = sel.get("footing_detail", []) + [x for x in face_sheets if re.search(r"FOOTING\s*(SCHEDULE|DETAIL)", x.title or "", re.I)]
         entries = []
+        # RF11: footings drawn as small rafts (outline + main mesh note + extra plan) are read in code
+        from .extract.mesh_footings import mesh_footing_members, mesh_footings
+        mesh_read, mesh_ids = set(), set()
+        for x in fs:
+            found = mesh_footings(ix(x), x.bbox)
+            if found:
+                mems, r = mesh_footing_members(found, conv, x.id)
+                res.members += mems
+                rv += r
+                mesh_read |= {re.sub(r"[\s\-]", "", f["mark"].upper()) for f in found}
+                mesh_ids.add(x.id)
+                (out_dir / f"{x.id}_mesh_footings.json").write_text(json.dumps(
+                    [dict(mark=f["mark"], area_m2=f["outline"].area / 1e6, mesh=f["mesh"], depth=f["depth"],
+                          zones=[[z.area / 1e6, D] for z, D in f["zones"]], extras=[e.model_dump() for e in f["extras"]])
+                     for f in found], indent=1))
+        fs = [x for x in fs if x.id not in mesh_ids]
         if fs:
             progress(f"footings: {len(fs)} sheet(s)", 0.9)
             for fid in sorted({x.id.split("-")[0] for x in fs}):
@@ -154,7 +194,7 @@ def run_foundations(sel, ix, llm, opt, conv: Conventions, res: BBSResult, out_di
         mems, r = footing_members(entries, counts, conv)
         res.members += mems
         rv += r
-        read = {re.sub(r"[\s\-]", "", m_.upper()) for e, _ in entries for m_ in e.marks}
+        read = {re.sub(r"[\s\-]", "", m_.upper()) for e, _ in entries for m_ in e.marks} | mesh_read
         rv += missing_footings(counts, read, plan.id if plan else "")
         if counts:
             rv.append(ReviewItem(element="footing", severity="assumption", ref=plan.id if plan else "",

@@ -12,21 +12,23 @@ SHAPES = ("straight", "l_bar", "u_bar", "crank", "ring", "link", "hook_180", "sp
 
 
 def cut_length(shape: str, d: int, a: float | None, b: float | None, c: float | None, conv: Conventions,
-               bar_length: float | None = None) -> tuple[float | None, str]:
-    """Cut length in mm and how it was found. None if the shape lacks a dimension it needs."""
-    ded = conv.bend_deduction_d * d                 # per 90-degree bend
+               bar_length: float | None = None, element: str | None = None) -> tuple[float | None, str]:
+    """Cut length in mm and how it was found. None if the shape lacks a dimension it needs.
+    element picks the preset's bend deduction for that element (else the general one)."""
+    bd = conv.bend_d(element)
+    ded = bd * d                                    # per 90-degree bend
     if bar_length and shape in ("straight", "other"):
         return bar_length, "length as dimensioned"
     if shape == "straight":
         return (a, "A") if a else (None, "straight bar without a length")
     if shape == "l_bar":
         if a and b:
-            return a + b - ded, f"A + B - {conv.bend_deduction_d:g}d"
+            return a + b - ded, f"A + B - {bd:g}d"
         return None, "L-bar needs A and B"
     if shape == "u_bar":
         if a and b:
             leg2 = c if c else a
-            return a + b + leg2 - 2 * ded, f"A + B + C - 2 x {conv.bend_deduction_d:g}d"
+            return a + b + leg2 - 2 * ded, f"A + B + C - 2 x {bd:g}d"
         return None, "U-bar needs its legs and its length"
     if shape == "crank":
         if a and b:

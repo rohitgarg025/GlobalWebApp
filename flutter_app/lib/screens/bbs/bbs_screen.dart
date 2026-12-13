@@ -10,7 +10,7 @@ import '../../services/project_api.dart';
 import 'bbs_common.dart';
 import 'bbs_file_drop.dart';
 
-/// Bar Bending Schedule: pick the project, drop in the structural drawings as DXF, say which floor,
+/// Bar Bending Schedule: pick the project, drop in the structural drawings (DWG or DXF), say which floor,
 /// and download the BBS as Excel. Claude reads the drawings; the cut lengths, laps and weights are
 /// worked out in code. Anything uncertain is listed on the workbook's "Review Items" sheet.
 class BbsScreen extends StatefulWidget {
@@ -102,7 +102,7 @@ class _BbsScreenState extends State<BbsScreen> {
   }
 }
 
-/// Upload DXF files, a few options, run, and the project's earlier runs with their downloads.
+/// Upload DWG / DXF files, a few options, run, and the project's earlier runs with their downloads.
 class BbsRunPanel extends StatefulWidget {
   final Project project;
   const BbsRunPanel({super.key, required this.project});
@@ -192,21 +192,24 @@ class _BbsRunPanelState extends State<BbsRunPanel> {
   }
 
   void _addFiles(List<PlatformFile> files) {
-    final dxf = files.where((f) => f.name.toLowerCase().endsWith('.dxf')).toList();
+    final dxf = files.where((f) {
+      final n = f.name.toLowerCase();
+      return n.endsWith('.dxf') || n.endsWith('.dwg');
+    }).toList();
     final skipped = files.length - dxf.length;
     setState(() {
       for (final f in dxf) {
         _files.removeWhere((x) => x.name == f.name);
         _files.add(f);
       }
-      _error = skipped > 0 ? 'Only .dxf files can be read. Save DWG drawings as DXF in AutoCAD first.' : null;
+      _error = skipped > 0 ? 'Only .dxf and .dwg drawings can be read.' : null;
     });
   }
 
   Future<void> _pick() async {
     final r = await FilePicker.platform.pickFiles(
       type: FileType.custom,
-      allowedExtensions: ['dxf'],
+      allowedExtensions: ['dxf', 'dwg'],
       allowMultiple: true,
       withData: true,
     );
@@ -283,7 +286,7 @@ class _BbsRunPanelState extends State<BbsRunPanel> {
         if (!archived) ...[
           const SectionTitle(
             'New BBS',
-            subtitle: 'Add the drawings as DXF: beam details, slab reinforcement, framing plan and the column '
+            subtitle: 'Add the drawings (DWG or DXF): beam details, slab reinforcement, framing plan and the column '
                 'schedule for a floor, or the raft / footing plans and details for the foundation. '
                 'Several files can go in one run.',
           ),
@@ -345,7 +348,7 @@ class _BbsRunPanelState extends State<BbsRunPanel> {
           const SizedBox(width: 10),
           Flexible(
             child: Text(
-              _dragOver ? 'Drop the DXF files here' : 'Drop DXF files here, or click to choose',
+              _dragOver ? 'Drop the drawings here' : 'Drop DWG or DXF files here, or click to choose',
               style: TextStyle(color: _dragOver ? kBbsAccent : kBbsMuted, fontSize: 15),
             ),
           ),

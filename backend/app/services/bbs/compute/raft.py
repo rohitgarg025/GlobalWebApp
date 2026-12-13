@@ -15,8 +15,13 @@ from ..models import BBSMember, BBSRow, ReviewItem
 from .common import straight_rows
 
 
-def edge_leg(conv: Conventions, depth: float | None, review: list[ReviewItem] | None = None) -> float:
+def edge_leg(conv: Conventions, depth: float | None, review: list[ReviewItem] | None = None,
+             face: str | None = None) -> float:
+    """Leg at a raft edge. face 'bottom' / 'top' uses that face's fixed leg when the preset sets one."""
     c = conv.foundation_cover_mm
+    fixed = {"bottom": conv.raft_edge_leg_bottom_mm, "top": conv.raft_edge_leg_top_mm}.get(face or "", 0)
+    if fixed:
+        return fixed
     if conv.raft_edge_leg == "depth":
         if depth:
             return depth - 2 * c
@@ -75,27 +80,76 @@ def mesh_rows(pieces: list[float], layers: str, d: int, s: float, direction: str
     return rows
 
 
+def layer_rows(area, edge, direction: str, d: int, s: float, layers: str, legs: dict[str, float],
+               conv: Conventions, part_prefix: str = "Part-", skipped: list | None = None) -> list[BBSRow]:
+    """Mesh rows of one spec; top and bottom share a row unless their edge legs differ."""
+    c = conv.foundation_cover_mm
+    if layers == "both" and legs["bottom"] != legs["top"]:
+        return [r for face in ("bottom", "top")
+                for r in mesh_rows(bar_pieces(area, edge, direction, s, c, legs[face], skipped if face == "bottom" else None),
+                                   face, d, s, direction, conv, part_prefix)]
+    leg = legs["top" if layers == "top" else "bottom"]
+    return mesh_rows(bar_pieces(area, edge, direction, s, c, leg, skipped), layers, d, s, direction, conv, part_prefix)
+
+
+def grid_angle(poly) -> float:
+    """The direction the raft is laid out on (RF8): the length-weighted commonest edge direction, in
+    degrees, folded into (-45, 45]. 0 for a raft on the drawing's X / Y."""
+    import math
+    from collections import Counter
+    rings = [poly.exterior] if poly.geom_type == "Polygon" else [g.exterior for g in poly.geoms]
+    bins: Counter = Counter()
+    for ring in rings:
+        pts = list(ring.coords)
+        for (x0, y0), (x1, y1) in zip(pts, pts[1:]):
+            L = math.hypot(x1 - x0, y1 - y0)
+            if L > 1:
+                a = math.degrees(math.atan2(y1 - y0, x1 - x0)) % 90
+                bins[round(a * 2) / 2 % 90] += L
+    if not bins:
+        return 0.0
+    a = bins.most_common(1)[0][0]
+    return a - 90 if a > 45 else a
+
+
 def raft_members(outline, pits: list, mesh: dict, conv: Conventions, depth: float | None,
-                 sheet_id: str = "") -> tuple[list[BBSMember], list[ReviewItem]]:
-    """mesh: {(part, dir): (dia, spacing, layers)} with part 'raft'/'pit', dir 'x'/'y'."""
+                 sheet_id: str = "", voids: list | None = None,
+                 directions: tuple[str, ...] = ("x", "y")) -> tuple[list[BBSMember], list[ReviewItem]]:
+    """voids: openings through the raft - deducted from the mesh, no pit mesh of their own.
+    mesh: {(part, dir): (dia, spacing, layers)} with part 'raft'/'pit', dir 'x'/'y'.
+    directions: the mesh directions to take off (a sheet per face and direction carries one, RF6)."""
     review: list[ReviewItem] = []
     members: list[BBSMember] = []
     if outline is None:
         return members, [ReviewItem(element="raft", text="Raft outline not found on the plan - raft mesh not taken off", ref=sheet_id)]
     c = conv.foundation_cover_mm
-    leg = edge_leg(conv, depth, review)
+    legs = {f: edge_leg(conv, depth, review if f == "bottom" else None, f) for f in ("bottom", "top")}
+    leg_text = f"{legs['bottom']:.0f} mm" if legs["bottom"] == legs["top"] else f"{legs['bottom']:.0f} mm bottom / {legs['top']:.0f} mm top"
+    ang = grid_angle(outline)
+    if abs(ang) >= 1.0:            # RF8: a turned grid - cut the mesh along the raft's own X / Y
+        from shapely import affinity
+        org = outline.centroid
+        outline = affinity.rotate(outline, -ang, origin=org)
+        pits = [affinity.rotate(p, -ang, origin=org) for p in pits]
+        voids = [affinity.rotate(p, -ang, origin=org) for p in voids or []]
+        review.append(ReviewItem(element="raft", severity="assumption", ref=sheet_id,
+                                 text=f"Raft laid out on a grid turned {ang:.1f} deg: mesh X / Y taken along the raft's own edges"))
     area = outline
-    for p in pits:
+    for p in list(pits) + list(voids or []):
         area = area.difference(p)
+    edge = outline           # bars get legs where they meet this boundary
+    if voids and conv.raft_void_legs:     # an opening through the raft is a raft edge: legs there too
+        for p in voids:
+            edge = edge.difference(p)
     rows: list[BBSRow] = []
-    for direction in ("x", "y"):
+    for direction in directions:
         spec = mesh.get(("raft", direction))
         if not spec:
             review.append(ReviewItem(element="raft", text=f"Raft through mesh in {direction.upper()} not found in the legend", ref=sheet_id))
             continue
         d, s, layers = spec
         skipped: list[float] = []
-        rows += mesh_rows(bar_pieces(area, outline, direction, s, c, leg, skipped), layers, d, s, direction, conv)
+        rows += layer_rows(area, edge, direction, d, s, layers, legs, conv, skipped=skipped)
         if skipped:
             review.append(ReviewItem(element="raft", severity="assumption", ref=sheet_id,
                                      text=f"{len(skipped)} {direction.upper()} bar pieces shorter than {MIN_PIECE_MM} mm "
@@ -103,23 +157,24 @@ def raft_members(outline, pits: list, mesh: dict, conv: Conventions, depth: floa
     b = outline.bounds
     members.append(BBSMember(element="raft", item="RAFT", description="Raft through mesh",
                              dims=f"{(b[2] - b[0]) / 1000:.2f} x {(b[3] - b[1]) / 1000:.2f} m, {area.area / 1e6:.0f} m2",
-                             remark=f"edge legs {leg:.0f} mm; {len(pits)} pit(s) left out", sheet_id=sheet_id, rows=rows))
+                             remark=f"edge legs {leg_text}{' (also at voids)' if voids and conv.raft_void_legs else ''}; {len(pits)} pit(s), {len(voids or [])} void(s) left out", sheet_id=sheet_id, rows=rows))
     review.append(ReviewItem(element="raft", severity="assumption", ref=sheet_id,
                              text=f"Raft mesh cut from the plan outline ({outline.area / 1e6:.0f} m2, less {len(pits)} lift pit(s)); "
-                                  f"bars end at {c:.0f} mm cover, with {leg:.0f} mm legs at the raft edge"))
+                                  f"bars end at {c:.0f} mm cover, with {leg_text} legs at the raft edge"))
     # ---------------- lift pits: their own mesh over the pit plan
     for k, p in enumerate(pits, 1):
         pr: list[BBSRow] = []
         pb = p.bounds
         dims = f"{pb[2] - pb[0]:.0f}x{pb[3] - pb[1]:.0f}"
-        for direction in ("x", "y"):
+        for direction in directions:
             spec = mesh.get(("pit", direction))
             if not spec:
                 continue
             d, s, layers = spec
-            pr += mesh_rows(bar_pieces(p, p, direction, s, c, leg), layers, d, s, direction, conv, "Pit ")
+            pr += layer_rows(p, p, direction, d, s, layers, legs, conv, "Pit ")
         if not pr:
-            review.append(ReviewItem(element="raft", text=f"Lift pit {dims}: its mesh is not in the legend - not taken off", ref=sheet_id))
+            if directions == ("x", "y") or any(k[0] == "pit" for k in mesh):
+                review.append(ReviewItem(element="raft", text=f"Lift pit {dims}: its mesh is not in the legend - not taken off", ref=sheet_id))
             continue
         members.append(BBSMember(element="raft", item=f"LIFT PIT {k}", description="Lift pit base mesh", dims=dims,
                                  sheet_id=sheet_id, rows=pr))
@@ -149,3 +204,89 @@ def extra_members(bars, element_label: str, conv: Conventions, sheet_id: str = "
                 review.append(ReviewItem(element="raft", text=f"{element_label} {label}: low-confidence read of {b.dia}@{b.spacing_mm}", ref=sheet_id))
         members.append(BBSMember(element="raft", item=label, description=element_label, sheet_id=sheet_id, rows=rows))
     return members, review
+
+
+def step_rows(area, zones: list, raft_depth: float, face: str, direction: str, d: int, s: float,
+              conv: Conventions) -> tuple[list[BBSRow], list[str]]:
+    """RF9: mesh bars of one face and direction crossing deeper zones step down at each zone edge
+    inside the raft by D_zone - c - D_raft + raft_step_extra_mm. zones: [(Polygon, depth)]."""
+    notes: list[str] = []
+    if conv.raft_step_faces not in (face, "both") or not zones or not raft_depth:
+        return [], notes
+    c = conv.foundation_cover_mm
+    border = area.boundary
+    rows: list[BBSRow] = []
+    for k, (z, dz) in enumerate(zones, 1):
+        step = dz - c - raft_depth + conv.raft_step_extra_mm
+        if dz <= raft_depth or step <= 0:
+            continue
+        zz = z.intersection(area)
+        if zz.is_empty:
+            continue
+        x0, y0, x1, y1 = area.bounds
+        lo, hi = (y0, y1) if direction == "x" else (x0, x1)
+        n_ends, v = 0, lo + c
+        while v <= hi - c + 1e-6:
+            line = LineString([(x0 - 10, v), (x1 + 10, v)]) if direction == "x" else LineString([(v, y0 - 10), (v, y1 + 10)])
+            g = zz.intersection(line)
+            for part in getattr(g, "geoms", [g]):
+                if part.geom_type != "LineString" or part.length < 1:
+                    continue
+                n_ends += sum(1 for q in (part.coords[0], part.coords[-1]) if border.distance(Point(q)) > 5)
+            v += s
+        if n_ends:
+            b = z.bounds
+            rows.append(BBSRow(desc=f"{face.title()} {d}@{s:g} step into D={dz:.0f} zone {k} ({'Hz' if direction == 'x' else 'Vert'})",
+                               dim=f"{b[2] - b[0]:.0f}x{b[3] - b[1]:.0f}", nbar=n_ends, dia=d, cut_m=round(step) / 1000,
+                               source="assumption",
+                               basis=f"preset {conv.name}: step = D_zone - c - D_raft + {conv.raft_step_extra_mm:.0f} at each zone edge"))
+    return rows, notes
+
+
+def chair_members(area, depth: float | None, zones: list, mesh_dias: list[int], conv: Conventions, name: str,
+                  sheet_id: str = "", drawn: tuple[int, float] | None = None) -> tuple[list[BBSMember], list[ReviewItem]]:
+    """RF10: chairs per depth zone. The raft body (less its deeper zones) at the raft depth, each zone
+    at its own depth; the preset's chairs_by_depth table gives dia and number per m2 for a depth, the
+    drawing's chair note (drawn = (dia, spacing)) is used when the preset has no table.
+    Cut length = 2 x height + the rule's horizontal part; height = D - 2c - mesh bar dias unless set."""
+    import math
+    review: list[ReviewItem] = []
+    if not depth:
+        return [], [ReviewItem(element="raft", severity="assumption", ref=sheet_id, text=f"{name}: raft depth unknown - chairs not taken off")]
+    parts = []
+    body = area
+    for z, d in zones:
+        zz = z.intersection(area)
+        if not zz.is_empty:
+            parts.append((f"D={d:.0f} zones", zz.area, d))
+            body = body.difference(z)
+    parts.insert(0, ("raft body", body.area, depth))
+    by_depth: dict[float, list] = {}
+    for what, a, d in parts:
+        by_depth.setdefault(d, []).append((what, a))
+    rows: list[BBSRow] = []
+    c = conv.foundation_cover_mm
+    for d, lst in sorted(by_depth.items()):
+        a = sum(x for _, x in lst) / 1e6
+        rule = next((r for r in conv.chairs_by_depth if d <= r.max_depth_mm), None)
+        if rule is not None:
+            dia, per_m2, src = rule.dia, rule.per_m2, f"preset {conv.name}: chairs for D <= {rule.max_depth_mm:g}"
+            hgt = rule.height_mm or (d - 2 * c - sum(mesh_dias))
+            horiz = rule.horizontal_mm
+        elif drawn:
+            dia, per_m2, src = drawn[0], 1e6 / drawn[1] ** 2, f"drawing: chairs {drawn[0]}@{drawn[1]:g} each way"
+            hgt, horiz = d - 2 * c - sum(mesh_dias), 0.0
+        else:
+            review.append(ReviewItem(element="raft", ref=sheet_id, text=f"{name}: no chair rule for D={d:.0f} in the preset and no chair note - not taken off"))
+            continue
+        n = math.ceil(a * per_m2 - 1e-9)
+        cut = 2 * hgt + horiz
+        rows.append(BBSRow(desc=f"Chairs {dia}# in D={d:.0f} ({' + '.join(sorted({w for w, _ in lst}))}, {a:.1f} m2)", nbar=n, dia=dia,
+                           cut_m=round(cut) / 1000, source="assumption",
+                           basis=f"{src}; {per_m2:g} per m2; height {hgt:.0f} = D - 2c - mesh dias"
+                                 + (f"; + {horiz:.0f} top and feet" if horiz else "")))
+    if not rows:
+        return [], review
+    review.append(ReviewItem(element="raft", severity="assumption", ref=sheet_id,
+                             text=f"{name}: chairs counted per m2 of each depth zone (" + "; ".join(f"{r.nbar:.0f} x {r.dia}# {r.cut_m:.2f} m" for r in rows) + ")"))
+    return [BBSMember(element="chair", item=f"{name}: Chairs", description="Raft chairs by depth", sheet_id=sheet_id, rows=rows)], review

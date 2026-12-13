@@ -23,11 +23,18 @@ class SheetInfo(BaseModel):
     date: str = ""
     kind: Literal["beam_detail", "slab_rf", "column_schedule", "framing_plan", "column_layout",
                   "raft_mesh", "raft_bottom_extra", "raft_top_extra", "raft_section", "pedestal_detail",
-                  "footing_detail", "foundation_layout", "wall_detail", "other"] = "other"
+                  "footing_detail", "foundation_layout", "wall_detail", "slab_bottom_extra", "slab_top_extra",
+                  "raft_face", "other"] = "other"
     kind_source: str = "keywords"
     superseded_by: Optional[str] = None         # id of a later revision of the same drawing
     n_entities: int = 0
     text_height: float = 0.0                    # median annotation text height
+    layout: str = ""                            # paper-space layout of the viewport ("" = model-space sheet)
+    scale: float = 0.0                          # viewport scale (model units per paper unit), paper-space sheets
+    content_sig: str = ""                       # hash of the texts inside: equal for true copies only
+    off_sheet: bool = False                     # model-space drawing on no paper-space sheet (ignored, SH8)
+    view_note: str = ""                         # twisted / clipped viewport (SH2): the box is only a bounding box
+    level: str = ""                             # framing level read from the title (IN5), e.g. '7th floor framing (site: 6th floor roof)'
 
 
 # ----------------------------------------------------------------------------- beams
@@ -298,7 +305,7 @@ class BBSRow(BaseModel):
 
 
 class BBSMember(BaseModel):
-    element: Literal["beam", "column", "slab", "raft", "pedestal", "footing", "wall", "other"]
+    element: Literal["beam", "column", "slab", "raft", "pedestal", "chair", "footing", "wall", "other"]
     item: str
     description: str = ""
     dims: str = ""

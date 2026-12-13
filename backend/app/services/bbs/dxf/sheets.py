@@ -19,8 +19,8 @@ from scipy import ndimage
 from ..models import SheetInfo
 from .index import DxfIndex, TextItem
 
-TITLE_ANCHOR = re.compile(r"^(DRAWING\s*TITLE|DRG\.?\s*TITLE|TITLE)\s*[:\-.]*\s*$", re.I)
-DRGNO_ANCHOR = re.compile(r"^(DRG\.?\s*NO\.?|DRAWING\s*NO\.?|DWG\.?\s*NO\.?)\s*:?$", re.I)
+TITLE_ANCHOR = re.compile(r"^(DRAWING\s*TITLE|DRG\.?\s*TITLE|SHEET\s*TITLE|TITLE)\s*[:\-.]*\s*$", re.I)
+DRGNO_ANCHOR = re.compile(r"^(DRG\.?\s*NO\.?|DRAWING\s*NO\.?|DWG\.?\s*NO\.?|SHEET\s*NO\.?)\s*:?$", re.I)
 DATE_RE = re.compile(r"\b(\d{1,2})[./-](\d{1,2})[./-](\d{2,4})\b")
 REV_RE = re.compile(r"^(R|REV\.?\s*)(\d{1,2})$", re.I)
 
@@ -31,10 +31,16 @@ KIND_RULES = [
     ("raft_top_extra", [r"RAFT", r"TOP", r"EXTRA"]),
     ("raft_mesh", [r"RAFT", r"THRU|THROUGH|MESH|TOP|BOTT?OM|R\.?\s?F|REINF|DETAIL|PLAN"]),
     ("pedestal_detail", [r"PEDESTAL|PEDESTEL|PADESTAL|POCKET|\bDROPS?\b", r"DETAIL|SCHEDULE|REINF|SECTION|LAYOUT|PLAN"]),
+    # flat-slab extra bar plans ("SEVENTH FLOOR BOTTOM HORIZONTAL EXTRA REINF. PLAN-1"), read by code (flat_slab.py)
+    ("slab_bottom_extra", [r"BOTT?OM", r"EXTRA"]),
+    ("slab_top_extra", [r"\bTOP\b", r"EXTRA"]),
     ("slab_rf", [r"SLAB", r"R\.?\s?F|REINF|DETAIL"]),
     ("beam_detail", [r"BEAM", r"DETAIL|REINF|ELEVATION|SCHEDULE"]),
     ("column_layout", [r"COLUMN|COL\.", r"LAYOUT|CENTRE\s*LINE|CENTER\s*LINE|LOCATION"]),
-    ("column_schedule", [r"COLUMN|COL\.|SHEAR\s*WALL", r"SCHEDULE|DETAIL|REINF"]),
+    ("column_layout", [r"CENT(RE|ER)\s*LINE\s*(PLAN|LAYOUT|DRAWING)"]),
+    ("column_schedule", [r"COLUMN|COL\.|SHEAR\s*WALL", r"SCHEDULE|DETAIL|REINF|BAR\s*PLACING"]),
+    # ring and core panels issued as their own sheets of a column schedule set (COM3 S-03 / S-04)
+    ("column_schedule", [r"^\s*(COLUMN\s*)?(RING|CORE)\s*DETAILS?\b"]),
     ("wall_detail", [r"LIFT\s*PIT|\bPIT\b|SUMP|\bSTP\b|RETAINING|\bWALLS?\b|TANK", r"DETAIL|SECTION|REINF|SCHEDULE"]),
     ("footing_detail", [r"FOOTING|FTG|PILE\s*CAP|FOUNDATION", r"DETAIL|SCHEDULE|REINF|SECTION"]),
     ("foundation_layout", [r"FOOTING|FOUNDATION|FTG", r"LAYOUT|PLAN|G\.?\s?A\b|GENERAL\s*ARRANGEMENT"]),
@@ -46,6 +52,9 @@ def classify_title(title: str) -> str:
     t = title.upper()
     if re.search(r"STRENGTHEN|JACKET|RETROFIT|MICRO\s*CONCRETE", t):
         return "other"
+    # RF6: a raft drawn one sheet per face and direction ("BOTTOM REINFORCEMENT DETAILS- X DIRECTION")
+    if re.search(r"\b(TOP|BOTT?OM|BTM)\b.*?\bREINF\w*\.?.*?\b[XY]\s*[-\s]?\s*DIR", t) and not re.search(r"SLAB|FLOOR|ROOF|BEAM", t):
+        return "raft_face"
     for kind, pats in KIND_RULES:
         if all(re.search(p, t) for p in pats):
             return kind
@@ -74,10 +83,34 @@ def classify_content(texts: list[TextItem]) -> str:
     return "other"
 
 
-def _islands(idx: DxfIndex, cell: float):
+def classify_sheet(title: str, texts: list[TextItem]) -> tuple[str, str]:
+    """(kind, source). The title decides, except: no readable title -> content; a framing / shuttering title
+    over a sheet that is full of beam elevations -> beam_detail (titles get copied between sheets, SH5)."""
+    k = classify_title(title) if title else "other"
+    if k == "other":
+        return classify_content(texts), "content"
+    if k == "framing_plan" and classify_content(texts) == "beam_detail":
+        # elevations carry several bar callouts per beam label, a plan about none: only then is the title wrong
+        s = " ".join(t.text.upper() for t in texts[:20000])
+        n_call = len(re.findall(r"\b\d{1,2}\s*-\s*\d{2}\b", s))
+        n_sized = len(re.findall(r"\b[A-Z]{0,2}B-?\d{1,3}[A-Z]?\s*[\(\[]\s*\d{3}\s*X\s*\d{3}", s))
+        if n_call >= 30 and n_call > n_sized:
+            return "beam_detail", "content (title says framing)"
+    return k, "title"
+
+
+def _islands(idx: DxfIndex, cell: float, exclude: list | None = None):
+    """Islands of drawing. Entities inside an excluded box (a sheet already found by its frame) are left
+    out first, so a framed sheet never becomes part of a neighbouring island (SH6)."""
     b = idx.boxes
     big = cell * 600
     keep = ((b[:, 2] - b[:, 0]) < big) & ((b[:, 3] - b[:, 1]) < big)
+    if exclude:
+        cx, cy = (b[:, 0] + b[:, 2]) / 2, (b[:, 1] + b[:, 3]) / 2
+        for f in exclude:
+            keep &= ~((cx >= f[0]) & (cx <= f[2]) & (cy >= f[1]) & (cy <= f[3]))
+    if not keep.any():
+        return []
     bb = b[keep]
     x_lo, y_lo = bb[:, 0].min(), bb[:, 1].min()
     x_hi, y_hi = bb[:, 2].max(), bb[:, 3].max()
@@ -302,7 +335,7 @@ def find_sheets(idx: DxfIndex) -> list[SheetInfo]:
     def in_frame(t):
         return any(f[0] <= t.x <= f[2] and f[1] <= t.y <= f[3] for f in framed)
 
-    for box, occ in _islands(idx, cell):
+    for box, occ in _islands(idx, cell, framed):
         if any(_overlap(box, f) > 0.5 for f in framed):
             continue
         x0, y0, x1, y1 = box
@@ -328,11 +361,7 @@ def find_sheets(idx: DxfIndex) -> list[SheetInfo]:
         if anchors:
             g = max(_cluster_anchors(anchors, 40 * h), key=len)
             info = _read_title_block(texts, g, h)
-        kind = classify_title(info["title"]) if info["title"] else "other"
-        src = "title"
-        if kind == "other":
-            kind = classify_content(texts)
-            src = "content"
+        kind, src = classify_sheet(info["title"], texts)
         sheets.append(SheetInfo(id=f"S{k:02d}", bbox=(x0, y0, x1, y1), kind=kind, kind_source=src,
                                 n_entities=idx.count_in(x0, y0, x1, y1), text_height=h, **info))
     _mark_superseded(sheets)

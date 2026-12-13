@@ -9,12 +9,11 @@ from dataclasses import dataclass
 
 from ..models import SheetInfo
 from .index import DxfIndex
+from .notation import is_bar_text
 
 TITLE_RX = re.compile(r"\b(SECTION|SEC\.|DETAIL|DETAILS|ELEVATION|SCHEDULE|TYPICAL|TYP\.|STAIR|STAIRCASE|"
                       r"TABLE|PEDESTAL|FOOTING|WALL|PIT|TANK|SUMP|RAMP|LINTEL|CHAJJA|PARAPET|CORE|"
                       r"RAFT|BEAM|SLAB|COLUMN|PILE|CAP|TRENCH|FLIGHT|LANDING)\b", re.I)
-BAR_RX = re.compile(r"(\d{1,2}\s*(?:#|Ø|φ|%%[cC]|mm|MM)?\s*@\s*\d{2,3})|(^\+?\s*\d{1,3}\s*-\s*\d{1,2}\s*(#|Ø|φ|%%[cC])?\s*$)"
-                    r"|(\b\d{1,2}\s*(#|Ø|φ|%%[cC])\s*(BARS?|RINGS?|TIES?|LINKS?|NOS)?)", re.I)
 TITLE_BLOCK_RX = re.compile(r"DRG\.?\s*(TITLE|NO)|DRAWING\s*(TITLE|NO)|PROJECT\s*TITLE|CONSULTANT|CHECK|DRAFT|APPROVED", re.I)
 
 
@@ -47,10 +46,10 @@ def _title_block_region(idx: DxfIndex, sheet: SheetInfo):
 def bar_callouts(idx: DxfIndex, sheet: SheetInfo) -> list[Callout]:
     tb = _title_block_region(idx, sheet)
     texts = idx.texts_in(*sheet.bbox)
-    titles = [t for t in texts if TITLE_RX.search(t.text) and len(t.text) < 80 and not BAR_RX.search(t.text)]
+    titles = [t for t in texts if TITLE_RX.search(t.text) and len(t.text) < 80 and not is_bar_text(t.text)]
     out, seen = [], set()
     for t in texts:
-        if not BAR_RX.search(t.text):
+        if not is_bar_text(t.text):
             continue
         if tb and tb[0] <= t.x <= tb[2] and tb[1] <= t.y <= tb[3]:
             continue
@@ -60,6 +59,19 @@ def bar_callouts(idx: DxfIndex, sheet: SheetInfo) -> list[Callout]:
         seen.add(key)
         near = min(titles, key=lambda q: math.dist((q.x, q.y), (t.x, t.y)), default=None)
         out.append(Callout(sheet.id, t.text.strip(), t.x, t.y, t.height or sheet.text_height or 100,
+                           near.text.strip() if near else ""))
+    # NT5: specs written as dimension text overrides ("#10@150 C/C" over a zone) are callouts too
+    for d in idx.dims_in(*sheet.bbox):
+        if not d.text or not is_bar_text(d.text):
+            continue
+        if tb and tb[0] <= d.x <= tb[2] and tb[1] <= d.y <= tb[3]:
+            continue
+        key = (d.text.strip(), round(d.x), round(d.y))
+        if key in seen:
+            continue
+        seen.add(key)
+        near = min(titles, key=lambda q: math.dist((q.x, q.y), (d.x, d.y)), default=None)
+        out.append(Callout(sheet.id, d.text.strip(), d.x, d.y, sheet.text_height or 100,
                            near.text.strip() if near else ""))
     return out
 

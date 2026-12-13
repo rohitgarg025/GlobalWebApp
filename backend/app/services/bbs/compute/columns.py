@@ -10,7 +10,8 @@ from .common import count_at_spacing, link, m, ring
 
 
 def _norm(mk: str) -> str:
-    return re.sub(r"[\s\-]", "", mk.upper())
+    """Compare marks as written but blind to spacing, hyphens and zero padding: C-01 = C01 = C1."""
+    return re.sub(r"(?<![0-9])0+(?=[0-9])", "", re.sub(r"[\s\-]", "", mk.upper()))
 
 
 def faces(total: int, b: float, d: float) -> tuple[int, int]:
@@ -44,6 +45,11 @@ def column_members(entries: list[tuple[ColumnEntryExtract, str]], legend: dict[s
         review.append(ReviewItem(element="column", ref=sheet_id,
                                  text=f"A {e.b_mm}x{e.d_mm} {e.shape} entry ({e.band_label or 'no band'}) was read without a mark - not taken off"))
     entries = [(e, sid) for e, sid in entries if e.marks]
+    counts = {_norm(k): v for k, v in counts.items()}
+    scheduled = {_norm(x) for e, _ in entries for x in e.marks}
+    off_sched = sorted(k for k, v in counts.items() if v and k not in scheduled)
+    if counts and off_sched:
+        review.append(ReviewItem(element="column", text=f"On the layout plan but in no schedule entry (not taken off): {off_sched}"))
     for e, sheet_id in sorted(entries, key=lambda t: (re.sub(r"\d.*", "", t[0].marks[0]), int(re.sub(r"\D", "", t[0].marks[0]) or 0))):
         marks = [_norm(x) for x in e.marks]
         item = "/".join(marks)
@@ -92,7 +98,7 @@ def column_members(entries: list[tuple[ColumnEntryExtract, str]], legend: dict[s
             if e.shape == "circular":
                 for zone, n, dia in (("A", n_end, lg.end_zone_dia), ("B", n_mid, lg.mid_zone_dia)):
                     circ = math.pi * (b - 2 * c)
-                    cut, f = link(circ, dia, conv.column_ring_hook_d, 2, conv.bend_deduction_d)
+                    cut, f = link(circ, dia, conv.column_ring_hook_d, 2, conv.bend_d("column"))
                     rows.append(BBSRow(desc=f"Hoop zone {zone} #{dia}", dim=f"Ø{b - 2 * c:.0f}", nos_members=nos, nbar=n, dia=dia,
                                        cut_m=m(cut), cut_formula=f))
             else:
@@ -110,15 +116,15 @@ def column_members(entries: list[tuple[ColumnEntryExtract, str]], legend: dict[s
                                                 ("B", n_mid, lg.mid_zone_dia, lg.inner_dia or lg.mid_zone_dia, f"@{lg.mid_zone_spacing_mm}")):
                     if n <= 0:
                         continue
-                    cut, f = ring(a, hh, dia, conv.column_ring_hook_d, conv.column_ring_bends, conv.bend_deduction_d)
+                    cut, f = ring(a, hh, dia, conv.column_ring_hook_d, conv.column_ring_bends, conv.bend_d("column"))
                     rows.append(BBSRow(desc=f"Ring zone {zone}  #{dia}{lab} c/c", dim=f"{a:.0f}x{hh:.0f}", nos_members=nos, nbar=n,
                                        dia=dia, cut_m=m(cut), cut_formula=f))
                     if links_d:
-                        cut, f = link(a, idia, conv.column_link_hook_d, conv.column_link_bends, conv.bend_deduction_d)
+                        cut, f = link(a, idia, conv.column_link_hook_d, conv.column_link_bends, conv.bend_d("column"))
                         rows.append(BBSRow(desc=f"Hook (link across {b}) zone {zone}  #{idia}", dim=f"{a:.0f}", nos_members=nos,
                                            nos=links_d, nbar=n, dia=idia, cut_m=m(cut), cut_formula=f))
                     if links_b:
-                        cut, f = link(hh, idia, conv.column_link_hook_d, conv.column_link_bends, conv.bend_deduction_d)
+                        cut, f = link(hh, idia, conv.column_link_hook_d, conv.column_link_bends, conv.bend_d("column"))
                         rows.append(BBSRow(desc=f"Hook (link across {d}) zone {zone}  #{idia}", dim=f"{hh:.0f}", nos_members=nos,
                                            nos=links_b, nbar=n, dia=idia, cut_m=m(cut), cut_formula=f))
         mem.rows = rows

@@ -14,6 +14,15 @@ def _norm(mk: str) -> str:
     return re.sub(r"[\s\-]", "", mk.upper())
 
 
+_ELEMENT_WORDS = (("footing", "footing"), ("raft", "raft"), ("pile cap", "footing"), ("wall", "wall"),
+                  ("tank", "wall"), ("beam", "beam"), ("column", "column"), ("slab", "slab"), ("stair", "slab"))
+
+
+def _element(member_type: str) -> str | None:
+    t = member_type.lower()
+    return next((e for w, e in _ELEMENT_WORDS if w in t), None)
+
+
 def generic_members(sets: list[GenericBarSet], plan_counts: dict[str, int], conv: Conventions,
                     sheet_id: str = "") -> tuple[list[BBSMember], list[ReviewItem]]:
     review: list[ReviewItem] = []
@@ -34,7 +43,8 @@ def generic_members(sets: list[GenericBarSet], plan_counts: dict[str, int], conv
                                      text=f"{name} ({mtype.lower()}): number of members not stated - 1 assumed"))
         rows: list[BBSRow] = []
         for b in bs:
-            cut, basis = cut_length(b.shape, b.dia, b.a_mm, b.b_mm, b.c_mm, conv, b.bar_length_mm)
+            cut, basis = cut_length(b.shape, b.dia, b.a_mm, b.b_mm, b.c_mm, conv, b.bar_length_mm,
+                                     element=_element(mtype))
             n = bar_count(b.count, b.spacing_mm, b.distribution_mm)
             if cut is None or cut <= 0 or not n:
                 why = basis if cut is None or cut <= 0 else "no count, or spacing without the length it is spread over"

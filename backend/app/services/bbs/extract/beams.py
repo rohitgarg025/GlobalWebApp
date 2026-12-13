@@ -15,13 +15,14 @@ from ..dxf.index import DxfIndex
 from ..dxf.render import render_region
 from ..dxf.textdump import horizontal_scale, region_dump
 from ..llm.client import ClaudeExtractor, image_block, text_block
+from ..dxf.notation import member_marks
 from ..llm.prompts import BEAM_ROW_TASK, SYSTEM_PROMPT
 from ..models import BeamLineExtract, BeamRowExtract, SheetInfo, StirrupLegendEntry
 from .tiling import CALLOUT, annotation_height, strip_chunks, tile_span
 
 log = logging.getLogger(__name__)
 # B12, B12A, B3(450X600), B3[450X600], B3 (450 x 600), LB8[230x775] ...
-MARK_LABEL = re.compile(r"^(B|RB|PB|TB|LB|CB|GB|FB|PLB)\s*-?\s*\d{1,3}[A-Z]?\b(\s*[\(\[]?\s*\d{2,4}\s*[Xx]\s*\d{2,4}\s*[\)\]]?)?$", re.I)
+# beam mark labels: dxf/notation.member_marks (NT10)
 MAX_IMAGES_PER_CALL = 4
 
 
@@ -29,7 +30,7 @@ def find_rows(idx: DxfIndex, sheet: SheetInfo) -> list[tuple[tuple, tuple]]:
     """Horizontal bands, one per row of elevations, each with the y-range of that row's mark labels."""
     x0, y0, x1, y1 = sheet.bbox
     texts = idx.texts_in(*sheet.bbox)
-    labels = [t for t in texts if MARK_LABEL.match(t.text.strip()) and abs(t.rot) < 1]
+    labels = [t for t in texts if member_marks(t.text) and abs(t.rot) < 1]
     if not labels:
         return []
     h = statistics.median([t.height for t in labels if t.height > 0] or [sheet.text_height or 250])
@@ -52,6 +53,16 @@ def find_rows(idx: DxfIndex, sheet: SheetInfo) -> list[tuple[tuple, tuple]]:
         above += sum(1 for c in callouts if y < c.y < min(y + (up - y) * 0.5, y + win))
         below += sum(1 for c in callouts if max(y - (y - dn) * 0.5, y - win) < c.y < y)
     labels_below = above >= below
+    # firmer: stirrup dimensions sit between a label row and its elevation (rows packed tight make the
+    # callout count above and below come out even)
+    from .beam_elevations import _stirrup_no_legs
+    from ..dxf.notation import stirrup
+    ring_y = [d.p0[1] for d in idx.dims_in(*sheet.bbox) if stirrup(d.text) or _stirrup_no_legs(d.text)]
+    if ring_y:
+        d_up = sum(1 for y in row_y for ry in ring_y if 0 < ry - y < 4 * h)
+        d_dn = sum(1 for y in row_y for ry in ring_y if 0 < y - ry < 4 * h)
+        if d_up != d_dn:
+            labels_below = d_up > d_dn
     gaps = [a - b for a, b in zip(row_y, row_y[1:])]
     typical = statistics.median(gaps) if gaps else 40 * h
 
