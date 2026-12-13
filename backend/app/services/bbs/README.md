@@ -109,6 +109,7 @@ exactly by code, with no Claude call. These readers came out of Commercial-3 (Ja
 | File | What it reads |
 |---|---|
 | `dxf/convert.py` | DWG -> DXF with LibreDWG `dwg2dxf` (>= 0.15, set `BBS_DWG2DXF`); a near-empty result is an error asking for a DXF export |
+| `dxf/dwgjson.py` | IN2 fallback: rebuild the DXF from `dwgread -O JSON` (model space, paper space, blocks) when dwg2dxf fails or loses the drawing (`BBS_DWGREAD`) |
 | `dxf/paperspace.py` | sheets in paper space: viewport model boxes (with `view_target_point`), title blocks, and each viewport classified by its content (framing / beam / bottom extra / top extra) |
 | `dxf/dimbars.py` | bar zones: a dimension whose text is a bar spec measures the distribution width; the drawn bars its dimension line crosses (dots) give the lengths; a bar seen through two zones is counted once with the larger count |
 | `compute/flat_slab.py` | one flat-slab floor: main mesh both ways, bottom / top extras, drops (bottom mesh + shear pins), chairs (preset rate), beams from ring-zone dimensions and CONT / EXT callouts |
