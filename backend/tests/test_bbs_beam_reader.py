@@ -129,6 +129,8 @@ class BeamReaderTest(unittest.TestCase):
         line = read[0].line
         self.assertEqual([sp.mark for sp in line.spans], ["PB1A", "PB1B"])
         self.assertEqual(sorted((x.position, x.count, x.dia) for x in line.bars), [("bottom", 2, 12), ("top", 2, 12)])
+        # the bars are drawn on into the end columns past the stirrup dimensions (0..8300): taken as drawn
+        self.assertTrue(all(round(x.x_end - x.x_start) == 8850 for x in line.bars))
         self.assertTrue(any("2 legs taken" in n for n in read[0].notes))
         self.assertTrue(any("repeated at each span" in n for n in read[0].notes))
 
@@ -179,6 +181,17 @@ class BeamReaderTest(unittest.TestCase):
         mems, rv = beam_members([ln], [], {"B1": 1}, PRESETS["radisson_site"])
         self.assertTrue(any(r.desc.startswith("Ring") and r.nbar > 0 for r in mems[0].rows))
         self.assertTrue(any("2 legs taken" in r.text for r in rv))
+
+    def test_bar_size_that_does_not_exist_is_not_taken_off(self):
+        from app.services.bbs.models import BeamBar, BeamLineExtract, BeamSpan, StirrupZone
+        bar = lambda d: BeamBar(position="top", count=3, dia=d, x_start=0, x_end=4000, left_end="straight", right_end="straight",  # noqa: E731
+                                left_leg_mm=None, right_leg_mm=None, callout=f"3-{d}# Cont.")
+        ln = BeamLineExtract(marks=["B1"], label_x=0, label_y=0, deleted=False, confidence="high", issues=[], bars=[bar(21), bar(12)],
+                             spans=[BeamSpan(mark="B1", width_mm=230, depth_mm=450, x_start=0, x_end=4000,
+                                             stirrup_zones=[StirrupZone(code=None, dia=8, legs=2, spacing_mm=200, length_mm=None)])])
+        mems, rv = beam_members([ln], [], {"B1": 1}, PRESETS["radisson_site"])
+        self.assertEqual({r.dia for r in mems[0].rows if "Main" in r.desc}, {12})
+        self.assertTrue(any("21 mm, not a bar diameter" in r.text for r in rv))
 
     def test_two_sections_share_the_drawn_bar(self):
         def build(m):

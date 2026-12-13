@@ -6,6 +6,7 @@ import re
 
 from .. import is_code
 from ..conventions import Conventions
+from ..dxf.notation import DIAS
 from ..models import BBSMember, BBSRow, BeamLineExtract, ReviewItem, StirrupLegendEntry
 from .common import count_at_spacing, link, m, ring, straight_rows
 
@@ -67,6 +68,10 @@ def beam_members(lines: list[BeamLineExtract], legend: list[StirrupLegendEntry],
             if b.position == "side" and conv.beam_side_face_bars == "report_only":
                 review.append(ReviewItem(element="beam", severity="info", ref=sheet_id,
                                          text=f"{item}: side-face bars '{b.callout}' left out (preset {conv.name} reports them only)"))
+                continue
+            if b.dia not in DIAS:                  # NT3: whichever reader read it, never a made-up bar size
+                review.append(ReviewItem(element="beam", ref=sheet_id,
+                                         text=f"{item}: bar '{b.callout}' reads {b.dia} mm, not a bar diameter - not taken off; check the drawing"))
                 continue
             L = abs(b.x_end - b.x_start) * hscale
             if L <= 0 or b.count <= 0:

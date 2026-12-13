@@ -528,6 +528,12 @@ def _read_one(g, chain, bx, ents, texts, role_of, hscale, cover, lh) -> ReadBeam
             used.add(i)
         full = p is None or p.length > 0.9 * (x_hi - x_lo)
         xa, xb = (x_lo + cover / hscale, x_hi - cover / hscale) if full else (p.x0, p.x1)
+        if full and p is not None and (p.x0 < xa - 0.5 * lh or p.x1 > xb + 0.5 * lh):
+            # the bar is drawn on past the stirrup dimensions into the supports (dimensions over the clear
+            # span only): it runs as drawn
+            xa, xb = min(xa, p.x0), max(xb, p.x1)
+            if not any("drawn on into the supports" in n for n in notes):
+                notes.append("through bars drawn on into the supports past the stirrup dimensions: taken as drawn")
         n_take = {(r.count, r.dia): r.count for r in cl["c"].runs}
         if len(secs) > 1 and p is not None and p.length > 0.85 * (x_hi - x_lo):
             # one drawn bar runs the whole beam and each section's callout gives its own count (BM2):
