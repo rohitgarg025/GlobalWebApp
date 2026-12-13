@@ -241,3 +241,63 @@ class PlanRegionsTest(unittest.TestCase):
             bc = beam_counts(idx, box)["B7"]
             self.assertEqual(bc["count"], 2)
             self.assertEqual(sorted(bc["by_region"].values()), [1, 1])
+
+
+class GridLocationTest(unittest.TestCase):
+    def _plan(self, d, bubble_blocks=False):
+        doc = ezdxf.new()
+        msp = doc.modelspace()
+        if bubble_blocks:
+            blk = doc.blocks.new("BUB")
+            blk.add_circle((0, 0), 400)
+            blk.add_attdef("N", (-150, -150), dxfattribs={"height": 300})
+
+        def bubble(name, x, y):
+            if bubble_blocks:
+                msp.add_blockref("BUB", (x, y)).add_auto_attribs({"N": name})
+            else:
+                msp.add_circle((x, y), 400)
+                msp.add_text(name, height=300).set_placement((x, y), align=ezdxf.enums.TextEntityAlignment.MIDDLE_CENTER)
+        for k, name in enumerate("ABCD"):            # vertical grids every 5 m, bubbles along the top
+            bubble(name, 5000 * k, 16000)
+            msp.add_line((5000 * k, 0), (5000 * k, 15000))
+        for k in range(1, 4):                         # horizontal grids 1-3, bubbles on the left
+            bubble(str(k), -1500, 5000 * (k - 1))
+            msp.add_line((0, 5000 * (k - 1)), (15000, 5000 * (k - 1)))
+        msp.add_text("B4(230X450)", height=300).set_placement((7200, 5100))   # between B and C on grid 2
+        msp.add_text("PB1(230X600)", height=300).set_placement((10100, 100))  # on C/1
+        msp.add_text("PB1", height=300).set_placement((14000, 9000))          # sizeless, stacked
+        msp.add_text("PB1", height=300).set_placement((14000, 7900))
+        path = str(Path(d) / "g.dxf")
+        doc.saveas(path)
+        return load_dxf(path)
+
+    def test_grid_names_and_count_checks(self):
+        """PC3: each counted member is placed by grid name; PC2: a sizeless pair stacked across a line is
+        counted once and listed for checking, never settled silently."""
+        from app.services.bbs.dxf.grids import read_grids
+        for blocks in (False, True):
+            with tempfile.TemporaryDirectory() as d:
+                idx = self._plan(d, bubble_blocks=blocks)
+                box = (-3000, -2000, 18000, 18000)
+                g = read_grids(idx, box)
+                self.assertEqual([n for n, _ in g.vertical], list("ABCD"))
+                self.assertEqual([n for n, _ in g.horizontal], ["1", "2", "3"])
+                self.assertEqual(g.at(10000, 0), "C/1")
+                self.assertEqual(g.at(7500, 5000), "B-C/2")
+                bc = beam_counts(idx, box)
+                self.assertEqual(bc["B4"]["labels_at"][0]["grid"], "B-C/2")
+                self.assertEqual(bc["PB1"]["count"], 2)
+                checks = " | ".join(bc["PB1"]["check"])
+                self.assertIn("without a size", checks)
+                self.assertIn("stacked", checks)
+                self.assertEqual(bc["B4"]["check"], [])
+
+    def test_no_bubbles_no_grids(self):
+        from app.services.bbs.dxf.grids import read_grids
+        with tempfile.TemporaryDirectory() as d:
+            doc = ezdxf.new()
+            doc.modelspace().add_text("A", height=300).set_placement((0, 0))
+            path = str(Path(d) / "n.dxf")
+            doc.saveas(path)
+            self.assertFalse(read_grids(load_dxf(path), (-1000, -1000, 1000, 1000)))

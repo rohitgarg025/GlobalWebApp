@@ -418,16 +418,23 @@ def run(paths: list[str], opt: JobOptions, out_dir: Path, progress: Progress | N
         lengths = {m: L for v in code_read.values() for m, L in v[2]["totals"].items()}
         not_plan = [pt for v in code_read.values() for pt in v[2]["label_points"]]
         counts: dict[str, int] = {}
+        where: dict[str, list[str]] = {}
         for p in sel.get("framing_plan", []):
             for mk, v in beam_counts(ix(p), p.bbox, lengths=lengths or None, exclude=not_plan or None).items():
                 counts[mk] = counts.get(mk, 0) + v["count"]
+                grids = sorted({a["grid"] for a in v["labels_at"] if "grid" in a})
+                if grids:
+                    where[mk] = where.get(mk, []) + grids
+                for c in v["check"]:
+                    res.review.append(ReviewItem(element="beam", severity="check", ref=p.id, text=f"{mk} on the plan: {c}"))
         if not sel.get("framing_plan"):
             if sel.get("beam_detail"):
                 res.review.append(ReviewItem(element="beam", text="No framing plan selected: member counts not available (1 assumed)"))
         else:
             res.review.append(ReviewItem(element="beam", severity="assumption",
                                          text="Beam counts come from mark labels on the framing plan (end labels of one beam grouped). Confirm: "
-                                              + ", ".join(f"{k}={v}" for k, v in sorted(counts.items()))))
+                                              + ", ".join(f"{k}={v}" + (f" ({' '.join(where[k])})" if k in where else "")
+                                                          for k, v in sorted(counts.items()))))
         counts.update({k.upper().replace("-", ""): v for k, v in opt.beam_counts.items()})
         rules_cache: dict = {}
         if not bs:

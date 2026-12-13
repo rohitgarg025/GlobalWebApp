@@ -16,6 +16,7 @@ from collections import defaultdict
 
 from .index import DxfIndex
 from .notation import member_marks
+from .grids import read_grids
 from .regions import plan_regions
 
 # beam marks: dxf/notation.member_marks reads every label form (NT10)
@@ -92,6 +93,7 @@ def beam_counts(idx: DxfIndex, region, axis_tol: float = 1500.0,
             labels[mk.key].append(t)
     hor, ver = _beam_lines(idx, region)
     regions = plan_regions(idx, region)
+    grids = read_grids(idx, region)
     every = [(mk, t) for mk, ts in labels.items() for t in ts]
     out = {}
     for mark, ts in labels.items():
@@ -111,8 +113,23 @@ def beam_counts(idx: DxfIndex, region, axis_tol: float = 1500.0,
             else:
                 groups.append([vertical, ax, [t], rg])
         n = 0
-        runs_of, where, by_region = [], [], {}
+        runs_of, where, by_region, check = [], [], {}, []
+        sized = [t for t in ts if any(mk.sizes for mk in member_marks(t.text))]
         for vertical, ax, g, rg in groups:
+            h = max(t.height for t in g) or 1.0
+            pos = ", ".join(_where(grids, t) for t in g)
+            # labels of the mark that carry no size while the mark is sized elsewhere: a second beam,
+            # or a note pointing at the same beam? The drawing does not say: counted, and listed
+            if sized and not any(t in sized for t in g):
+                check.append(f"labels without a size at {pos}, the mark is sized elsewhere: counted as its own beam")
+            # two labels stacked across the beam's line: one beam labelled twice, or two parallel beams
+            for a in g:
+                for b in g:
+                    da = abs((a.y if vertical else a.x) - (b.y if vertical else b.x))
+                    dx = abs((a.x if vertical else a.y) - (b.x if vertical else b.y))
+                    if id(a) < id(b) and da < 2 * h and 1.5 * h < dx:
+                        check.append(f"two labels stacked {dx:.0f} apart across the line at {_where(grids, a)}: "
+                                     "one beam or two parallel beams?")
             segs = ver if vertical else hor
             if not segs:
                 k = max(1, math.ceil(len(g) / 2))
@@ -136,10 +153,15 @@ def beam_counts(idx: DxfIndex, region, axis_tol: float = 1500.0,
             n += k
             runs_of.append(k)
             by_region[rg] = by_region.get(rg, 0) + k
-            where += [dict(region=rg, x=round(t.x), y=round(t.y)) for t in g]
+            where += [dict(region=rg, x=round(t.x), y=round(t.y), **({"grid": grids.at(t.x, t.y)} if grids else {}))
+                      for t in g]
         out[mark] = {"count": n, "labels": len(ts), "groups": [len(g[2]) for g in groups], "runs": runs_of,
-                     "labels_at": where, "regions": len(regions), "by_region": by_region}
+                     "labels_at": where, "regions": len(regions), "by_region": by_region, "check": check}
     return out
+
+
+def _where(grids, t) -> str:
+    return f"grid {grids.at(t.x, t.y)}" if grids else f"({t.x:.0f}, {t.y:.0f})"
 
 
 def column_counts(idx: DxfIndex, region, dup_tol: float = 300.0) -> dict[str, int]:
