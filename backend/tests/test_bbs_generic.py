@@ -80,6 +80,29 @@ class CoverageTests(unittest.TestCase):
         self.assertEqual([c.text for c in miss], ["12#@150"])
 
 
+class CoverageDimTextTests(unittest.TestCase):
+    def test_spec_written_as_dimension_text_is_a_callout(self):                                      # NT5
+        import tempfile
+        from pathlib import Path
+        import ezdxf
+        from app.services.bbs.dxf.details import bar_callouts
+        from app.services.bbs.dxf.index import load_dxf
+        from app.services.bbs.models import SheetInfo
+        with tempfile.TemporaryDirectory() as d:
+            doc = ezdxf.new()
+            msp = doc.modelspace()
+            msp.add_linear_dim(base=(0, 500), p1=(0, 0), p2=(3000, 0), text="\\A1;#10@150 C/C").render()
+            msp.add_linear_dim(base=(0, 900), p1=(0, 0), p2=(3000, 0)).render()          # a plain length
+            msp.add_text("SECTION A-A", height=100).set_placement((0, -500))
+            path = str(Path(d) / "z.dxf")
+            doc.saveas(path)
+            sheet = SheetInfo(id="S01", bbox=(-1000, -1000, 4000, 2000), kind="raft_section", title="")
+            calls = bar_callouts(load_dxf(path), sheet)
+            self.assertEqual(len(calls), 1)
+            self.assertTrue(calls[0].text.startswith("#10@150 C/C"), calls[0].text)
+            self.assertEqual(calls[0].title, "SECTION A-A")
+
+
 class CoverageProducedTests(unittest.TestCase):
     def test_whole_sheet_reader_that_found_nothing_is_reported(self):
         from types import SimpleNamespace

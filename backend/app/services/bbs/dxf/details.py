@@ -60,6 +60,19 @@ def bar_callouts(idx: DxfIndex, sheet: SheetInfo) -> list[Callout]:
         near = min(titles, key=lambda q: math.dist((q.x, q.y), (t.x, t.y)), default=None)
         out.append(Callout(sheet.id, t.text.strip(), t.x, t.y, t.height or sheet.text_height or 100,
                            near.text.strip() if near else ""))
+    # NT5: specs written as dimension text overrides ("#10@150 C/C" over a zone) are callouts too
+    for d in idx.dims_in(*sheet.bbox):
+        if not d.text or not is_bar_text(d.text):
+            continue
+        if tb and tb[0] <= d.x <= tb[2] and tb[1] <= d.y <= tb[3]:
+            continue
+        key = (d.text.strip(), round(d.x), round(d.y))
+        if key in seen:
+            continue
+        seen.add(key)
+        near = min(titles, key=lambda q: math.dist((q.x, q.y), (d.x, d.y)), default=None)
+        out.append(Callout(sheet.id, d.text.strip(), d.x, d.y, sheet.text_height or 100,
+                           near.text.strip() if near else ""))
     return out
 
 

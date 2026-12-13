@@ -115,16 +115,16 @@ One tokenizer is shared by every reader. It returns count, dia, spacing, legs, f
 
 | ID | Change | Seen in | Was | Status |
 | --- | --- | --- | --- | --- |
-| NT1 | One tokenizer for every form: `16#@200`, `#12@150`, `4#20`, `2-12#`, `2-20`, `T12@150`, `16T@150`, `10mm#@150c/c`, `10@125`, `#25@100C/C`, `5#10 Ext. at Equal Spacing`. | all | B2, R5 | Partly in patch; beam callouts and stirrups in dxf/notation.py (7a2f0b8) |
-| NT2 | Font glyph codes (`16%%127@150%%128`, raw `\x7f` / `\x80`) mapped first. Today they make the reader see dia 27. | BITS | B1 | To do |
-| NT3 | Dia whitelist {6, 8, 10, 12, 16, 20, 25, 28, 32, 36, 40}. Anything else (`3-21# Cont.`) goes to Review Items. | BITS, JAG | B3 | Partly in patch |
-| NT4 | Several specs in one callout become separate bar runs: `2-25+2-20# Cont.`, `4-25#+4-20#`, `+1-16+1-12# Extra`, `32#@200+25#@200c/c`. | JAG, DEN, JWC, RAD, COM3 | B4 | Partly in patch; beam callouts split in dxf/notation.py (7a2f0b8) |
-| NT5 | Specs written as dimension text overrides: strip MTEXT codes. The measurement is the distribution width (zones, rings) or the bar length. Count them on the Coverage sheet. | JAG, JWC, COM3 | B5, I1 | In patch |
-| NT6 | Legs, faces and pins in the bar model: `6L-10@100C/C`, `4L-#10@100`, `2X4-10# S.F.R`, `2-12# SIDE FACE BAR`, `#10 shear pin`. | JWC, RAD, COM3 | B8 | Partly in patch |
-| NT7 | Layer-numbered bars: `(2ND)`, `(3RD)`, `(4TH) LAYER`. | BITS | B6 | To do |
-| NT8 | `#` meaning "number" (`BASEMENT #2 T.O.C.LVL.`) is never read as a bar: a bar needs a count, a spacing or bar context. | JWC | B7 | Partly done (7a2f0b8): dxf/notation.py rejects it; older readers not moved over |
-| NT9 | Orphan ATTDEF entities in model space are text (slab tags `S1` with an empty value): index them, using the tag when the value is empty. | RAD | H7, R10 | To do |
-| NT10 | Member marks in every form: `()`, `[]` and `{}` sizes, `AA` suffixes, `PB`, `S.B-`, `SB-`, `B-12AA(900XAS/SECTION)`, `%%U` and ✳ stripped. | JAG, JWC, RAD, COM3 | D7 | Partly in patch |
+| NT1 | One tokenizer for every form: `16#@200`, `#12@150`, `4#20`, `2-12#`, `2-20`, `T12@150`, `16T@150`, `10mm#@150c/c`, `10@125`, `#25@100C/C`, `5#10 Ext. at Equal Spacing`. | all | B2, R5 | Done (0e568e8): dxf/notation.py tokenizer used by every reader |
+| NT2 | Font glyph codes (`16%%127@150%%128`, raw `\x7f` / `\x80`) mapped first. Today they make the reader see dia 27. | BITS | B1 | Done (0e568e8) |
+| NT3 | Dia whitelist {6, 8, 10, 12, 16, 20, 25, 28, 32, 36, 40}. Anything else (`3-21# Cont.`) goes to Review Items. | BITS, JAG | B3 | Done (0e568e8): explicit off-list dia goes to issues and Review Items |
+| NT4 | Several specs in one callout become separate bar runs: `2-25+2-20# Cont.`, `4-25#+4-20#`, `+1-16+1-12# Extra`, `32#@200+25#@200c/c`. | JAG, DEN, JWC, RAD, COM3 | B4 | Done (0e568e8) |
+| NT5 | Specs written as dimension text overrides: strip MTEXT codes. The measurement is the distribution width (zones, rings) or the bar length. Count them on the Coverage sheet. | JAG, JWC, COM3 | B5, I1 | Done (patch; NT5 callouts in Coverage: see next commit) |
+| NT6 | Legs, faces and pins in the bar model: `6L-10@100C/C`, `4L-#10@100`, `2X4-10# S.F.R`, `2-12# SIDE FACE BAR`, `#10 shear pin`. | JWC, RAD, COM3 | B8 | Done (0e568e8): legs, faces, S.F.R and pins carried on each spec |
+| NT7 | Layer-numbered bars: `(2ND)`, `(3RD)`, `(4TH) LAYER`. | BITS | B6 | Done (0e568e8) |
+| NT8 | `#` meaning "number" (`BASEMENT #2 T.O.C.LVL.`) is never read as a bar: a bar needs a count, a spacing or bar context. | JWC | B7 | Done (0e568e8): every reader moved to the tokenizer |
+| NT9 | Orphan ATTDEF entities in model space are text (slab tags `S1` with an empty value): index them, using the tag when the value is empty. | RAD | H7, R10 | Done (4c26413) |
+| NT10 | Member marks in every form: `()`, `[]` and `{}` sizes, `AA` suffixes, `PB`, `S.B-`, `SB-`, `B-12AA(900XAS/SECTION)`, `%%U` and ✳ stripped. | JAG, JWC, RAD, COM3 | D7 | Done (4c26413): notation.member_marks in every reader |
 
 ### 4. Element readers: rafts and footings
 
@@ -183,9 +183,9 @@ One tokenizer is shared by every reader. It returns count, dia, spacing, legs, f
 
 | ID | Change | Seen in | Was | Status |
 | --- | --- | --- | --- | --- |
-| PC1 | The plan counter accepts every mark form in NT10. Today JWC beam counts are 0. | JAG, JWC, RAD, COM3 | D7 | Partly in patch; MIRROR / TYP suffixes (7a2f0b8) |
-| PC2 | Marks written on every span: group collinear labels of one mark into one beam, with the tolerance taken from the text height (about 3h). | RAD | H6, R9 | Partly done (7a2f0b8): the elevation length decides end labels vs repeated beams; a run splits only on labels within 2h of its line |
-| PC3 | Count only inside the plan region, and list every counted member's grid location. Site counts disagree often (PB5, B13, B6, B7). | RAD | R9 | Partly done (7a2f0b8, 1df8d2f): elevation labels left out; counts per plan region with each label position on the result; grid names not read |
+| PC1 | The plan counter accepts every mark form in NT10. Today JWC beam counts are 0. | JAG, JWC, RAD, COM3 | D7 | Done (4c26413): JWC plans now count (8th floor 68 + 65, GF 363) |
+| PC2 | Marks written on every span: group collinear labels of one mark into one beam, with the tolerance taken from the text height (about 3h). | RAD | H6, R9 | Done (7a2f0b8, 7411c7d): elevation length decides end labels; sizeless or stacked label groups go to Review Items (Haveli PB1) |
+| PC3 | Count only inside the plan region, and list every counted member's grid location. Site counts disagree often (PB5, B13, B6, B7). | RAD | R9 | Partly done (7411c7d): grid names read from bubbles; no RAD/JWC/JAG/DEN plan has bubbles, so checked on a test plan only |
 
 ### 4. Elements with no reader yet (largest first)
 
