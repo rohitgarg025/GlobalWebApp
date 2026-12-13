@@ -113,6 +113,9 @@ exactly by code, with no Claude call. These readers came out of Commercial-3 (Ja
 | `dxf/dimbars.py` | bar zones: a dimension whose text is a bar spec measures the distribution width; the drawn bars its dimension line crosses (dots) give the lengths; a bar seen through two zones is counted once with the larger count |
 | `compute/flat_slab.py` | one flat-slab floor: main mesh both ways, bottom / top extras, drops (bottom mesh + shear pins), chairs (preset rate), beams from ring-zone dimensions and CONT / EXT callouts |
 | `extract/column_schedule.py` | column schedule tables (SIZE / REINF. / RINGS per storey band) and ring sets measured from the ring detail panels |
+| `extract/beam_elevations.py` | beam elevations drawn as geometry (SG Structures / Radisson): extent from the stirrup dimension chain by the label, sections from repeated labels, bars by layer role (`layer_roles` in the preset replaces a default), callouts tied to bars through leaders, supports from column / wall lines (cross beams when fewer than two), each elevation's notes on Review Items |
+| `extract/beam_set.py` | one beam detail sheet with its framing plan (same TOC in the title): reader + plan counts + `compute/beams.py`; `code_run --beams FILE[:DETAIL[:PLAN]]` |
+| `dxf/notation.py` | shared callout tokenizer: `2-16# Thru.`, `4-25#+4-20#`, `2X4-10# S.F.R`, stirrup specs `[2-L] 8#As per Sch.`, `6L-10@100C/C` |
 | `site_bbs.py` | a site BBS workbook (columns found by header words, so GBPL, Radisson and BITS layouts; cut lengths in m are scaled): rows per element sheet, checks (rows vs the sheet's own total, copied sheets, fractional bars, blank lengths, blocks entered twice) and a benchmark JSON with per-mark totals |
 
 Sheets in paper space (`dxf/paperspace.py: paper_sheets`, used by the web job): one sheet per drawing
@@ -125,6 +128,12 @@ Commercial-3 results (from `Commercial3_BBS_from_drawings.xlsx`): typical floors
 site BBS, columns about 10 % under (the site's column sheets also hold the staircases), basements and
 footings 15-50 % under (podium, ramp and footing-edge steel are on drawings not read yet).
 The flat-slab and column-schedule code readers are not wired into the web job yet.
+
+Radisson beams from the drawings (`code_run --beams`, preset `radisson_site`, counts from the framing
+plan): Haveli LG roof 25.86 t vs 26.14 t reference (-1.1 %, 42 of 44 marks within 2 %); Palace GF roof
+61.97 t vs 58.96 t (+5.1 %, 25 of 32). The Palace misses are mostly reference errors (see CHANGES.md).
+Plan counts use each beam's elevation length: two labels of a mark on one line are the two ends of one
+beam only when they are closer than the beam is long.
 
 ## Presets: values per element
 

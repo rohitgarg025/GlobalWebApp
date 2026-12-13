@@ -53,10 +53,18 @@ class Conventions(BaseModel):
     beam_spacer_bars: bool = True             # spacer bars between bar layers (site practice)
     beam_spacer_dia: int = 25
     beam_spacer_every_mm: float = 1000        # one spacer per layer gap per metre of beam
-    beam_inner_ring_rule: Literal["equal_bays", "fixed"] = "equal_bays"
+    # equal_bays: inner ring = a/(legs-1) + extra; spanning_bays: each inner ring spans legs/2-1 bays
+    # (4L: a/3, 6L: 2a/5 - Radisson site); fixed: beam_inner_ring_widths_mm[legs]
+    beam_inner_ring_rule: Literal["equal_bays", "spanning_bays", "fixed"] = "equal_bays"
     beam_inner_ring_widths_mm: dict[int, float] = Field(default_factory=dict)   # fixed: {legs: inner width}
     beam_side_face_bars: Literal["include", "report_only"] = "include"
+    # layer roles for the code-first beam elevation reader (extract/beam_elevations.py): role -> regex on the
+    # layer name, replacing that role's default. Roles: bar, extra_top, extra_bottom, leader, beam_edge,
+    # support, cross_beam
+    layer_roles: dict[str, str] = Field(default_factory=dict)
     # Rings when the drawing says "As per Sch." and no schedule is uploaded (every such row is flagged)
+    # rings given without spacing and no rule on the drawing: IS 13920, or the preset's fallback below
+    beam_ring_spacing_fallback: Literal["IS", "preset"] = "IS"
     beam_ring_fallback_dia: int = 10
     beam_ring_fallback_end_spacing_mm: float = 100
     beam_ring_fallback_end_zone_xD: float = 2.0   # end zone = this x beam depth from each support face
@@ -211,7 +219,8 @@ PRESETS: dict[str, Conventions] = {
         bar_count_rule="w_over_s_plus_one",
         beam_cover_mm=25, beam_lap_d=54, beam_end_leg="half_depth_plus", beam_end_leg_extra_mm=50,
         beam_ring_hook_d=10, beam_ring_bends=6,
-        beam_side_face_bars="include",
+        beam_side_face_bars="include", beam_spacer_bars=False,
+        beam_inner_ring_rule="spanning_bays", beam_inner_ring_extra_mm=0, beam_ring_spacing_fallback="preset",
         beam_ring_fallback_dia=10, beam_ring_fallback_end_spacing_mm=100,
         beam_ring_fallback_end_zone_xD=2, beam_ring_fallback_mid_spacing_mm=200,
         column_lap_d=54, slab_lap_d=54, raft_lap_d=54,

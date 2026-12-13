@@ -17,7 +17,7 @@ from collections import defaultdict
 from .index import DxfIndex
 
 # a mark alone, or with its size attached: B19(450X600), B3[450X600]
-BEAM_MARK = re.compile(r"^\(?\s*(B|RB|PB|TB|LB|CB|GB|FB|PLB)\s*-?\s*(\d{1,3}[A-Z]?)\s*\)?\s*(?:[\(\[]\s*\d{2,4}\s*[Xx]\s*\d{2,4}\s*[\)\]])?$", re.I)
+BEAM_MARK = re.compile(r"^\(?\s*(B|RB|PB|TB|LB|CB|GB|FB|PLB)\s*-?\s*(\d{1,3}[A-Z]?)\s*\)?\s*(?:[\(\[]\s*\d{2,4}\s*[Xx×*]\s*\d{2,4}\s*[\)\]])?\s*(?:MIRROR(?:ED)?|\(?TYP\.?\)?|TYPICAL|\(?MIRROR\)?)?$", re.I)
 # C-12, SC3, SW-1 ... and grid-style marks used by some consultants: A-13, B-2, PA-10, PB-6.
 # Not F/S/B-beam prefixes that mean footings, slabs or beams on other plans (column layouts only).
 COL_MARK = re.compile(r"^(C|SC|SW|CW|P|A|B|PA|PB|PC|PD|CA|CB)\s*-?\s*(\d{1,3}[A-Z]?)$", re.I)
@@ -68,15 +68,25 @@ def _covered(segs, axis: float, a: float, b: float, tol: float) -> float:
     return tot / (b - a) if b > a else 1.0
 
 
-def beam_counts(idx: DxfIndex, region, axis_tol: float = 1500.0) -> dict[str, dict]:
+def beam_counts(idx: DxfIndex, region, axis_tol: float = 1500.0,
+                lengths: dict[str, float] | None = None, exclude: list[tuple[float, float]] | None = None) -> dict[str, dict]:
     """Beams per mark. Labels of a mark on one grid line are one beam while beam lines run
     continuously between them and no other mark's label sits in between: consultants label a
     beam at its ends (Westin) or on every span, often with each span's size (MG Hotel:
     B19(575X200) .. B19(450X600) .. B19(450X850) on one line = one beam). Without beam lines
-    on the plan, the end-label rule (ceil(n/2) per line) is used."""
+    on the plan, the end-label rule (ceil(n/2) per line) is used.
+
+    `lengths` (mark -> beam length in plan units, from the beam's elevation) settles the case the
+    lines cannot: two labels of a mark on one continuous line are the two ends of one beam only when
+    they are less than the beam's length apart (less half a label's width); further apart, they label
+    two beams that follow each other on the grid (SG Structures labels each beam once, at its start).
+    `exclude`: label positions that are not plan labels (elevation labels of a detail sheet whose frame
+    overlaps the plan's)."""
     labels = defaultdict(list)
     for t in idx.texts_in(*region):
         m = BEAM_MARK.match(t.text.strip())
+        if m and exclude and any(abs(t.x - x) < 1 and abs(t.y - y) < 1 for x, y in exclude):
+            continue
         if m:
             labels[norm_mark(m.group(1), m.group(2))].append(t)
     hor, ver = _beam_lines(idx, region)
@@ -108,9 +118,16 @@ def beam_counts(idx: DxfIndex, region, axis_tol: float = 1500.0) -> dict[str, di
                 axis = sum((t.x if vertical else t.y) for t in g) / len(g)
                 k = 1
                 for a, b in zip(along, along[1:]):
-                    between = [o for mk, o in every if mk != mark and abs((o.x if vertical else o.y) - axis) < axis_tol
+                    # another mark's label on the same line (within two text heights of it) splits the run;
+                    # labels of a parallel beam alongside do not
+                    on_line = 2 * max(t.height for t in g) if max(t.height for t in g) > 0 else axis_tol
+                    between = [o for mk, o in every if mk != mark and abs((o.x if vertical else o.y) - axis) < on_line
                                and (45 < (o.rot % 180) < 135) == vertical and a < (o.y if vertical else o.x) < b]
-                    if between or _covered(segs, axis, a, b, axis_tol) < 0.6:
+                    L = (lengths or {}).get(mark)
+                    w = 0.75 * max(t.height for t in g) * max(len(t.text.strip()) for t in g)
+                    # the elevation's length, when known, decides; else the drawn beam lines
+                    apart = (b - a > L - 0.5 * w) if L else _covered(segs, axis, a, b, axis_tol) < 0.6
+                    if between or apart:
                         k += 1
             n += k
             runs_of.append(k)

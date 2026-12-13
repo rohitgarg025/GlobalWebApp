@@ -1,0 +1,170 @@
+"""Code-first beam elevation reader (BM1-BM3), plan counts with the elevation's length (PC2) and the
+shared callout tokenizer (NT). Drawings are synthetic, in the SG Structures style: label under the
+elevation, stirrup dimension chain above the label, horizontal scale 1:1, vertical exaggerated."""
+import tempfile
+import unittest
+from pathlib import Path
+
+import ezdxf
+
+from app.services.bbs.compute.beams import beam_members
+from app.services.bbs.conventions import PRESETS
+from app.services.bbs.dxf.index import load_dxf
+from app.services.bbs.dxf.notation import bar_runs, stirrup
+from app.services.bbs.dxf.plan_counts import beam_counts
+from app.services.bbs.extract.beam_elevations import read_elevations, roles_of
+from app.services.bbs.extract.beam_set import beam_set
+from app.services.bbs.models import SheetInfo
+
+H = 300          # text height
+
+
+def _layers(doc):
+    for name in ("BEAM NO", "Ring", "Beam cover", "Steel", "top extra", "bottom extra", "ARROW", "COLUMN", "TEXT", "BEAM"):
+        doc.layers.add(name)
+
+
+def _text(msp, s, x, y, layer="TEXT", rot=0):
+    msp.add_text(s, height=H, dxfattribs={"layer": layer, "rotation": rot}).set_placement((x, y))
+
+
+def _poly(msp, pts, layer):
+    msp.add_lwpolyline(pts, dxfattribs={"layer": layer})
+
+
+def _dim(msp, x0, x1, y, text):
+    msp.add_linear_dim(base=(x0, y), p1=(x0, y + 100), p2=(x1, y + 100), text=text,
+                       dxfattribs={"layer": "Ring"}).render()
+
+
+def _callout(msp, s, x, y, tip):
+    _text(msp, s, x, y)
+    _poly(msp, [(x, y - 50), tip], "ARROW")
+
+
+def _elevation(msp, ox, oy, mark="B21", L=4540):
+    """One beam on two columns: label at oy, stirrups at oy+715, outline oy+1000..oy+2200 (D drawn 1200)."""
+    _text(msp, f"{mark}(230X600)", ox + 500, oy, "BEAM NO")
+    _dim(msp, ox, ox + L, oy + 715, "[2-L] 8#As per Sch.")
+    _poly(msp, [(ox, oy + 1000), (ox + L, oy + 1000), (ox + L, oy + 2200), (ox, oy + 2200), (ox, oy + 1000)], "Beam cover")
+    for x in (0, 230, L - 230, L):                                   # column faces above the beam
+        msp.add_line((ox + x, oy + 2200), (ox + x, oy + 2800), dxfattribs={"layer": "COLUMN"})
+    _poly(msp, [(ox + 25, oy + 1800), (ox + 25, oy + 2125), (ox + L - 25, oy + 2125), (ox + L - 25, oy + 1800)], "Steel")
+    _poly(msp, [(ox + 25, oy + 1400), (ox + 25, oy + 1075), (ox + L - 25, oy + 1075), (ox + L - 25, oy + 1400)], "Steel")
+    _poly(msp, [(ox + 35, oy + 1800), (ox + 35, oy + 2050), (ox + 1200, oy + 2050)], "top extra")
+    _callout(msp, "2-16# Thru.", ox + 2000, oy + 2500, (ox + 2000, oy + 2125))
+    _callout(msp, "2-12#", ox + 500, oy + 2500, (ox + 500, oy + 2050))
+    _callout(msp, "2-16# Thru.", ox + 2000, oy + 800, (ox + 2000, oy + 1075))
+
+
+class BeamReaderTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+
+    def _load(self, build):
+        doc = ezdxf.new()
+        _layers(doc)
+        build(doc.modelspace())
+        path = str(Path(self.tmp.name) / "t.dxf")
+        doc.saveas(path)
+        return load_dxf(path)
+
+    def test_roles_default_and_override(self):
+        r = roles_of(["Steel", "top extra", "ARROW", "Beam cover", "COLUMN", "crose beam", "MY BARS"])
+        self.assertEqual(r["bar"], {"Steel"})
+        self.assertEqual(r["cross_beam"], {"crose beam"})
+        r = roles_of(["Steel", "MY BARS"], {"bar": r"^MY BARS$"})
+        self.assertEqual(r["bar"], {"MY BARS"})
+
+    def test_one_beam(self):
+        idx = self._load(lambda m: _elevation(m, 0, 0))
+        beams, rep = read_elevations(idx, (-1000, -1000, 6000, 4000))
+        self.assertEqual(rep["roles"]["bar"], ["Steel"])
+        self.assertEqual(len(beams), 1)
+        b = beams[0]
+        self.assertEqual(b.mark, "B21")
+        self.assertAlmostEqual(b.total_mm, 4540, delta=1)
+        line = b.line
+        self.assertEqual(len(line.spans), 1)
+        self.assertAlmostEqual(line.spans[0].x_end - line.spans[0].x_start, 4080, delta=1)
+        self.assertEqual((line.spans[0].stirrup_zones[0].legs, line.spans[0].stirrup_zones[0].dia), (2, 8))
+        bars = sorted((x.position, x.count, x.dia, round(x.x_end - x.x_start), x.left_end, x.right_end) for x in line.bars)
+        self.assertEqual(bars, [("bottom", 2, 16, 4490, "bent", "bent"),
+                                ("top", 2, 12, 1165, "bent", "straight"),
+                                ("top", 2, 16, 4490, "bent", "bent")])
+        conv = PRESETS["radisson_site"]
+        mems, _ = beam_members([line], [], {"B21": 2}, conv)
+        top = next(r for r in mems[0].rows if r.desc.startswith("Top Main") and r.dia == 16)
+        self.assertAlmostEqual(top.cut_m, (4490 + 2 * 350 - 2 * 2 * 16) / 1000, places=2)   # legs D/2+50, 2d per bend
+        rings = [r for r in mems[0].rows if r.desc.startswith("Ring")]
+        self.assertTrue(rings and all(r.source == "assumption" for r in rings))
+        # 2D = 1200 at 100 c/c from each support face, 200 c/c between: 12 + 1 + 9 + 12
+        self.assertEqual(sum(r.nbar for r in rings), 34)
+
+    def test_two_sections_share_the_drawn_bar(self):
+        def build(m):
+            _text(m, "B6(600X825)", 2000, 0, "BEAM NO")
+            _text(m, "B6(600X600)", 12000, 60, "BEAM NO")
+            _dim(m, 0, 10000, 715, "[8-L] 10#As per Sch.")
+            _dim(m, 10000, 18000, 715, "[4-L] 10#As per Sch.")
+            _poly(m, [(0, 1000), (18000, 1000), (18000, 2400), (0, 2400), (0, 1000)], "Beam cover")
+            for x in (0, 600, 9700, 10300, 17400, 18000):
+                m.add_line((x, 2400), (x, 3000), dxfattribs={"layer": "COLUMN"})
+            _poly(m, [(25, 2000), (25, 2325), (17975, 2325), (17975, 2000)], "Steel")
+            _poly(m, [(25, 1400), (25, 1075), (17975, 1075), (17975, 1400)], "Steel")
+            _callout(m, "8-25 Thru.", 4000, 2700, (4000, 2325))
+            _callout(m, "4-25 Thru.", 14000, 2700, (14000, 2325))
+            _callout(m, "4-20 Thru.", 9000, 800, (9000, 1075))
+        idx = self._load(build)
+        beams, _ = read_elevations(idx, (-1000, -1000, 20000, 4000))
+        self.assertEqual(len(beams), 1)
+        line = beams[0].line
+        self.assertEqual([(s.width_mm, s.depth_mm) for s in line.spans][0], (600, 825))
+        self.assertEqual(line.spans[-1].depth_mm, 600)
+        top = sorted((x.count, x.dia, round(x.x_end - x.x_start)) for x in line.bars if x.position == "top")
+        # 4 bars run the whole beam; the left section's callout adds 4 more over its own section only
+        self.assertEqual(top, [(4, 25, 9975), (4, 25, 17950)])
+        self.assertTrue(any("shares the drawn through bar" in n for n in beams[0].notes))
+
+    def test_second_elevation_and_plan_counts(self):
+        def build(m):
+            _elevation(m, 0, 0, "B21", 8000)
+            _elevation(m, 0, 6000, "B21", 8000)                 # same mark drawn again
+            # framing plan far away: B21 labelled at both ends of one 8 m beam, then once on a second beam
+            for x0, x1 in ((100000, 108000), (108000, 116000)):
+                m.add_line((x0, 50000), (x1, 50000), dxfattribs={"layer": "BEAM"})
+            _text(m, "B21(230x600)", 100200, 50100, "BEAM NO")
+            _text(m, "B21(230x600)", 106500, 50100, "BEAM NO")
+            _text(m, "B21(230x600) MIRROR", 108200, 50100, "BEAM NO")
+        idx = self._load(build)
+        det = SheetInfo(id="S1", bbox=(-1000, -1000, 10000, 10000), kind="beam_detail", title="TOC +2175 DETAILS")
+        plan = SheetInfo(id="S2", bbox=(90000, 40000, 130000, 60000), kind="framing_plan", title="TOC +2175 PLAN")
+        mems, review, info = beam_set(idx, PRESETS["radisson_site"], det, plan)
+        self.assertEqual(len(mems), 1)
+        self.assertTrue(any("second elevation" in r.text for r in review))
+        self.assertEqual(info["counts"]["B21"], 2)
+        # without the elevation's length the continuous line joins all three labels
+        self.assertEqual(beam_counts(idx, plan.bbox)["B21"]["count"], 1)
+        self.assertEqual(beam_counts(idx, plan.bbox, lengths={"B21": 20000})["B21"]["count"], 1)
+
+
+class NotationTest(unittest.TestCase):
+    def test_bar_runs(self):
+        c = bar_runs("2-16# Thru.")
+        self.assertTrue(c.thru)
+        self.assertEqual([(r.count, r.dia) for r in c.runs], [(2, 16)])
+        self.assertEqual([(r.count, r.dia) for r in bar_runs("4-25#+4-20#").runs], [(4, 25), (4, 20)])
+        self.assertEqual([(r.count, r.dia) for r in bar_runs("2-25+2-20#").runs], [(2, 25), (2, 20)])
+        self.assertTrue(bar_runs("2X4-10# S.F.R").side)
+        for s in ("BASEMENT #2", "B21(230X600)", "6L-10@100C/C"):
+            self.assertIsNone(bar_runs(s), s)
+
+    def test_stirrup(self):
+        self.assertEqual(stirrup("[2-L] 8#As per Sch."), {"legs": 2, "dia": 8, "spacing": None, "per_schedule": True})
+        self.assertEqual(stirrup("[2-L] 10#@150")["spacing"], 150)
+        self.assertEqual(stirrup("6L-10@100C/C")["legs"], 6)
+
+
+if __name__ == "__main__":
+    unittest.main()

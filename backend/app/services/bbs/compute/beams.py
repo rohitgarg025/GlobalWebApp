@@ -64,6 +64,10 @@ def beam_members(lines: list[BeamLineExtract], legend: list[StirrupLegendEntry],
         # ---------------- longitudinal bars
         order = {"top": 0, "bottom": 1, "side": 2}
         for b in sorted(line.bars, key=lambda b: (order[b.position], b.x_start)):
+            if b.position == "side" and conv.beam_side_face_bars == "report_only":
+                review.append(ReviewItem(element="beam", severity="info", ref=sheet_id,
+                                         text=f"{item}: side-face bars '{b.callout}' left out (preset {conv.name} reports them only)"))
+                continue
             L = abs(b.x_end - b.x_start) * hscale
             if L <= 0 or b.count <= 0:
                 review.append(ReviewItem(element="beam", text=f"{item}: bar '{b.callout}' has no length - skipped", ref=sheet_id))
@@ -114,7 +118,13 @@ def beam_members(lines: list[BeamLineExtract], legend: list[StirrupLegendEntry],
             # rule, else IS 13920 (precedence drawing > IS > assumption)
             if raw and all(s_ is None and d_ and l_ for _, _, d_, l_, s_ in raw):
                 _, _, d0, l0, _ = raw[0]
-                if rule is not None:
+                if rule is None and conv.beam_ring_spacing_fallback == "preset":
+                    zl, s_end, s_mid = conv.beam_ring_fallback_end_zone_xD * sp.depth_mm, \
+                        conv.beam_ring_fallback_end_spacing_mm, conv.beam_ring_fallback_mid_spacing_mm
+                    basis = (f"preset {conv.name}: {s_end:.0f} c/c over {conv.beam_ring_fallback_end_zone_xD:g}D "
+                             f"from each support, {s_mid:.0f} c/c between (no spacing on the drawing)")
+                    src = "assumption"
+                elif rule is not None:
                     zl, s_end, s_mid, basis = rule.end_zone_d * sp.depth_mm, rule.end_spacing, rule.mid_spacing, rule.basis
                 else:
                     min_d = min((b.dia for b in line.bars), default=12)
@@ -147,7 +157,12 @@ def beam_members(lines: list[BeamLineExtract], legend: list[StirrupLegendEntry],
                                    cut_m=m(cut), cut_formula=f, remark=sp.mark, source=src, basis=basis))
                 inner = legs_n // 2 - 1
                 if inner > 0:
-                    wi = a / (legs_n - 1) + conv.beam_inner_ring_extra_mm
+                    if conv.beam_inner_ring_rule == "fixed" and legs_n in conv.beam_inner_ring_widths_mm:
+                        wi = conv.beam_inner_ring_widths_mm[legs_n]
+                    elif conv.beam_inner_ring_rule == "spanning_bays":
+                        wi = a * (legs_n // 2 - 1) / (legs_n - 1) + conv.beam_inner_ring_extra_mm
+                    else:
+                        wi = a / (legs_n - 1) + conv.beam_inner_ring_extra_mm
                     cut, f = ring(wi, h, d, conv.beam_ring_hook_d, conv.beam_ring_bends, conv.bend_d("beam"))
                     rows.append(BBSRow(desc=f"Inner ring {code} {tag}", dim=f"{wi:.0f}x{h:.0f}", nos_members=nos, nos=inner, nbar=n,
                                        dia=d, cut_m=m(cut), cut_formula=f, remark=sp.mark, source=src, basis=basis))

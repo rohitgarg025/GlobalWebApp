@@ -11,6 +11,10 @@ files, outside the repository. Relative paths are taken from the manifest's fold
        "map": {"Slab Steel": "8th Floor Roof Slab"}, "target_pct": 3},
       {"name": "COM3 columns", "kind": "code_run", "preset": "gbpl_c3_site",
        "columns": "COLUMN SCHEDUL & RING DETAILS.dwg", "storeys": "storeys.json", "site": "c3_site_benchmark.json"},
+      {"name": "RAD Haveli LG roof (code)", "kind": "code_run", "preset": "radisson_site",
+       "beams": ["Radisson_collection_Upper_Part_Basement_Roof_layout_130526.dxf:S03:S02"],
+       "site": "radisson_ref_haveli_lg_roof.json", "elements": ["Beam"],
+       "marks": "radisson_ref_beam_marks.json", "marks_set": "haveli_lg_roof", "marks_sheets": ["Beam Steel"]},
       {"name": "RAD Haveli LG roof", "kind": "workbook", "workbook": "runs/haveli_lg.xlsx",
        "site": "radisson_ref_haveli_lg_roof.json", "marks": "radisson_ref_beam_marks.json",
        "marks_set": "haveli_lg_roof", "marks_sheets": ["Beam Steel"], "target_pct": 3, "mark_tol_pct": 2}
@@ -42,7 +46,8 @@ def _git_commit() -> str:
 
 def run_one(b: dict, base: Path, out_dir: Path) -> dict:
     p = lambda x: str((base / x).resolve())          # noqa: E731
-    need = [b["site"]] + ([b["workbook"]] if b.get("kind") == "workbook" else b.get("floors", []) + ([b["columns"]] if b.get("columns") else []))
+    need = [b["site"]] + ([b["workbook"]] if b.get("kind") == "workbook" else b.get("floors", []) + [x.split(":")[0] for x in b.get("beams", [])]
+                                                                   + ([b["columns"]] if b.get("columns") else []))
     if b.get("storeys"):
         need.append(b["storeys"])
     if b.get("marks"):
@@ -57,7 +62,8 @@ def run_one(b: dict, base: Path, out_dir: Path) -> dict:
         wbk = str(out_dir / (b["name"].replace(" ", "_").replace("/", "_") + ".xlsx"))
         storeys = json.loads(Path(p(b["storeys"])).read_text()) if b.get("storeys") else []
         code_run([p(f) for f in b.get("floors", [])], p(b["columns"]) if b.get("columns") else None, storeys,
-                 b.get("preset", "is_code_default"), wbk, b["name"])
+                 b.get("preset", "is_code_default"), wbk, b["name"],
+                 beams=[(p(x.split(":")[0]) + x[len(x.split(":")[0]):]) for x in b.get("beams", [])])
     site = json.loads(Path(p(b["site"])).read_text())
     site["map"] = {**site.get("map", {}), **b.get("map", {})}
     if b.get("elements"):
