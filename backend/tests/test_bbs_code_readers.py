@@ -11,7 +11,7 @@ from app.services.bbs.compute.flat_slab import drop_members, find_drops, zone_ro
 from app.services.bbs.conventions import get_conventions
 from app.services.bbs.dxf.convert import DwgConvertError, ensure_dxf
 from app.services.bbs.dxf.dimbars import associate, bar_counts, collect, parse_spec
-from app.services.bbs.extract.column_schedule import column_members, read_schedule
+from app.services.bbs.extract.column_schedule import column_members, core_details, read_schedule
 from app.services.bbs.site_bbs import audit, read_workbook
 
 BOX = (-10000, -10000, 30000, 30000)
@@ -96,6 +96,32 @@ class DropTest(unittest.TestCase):
 
 
 class ColumnScheduleTest(unittest.TestCase):
+    def test_core_detail(self):
+        """A core drawn beside its schedule column: rings (long pieces) and links (short) per row, the
+        note beside the row, and the row standing for the two storey cells next to it."""
+        doc = ezdxf.new(); msp = doc.modelspace()
+        cells = [dict(mark="CORE-1", frm=f, to=t, x=0, y=y, b=300, D=0, ring=8, bars=[(40, 16)])
+                 for f, t, y in [("SIXTH FLOOR", "SEVENTH FLOOR", -2160), ("SEVENTH FLOOR", "EIGHTH FLOOR", 0)]]
+        for x0 in (2000, 6000):                                      # two wall legs, each one ring piece
+            msp.add_lwpolyline([(x0, -2500), (x0 + 3000, -2500), (x0 + 3000, -2300), (x0, -2300)], close=True)
+        for k in range(10):                                          # ten links, 300 mm across the wall
+            msp.add_lwpolyline([(2100 + 280 * k, -2550), (2100 + 280 * k, -2250), (2150 + 280 * k, -2250)])
+        msp.add_text("Ring #10@150 C/C", dxfattribs={"insert": (4000, -1300)})
+        msp.add_text("Link #8@100 C/C", dxfattribs={"insert": (6500, -1300)})
+        msp.add_text("Ring #8@100 C/C", dxfattribs={"insert": (4000, -9000)})   # another row's note, far off
+        d, issues = core_details(msp, cells)
+        self.assertEqual(issues, [])
+        self.assertEqual(sorted(d), [(0, -2160), (0, 0)])
+        ring, link = d[(0, 0)]["ring"], d[(0, 0)]["link"]
+        self.assertEqual(ring[:2], (10, 150.0)); self.assertAlmostEqual(ring[2], 2 * 6400)
+        self.assertEqual(link[:2], (8, 100.0)); self.assertAlmostEqual(link[2], 10 * 350)
+        mems, _ = column_members(cells, {}, [("SEVENTH FLOOR", "EIGHTH FLOOR", 3000, "7-8")],
+                                 get_conventions("gbpl_c3_site"), cores=d)
+        rows = {r.desc: r for r in mems[0].rows}
+        self.assertEqual((rows["Ring sets #10@150"].nbar, rows["Ring sets #10@150"].cut_m), (20, 12.8))
+        self.assertEqual(rows["Link sets #8@100"].nbar, 30)
+        self.assertFalse(any(r.source == "assumption" for r in mems[0].rows))
+
     def test_table(self):
         doc = ezdxf.new(); msp = doc.modelspace()
         for k, (mark, size, bars) in enumerate([("C-1", "900X900", ["28-20#"]), ("C-2", "230X1200", ["22-16#", "+6-12#"])]):

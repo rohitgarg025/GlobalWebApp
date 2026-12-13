@@ -60,7 +60,7 @@ def read_schedule(msp) -> list[dict]:
         frm, to = (_norm(fl[0][2]), _norm(fl[1][2])) if len(fl) == 2 else ("?", "?")
         nums = list(map(int, re.findall(r"\d+", size[0][2])))
         b, D = nums if len(nums) == 2 else (230, 0)          # 0 = core walls "AS/PLAN"
-        out.append(dict(mark=mark, frm=frm, to=to, b=b, D=D, ring=rdia,
+        out.append(dict(mark=mark, frm=frm, to=to, b=b, D=D, ring=rdia, x=sx, y=sy,
                         bars=[tuple(map(int, re.findall(r"(\d+)-(\d+)", t[2])[0])) for t in sorted(bars, key=lambda t: -t[1])]))
     return out
 
@@ -95,8 +95,84 @@ def ring_sets(msp) -> dict[tuple, float]:
     return out
 
 
-def column_members(cells, panels, storeys: list[tuple[str, str, float, str]], conv: Conventions, sheet_id: str = "") -> tuple[list[BBSMember], list[ReviewItem]]:
-    """storeys: (from band, to band, storey height mm, label for the member / site sheet)."""
+RING_NOTE = re.compile(r"^\s*(RINGS?|LINKS?|TIES?)\s*#?\s*(\d{1,2})\s*@\s*(\d{2,3})", re.I)
+LINK_MAX_MM = 600            # a link is short (across a wall); a ring runs along the wall
+ROW_GAP_MM = 600             # steel pieces closer than this in height belong to one detail row
+
+
+def core_details(msp, cells: list[dict]) -> tuple[dict, list[str]]:
+    """CL4: core / wall details drawn beside the schedule, one row per group of storeys: the rings and
+    links of one ring set drawn in plan, with 'Ring #10@100 C/C' and 'Link #8@100 C/C' under or beside
+    the row. A detail belongs to the schedule column on its left. Its steel is grouped into rows by
+    height; each row takes the nearest ring / link note and stands for that column's cells nearest it in
+    height. Pieces longer than LINK_MAX_MM are rings, shorter ones links; lengths are as drawn. Returns {(cell x, cell y): {"ring": (dia, s, mm),
+    "link": (dia, s, mm)}} per set, and notes."""
+    T = _texts(msp)
+    notes = [(x, y, RING_NOTE.match(t)) for x, y, t, _ in T if RING_NOTE.match(t)]
+    if not notes or not cells:
+        return {}, []
+    cols = sorted({round(c["x"]) for c in cells if "x" in c})
+    # steel drawn in the details: open or closed polylines that are not bar dots or covers
+    steel = []
+    for e in msp.query("LWPOLYLINE"):
+        if re.search(r"COVER|RING\s*CO|\bDO\b|DOT|FRAM|GRID|TEXT|DIM", e.dxf.layer or "", re.I):
+            continue
+        pts = [(p[0], p[1]) for p in e.get_points("xy")]
+        if len(pts) < 3:
+            continue
+        L = sum(math.dist(a, b) for a, b in zip(pts, pts[1:])) + (math.dist(pts[-1], pts[0]) if e.closed else 0)
+        xs = [p[0] for p in pts]; ys = [p[1] for p in pts]
+        if L < 150:
+            continue
+        steel.append(((min(xs) + max(xs)) / 2, min(ys), max(ys), max(max(xs) - min(xs), max(ys) - min(ys)), L))
+    # one detail per schedule column: the steel between that column and the next, grouped into rows by
+    # height; each row takes the ring note and link note nearest it (notes sit under or beside a row)
+    rings = [(x, y, m) for x, y, m in notes if m.group(1).upper().startswith("RING")]
+    links = [(x, y, m) for x, y, m in notes if not m.group(1).upper().startswith("RING")]
+    out, issues = {}, []
+    for k, col in enumerate(cols):
+        x_hi = cols[k + 1] if k + 1 < len(cols) else col + 40000
+        rn = [r for r in rings if col < r[0] < x_hi]
+        if not rn:
+            continue
+        mine = sorted((p for p in steel if col < p[0] < x_hi), key=lambda p: p[1])
+        rows: list[list] = []
+        for p in mine:                       # merge overlapping height ranges into rows
+            if rows and p[1] <= rows[-1][0][1] + ROW_GAP_MM:
+                rows[-1][0] = (min(rows[-1][0][0], p[1]), max(rows[-1][0][1], p[2]))
+                rows[-1][1].append(p)
+            else:
+                rows.append([(p[1], p[2]), [p]])
+        my_cells = [c for c in cells if round(c.get("x", -1)) == col]
+        centres = [(lo + hi) / 2 for (lo, hi), _ in rows]
+        for (lo, hi), ps in rows:
+            rl = sum(p[4] for p in ps if p[3] > LINK_MAX_MM)
+            if not rl:
+                continue
+            mid = (lo + hi) / 2
+            near = lambda ns: min(ns, key=lambda t: abs(t[1] - mid)) if ns else None
+            r = near([t for t in rn if lo - 1500 <= t[1] <= hi + 1500])
+            if r is None:
+                issues.append(f"core detail at y {lo:.0f}-{hi:.0f}: rings drawn but no 'Ring #d@s' note by them; not taken")
+                continue
+            rec = {"ring": (int(r[2].group(2)), float(r[2].group(3)), rl)}
+            ll = sum(p[4] for p in ps if p[3] <= LINK_MAX_MM)
+            lk = near([t for t in links if col < t[0] < x_hi and lo - 1500 <= t[1] <= hi + 1500])
+            if ll and lk:
+                rec["link"] = (int(lk[2].group(2)), float(lk[2].group(3)), ll)
+            elif ll:
+                issues.append(f"core detail at y {lo:.0f}-{hi:.0f}: links drawn with no 'Link #d@s' note; not taken")
+            for c in my_cells:               # the cells this row stands for: those nearest it in height
+                if lo - 2500 <= c["y"] <= hi + 2500 and min(centres, key=lambda m: abs(m - c["y"])) == mid:
+                    out[(round(c["x"]), round(c["y"]))] = rec
+    return out, issues
+
+
+def column_members(cells, panels, storeys: list[tuple[str, str, float, str]], conv: Conventions, sheet_id: str = "",
+                   cores: dict | None = None) -> tuple[list[BBSMember], list[ReviewItem]]:
+    """storeys: (from band, to band, storey height mm, label for the member / site sheet).
+    cores: core / wall ring details by schedule cell position, from core_details() (two columns can share a mark); used before any estimate."""
+    cores = cores or {}
     members, review = [], []
     by_size = collections.defaultdict(list)
     for (b, D, n), v in panels.items():
@@ -112,7 +188,12 @@ def column_members(cells, panels, storeys: list[tuple[str, str, float, str]], co
                 if not conv.column_lap_max_dia or d <= conv.column_lap_max_dia:
                     m.rows.append(BBSRow(desc=f"Laps {conv.column_lap_d:.0f}d", nbar=n, dia=d, cut_m=conv.column_lap_d * d / 1000))
             sets = math.ceil(H / conv.column_ring_pitch_mm)
-            if not c["D"]:
+            det = cores.get((round(c.get("x", 0)), round(c.get("y", 0))))
+            if det:
+                for kind, (d, sp, L) in det.items():
+                    m.rows.append(BBSRow(desc=f"{kind.title()} sets #{d}@{sp:.0f}", nbar=math.ceil(H / sp), dia=d, cut_m=round(L) / 1000,
+                                         basis=f"core detail: {kind}s drawn per set, {L / 1000:.1f} m"))
+            elif not c["D"]:
                 link = c["b"] - 2 * 25 + 2 * conv.column_link_hook_d * 8
                 m.rows.append(BBSRow(desc="Links #8 per bar pair", nbar=sets * (nb // 2), dia=8, cut_m=round(link) / 1000,
                                      source="assumption", basis="one link per pair of bars per ring pitch; end rings not read"))

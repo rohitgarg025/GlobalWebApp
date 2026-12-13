@@ -25,7 +25,7 @@ from .compute.flat_slab import flat_slab_floor
 from .conventions import get_conventions
 from .dxf.convert import ensure_dxf
 from .excel import write_xlsx
-from .extract.column_schedule import column_members, read_schedule, ring_sets
+from .extract.column_schedule import column_members, core_details, read_schedule, ring_sets
 from .models import BBSResult, ReviewItem
 
 
@@ -50,7 +50,10 @@ def run(floors: list[str], columns: str | None, storeys: list, preset: str, out:
     if columns:
         doc, _ = recover.readfile(ensure_dxf(columns, work))
         msp = doc.modelspace()
-        mems, rv = column_members(read_schedule(msp), ring_sets(msp), [tuple(s) for s in storeys], conv, sheet_id=Path(columns).stem[:40])
+        cells = read_schedule(msp)
+        cores, core_issues = core_details(msp, cells)
+        mems, rv = column_members(cells, ring_sets(msp), [tuple(s) for s in storeys], conv, sheet_id=Path(columns).stem[:40], cores=cores)
+        rv += [ReviewItem(element="column", severity="warning", ref=Path(columns).stem[:40], text=t) for t in core_issues]
         res.members += mems
         res.review += rv
     for spec in beams or []:
