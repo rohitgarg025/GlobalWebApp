@@ -74,6 +74,18 @@ class Conventions(BaseModel):
     wall_cover_mm: float = 40
     wastage_pct: float = 0                     # extra steel added on the Summary sheet
 
+    # Flat slabs read by code (dimension bar zones, drops, shear pins) - see compute/flat_slab.py
+    slab_lap_d: float = 44                     # laps in slab bars over stock length
+    flat_drop_bottom_dia: int = 12             # bottom mesh of a drop (typical shear-pin section)
+    flat_drop_bottom_spacing_mm: float = 100
+    flat_drop_bottom_ext_mm: float = 600       # past the drop face, then turned up
+    flat_shear_pin_dia: int = 10
+    flat_shear_pin_spacing_mm: float = 200     # each way over the drop
+    flat_chairs_kg_per_m2: float = 0.0         # 0 = no chairs row
+    # Columns read from a schedule table
+    column_ring_pitch_mm: float = 100          # one ring set per pitch of storey height
+    column_lap_max_dia: int = 0                # 0 = lap every bar each storey; else lap only bars up to this dia
+
     def unit_weight(self, d: int) -> float:
         if self.use_d2_by_162 or d not in self.unit_weights:
             return d * d / 162.0
@@ -104,6 +116,19 @@ PRESETS: dict[str, Conventions] = {
         footing_bottom_leg_mm=650,
         footing_top_leg_mm=276,
         wastage_pct=3,
+    ),
+    # Commercial-3 (Jagatpura, Vijaytech) site practice, from the site BBS sheets of the steel
+    # reconciliation (Nov 2025: 2,658 t claimed vs 2,713 t received). Column bars above 16 mm run a
+    # storey without laps (the site laps 12 / 16 mm only); ring sets at 100 c/c; chairs 2.3 kg/m2.
+    "gbpl_c3_site": Conventions(
+        name="gbpl_c3_site",
+        beam_cover_mm=25,
+        beam_lap_d=44,
+        column_lap_d=44,
+        column_lap_max_dia=16,
+        column_ring_pitch_mm=100,
+        slab_lap_d=44,
+        flat_chairs_kg_per_m2=2.3,
     ),
 }
 

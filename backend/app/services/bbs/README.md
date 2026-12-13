@@ -89,6 +89,29 @@ callout; schedule and legend readers cover their sheet. The workbook's Coverage 
 `python -m app.services.bbs.benchmark BBS.xlsx site.json` scores a workbook against a site BBS
 (tonnes per element and dia); keep drawings and site files outside the repository.
 
+## Code-only readers (added with Commercial-3)
+
+Some consultants draw everything a BBS needs as geometry and dimension text, so it can be read
+exactly by code, with no Claude call. These readers came out of Commercial-3 (Jagatpura, Vijaytech,
+49 DWGs, 2,658 t site BBS) and are run with `code_run.py`:
+
+    python -m app.services.bbs.code_run --preset gbpl_c3_site --floor FLOOR.dwg[:set] \
+        --columns COLUMN_SCHEDULE.dwg --storeys storeys.json --out BBS.xlsx
+
+| File | What it reads |
+|---|---|
+| `dxf/convert.py` | DWG -> DXF with LibreDWG `dwg2dxf` (>= 0.15, set `BBS_DWG2DXF`); a near-empty result is an error asking for a DXF export |
+| `dxf/paperspace.py` | sheets in paper space: viewport model boxes (with `view_target_point`), title blocks, and each viewport classified by its content (framing / beam / bottom extra / top extra) |
+| `dxf/dimbars.py` | bar zones: a dimension whose text is a bar spec measures the distribution width; the drawn bars its dimension line crosses (dots) give the lengths; a bar seen through two zones is counted once with the larger count |
+| `compute/flat_slab.py` | one flat-slab floor: main mesh both ways, bottom / top extras, drops (bottom mesh + shear pins), chairs (preset rate), beams from ring-zone dimensions and CONT / EXT callouts |
+| `extract/column_schedule.py` | column schedule tables (SIZE / REINF. / RINGS per storey band) and ring sets measured from the ring detail panels |
+| `site_bbs.py` | the site's GBPL-format BBS workbook: rows per element sheet, checks (rows vs the sheet's own total, copied sheets, fractional bars, blank lengths, blocks entered twice) and a benchmark JSON |
+
+Commercial-3 results (from `Commercial3_BBS_from_drawings.xlsx`): typical floors 1-10 % under the
+site BBS, columns about 10 % under (the site's column sheets also hold the staircases), basements and
+footings 15-50 % under (podium, ramp and footing-edge steel are on drawings not read yet).
+Not wired into the web job yet: the pipeline still reads model space only (A1 in the edge-case list).
+
 ## Options worth knowing
 
 | option | what it does |
