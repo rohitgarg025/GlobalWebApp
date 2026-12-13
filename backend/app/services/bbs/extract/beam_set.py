@@ -37,14 +37,13 @@ def read_sheet(idx: DxfIndex, conv: Conventions, detail: SheetInfo):
     for role in ("bar", "beam_edge"):
         if not rep["roles"].get(role):
             review.append(ReviewItem(element="beam", ref=ref, text=f"no layer matched role '{role}': set layer_roles in the preset"))
-    lines, seen = [], {}
+    lines, seen, dups = [], {}, []
     for b in beams:
         if b.line is None:
             review.append(ReviewItem(element="beam", ref=ref, text=f"{b.mark}: not read - {'; '.join(b.notes)}"))
             continue
         if b.mark in seen:
-            review.append(ReviewItem(element="beam", ref=ref,
-                                     text=f"{b.mark}: a second elevation is drawn under the same mark - listed here, not counted"))
+            dups.append(b)                       # BM6: weighed in beam_set, listed with both weights
             continue
         seen[b.mark] = b
         lines.append(b.line)
@@ -59,6 +58,7 @@ def read_sheet(idx: DxfIndex, conv: Conventions, detail: SheetInfo):
     groups = len(beams)
     info = dict(report={k: v for k, v in rep.items() if k != "label_points"}, label_points=rep["label_points"],
                 totals={m: b.total_mm for m, b in seen.items()}, hscale=hs, groups=groups, read=len(lines),
+                duplicates=[(b.mark, seen[b.mark].line, b.line) for b in dups],
                 usable=groups > 0 and len(lines) >= MIN_SHARE * groups)
     return lines, review, info
 
@@ -82,4 +82,11 @@ def beam_set(idx: DxfIndex, conv: Conventions, detail: SheetInfo, plan: SheetInf
                                                  + ")" if bc[m]["regions"] > 1 else "") + " - confirm"))
     counts.update(counts_override or {})
     mems, rv = beam_members(lines, [], counts, conv, info["hscale"], sheet_id=ref)
+    for mark, used, other in info["duplicates"]:
+        one = {k: 1 for ln in (used, other) for k in ln.marks}
+        kg = [sum(r.kg(conv) for mm in beam_members([ln], [], one, conv, info["hscale"], sheet_id=ref)[0]
+                  for r in mm.rows) for ln in (used, other)]
+        review.append(ReviewItem(element="beam", ref=ref,
+                                 text=f"{mark}: two different elevations are drawn under this mark: {kg[0]:.1f} kg "
+                                      f"(used) and {kg[1]:.1f} kg per member ({kg[1] - kg[0]:+.1f} kg) - confirm which is current"))
     return mems, review + rv, dict(info, counts=counts)

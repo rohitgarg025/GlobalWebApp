@@ -142,7 +142,9 @@ class BeamReaderTest(unittest.TestCase):
         plan = SheetInfo(id="S2", bbox=(90000, 40000, 130000, 60000), kind="framing_plan", title="TOC +2175 PLAN")
         mems, review, info = beam_set(idx, PRESETS["radisson_site"], det, plan)
         self.assertEqual(len(mems), 1)
-        self.assertTrue(any("second elevation" in r.text for r in review))
+        dup = [r.text for r in review if "two different elevations" in r.text]
+        self.assertEqual(len(dup), 1)                           # BM6: both weights listed
+        self.assertRegex(dup[0], r"B21: .* kg \(used\) and .* kg per member")
         self.assertEqual(info["counts"]["B21"], 2)
         # without the elevation's length the continuous line joins all three labels
         self.assertEqual(beam_counts(idx, plan.bbox)["B21"]["count"], 1)
