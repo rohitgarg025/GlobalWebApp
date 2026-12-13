@@ -243,7 +243,13 @@ def read_elevations(idx: DxfIndex, box, roles_override: dict | None = None, cove
     sup = [(min(p[0] for p in pts), max(p[0] for p in pts), min(p[1] for p in pts), max(p[1] for p in pts))
            for e in ents if role_of.get(e.dxf.layer) == "support" and (pts := _pts(e))]
     found = _join_spans(found, sup)
+    # span-by-span drawings (most labels carry a span letter, B-1A ...): a continuous bar's callout is
+    # repeated at each span on every beam of the sheet, joined or not
+    span_style = len(labels) >= 4 and sum(1 for l in labels if SPAN_SUFFIX.search(l["mark"])) >= 0.6 * len(labels)
+    report["span_by_span"] = span_style
     for g, chain in found:
+        if span_style or "base_of" in g:
+            g["span_style"] = True
         lh = g["h"]
         d0 = min(chain, key=lambda d: d["y"] - g["y"])
         lo, hi = chain[0]["x0"], chain[-1]["x1"]
@@ -386,6 +392,13 @@ def _read_one(g, chain, bx, ents, texts, role_of, hscale, cover, lh) -> ReadBeam
             if pc and pc.length > 1.5 * lh:
                 (line_pieces if e.dxftype() == "LINE" else pieces).append(pc)
         pieces += _merge_lines(line_pieces, verticals, 0.1 * lh + 5)
+    uniq: list[Piece] = []
+    for pc in pieces:                       # the same bar drawn twice (copied entities) is one bar
+        if not any(q.role == pc.role and abs(q.x0 - pc.x0) < 1 and abs(q.x1 - pc.x1) < 1 and abs(q.y - pc.y) < 1 for q in uniq):
+            uniq.append(pc)
+    if len(uniq) < len(pieces):
+        notes.append(f"{len(pieces) - len(uniq)} bar(s) drawn twice on top of each other: taken once")
+    pieces = uniq
     bar_y = [p.y for p in pieces if p.role == "bar"]
     if edge_y:
         y_bot, y_top = min(edge_y), max(edge_y)
@@ -396,7 +409,8 @@ def _read_one(g, chain, bx, ents, texts, role_of, hscale, cover, lh) -> ReadBeam
         return ReadBeam(mark, secs, None, notes + ["no bars drawn: not read"], total)
     y_mid = (y_bot + y_top) / 2
     # leaders
-    leaders = [_pts(e) for e in by_role["leader"]]
+    # a LEADER entity's first vertex is its arrow tip; a drawn polyline's tip is the end away from the text
+    leaders = [(_pts(e), e.dxftype() == "LEADER") for e in by_role["leader"]]
     # callouts
     calls = []
     for t in texts:
@@ -417,14 +431,14 @@ def _read_one(g, chain, bx, ents, texts, role_of, hscale, cover, lh) -> ReadBeam
         # a THRU callout points at a through bar; any other callout at an extra if its leader reaches one
         want = ("bar",) if cl["c"].thru else ("extra_top", "extra_bottom", "extra", "bar")
         best = None
-        for L in leaders:
+        for L, is_leader in leaders:
             if len(L) < 2:
                 continue
             ends = [L[0], L[-1]]
             dt = min(math.dist(tp, e) for e in ends)
             if dt > 4 * cl["h"]:
                 continue
-            far = max(ends, key=lambda e: math.dist(tp, e))
+            far = L[0] if is_leader else max(ends, key=lambda e: math.dist(tp, e))
             for i, p in enumerate(pieces):
                 dd = _dist_piece(far, p)
                 if p.role in want and dd < 0.6 * cl["h"]:
@@ -506,7 +520,7 @@ def _read_one(g, chain, bx, ents, texts, role_of, hscale, cover, lh) -> ReadBeam
         runs_key = tuple((r.count, r.dia) for r in cl["c"].runs)
         full_len = p is None or p.length >= 0.9 * (x_hi - x_lo)
         rep_key = (top, runs_key, "full" if full_len else i)
-        if rep_key in seen_thru and "base_of" in g:
+        if rep_key in seen_thru and g.get("span_style"):
             seen_thru[rep_key] += 1
             continue
         seen_thru[rep_key] = 1
@@ -535,7 +549,7 @@ def _read_one(g, chain, bx, ents, texts, role_of, hscale, cover, lh) -> ReadBeam
                                 left_leg_mm=None, right_leg_mm=None, callout=cl["c"].text))
     rep = [f"'{' + '.join(f'{r[0]}-{r[1]}#' for r in k[1])}' {'top' if k[0] else 'bottom'} x{n}" for k, n in seen_thru.items() if n > 1]
     same_line = Counter((c["y"] > y_mid, c["bar"], tuple((r.count, r.dia) for r in c["c"].runs)) for c in thru_calls if c["bar"] is not None)
-    if "base_of" not in g and any(n > 1 for n in same_line.values()):
+    if not g.get("span_style") and any(n > 1 for n in same_line.values()):
         notes.append("the same through-bar callout is written more than once over one drawn bar: each taken as its own bars - check")
     if rep:
         notes.append("through-bar callout repeated at each span, one bar taken: " + ", ".join(rep))
