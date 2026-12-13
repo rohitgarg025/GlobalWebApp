@@ -217,3 +217,27 @@ class NotationTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PlanRegionsTest(unittest.TestCase):
+    def test_two_plans_on_one_sheet_are_counted_apart(self):
+        """SH6: without beam lines one label per end is assumed; labels of two plans that share a grid line
+        must not be taken for the two ends of one beam."""
+        from app.services.bbs.dxf.regions import plan_regions
+        with tempfile.TemporaryDirectory() as d:
+            doc = ezdxf.new()
+            msp = doc.modelspace()
+            for x0 in (0, 60000):                       # two plans, 30 m apart
+                for k in range(60):
+                    msp.add_line((x0 + 500 * k, 0), (x0 + 500 * k, 20000), dxfattribs={"layer": "GRID"})
+                msp.add_text("B7", height=300).set_placement((x0 + 5000, 10000))
+            path = str(Path(d) / "p.dxf")
+            doc.saveas(path)
+            idx = load_dxf(path)
+            box = (-5000, -8000, 95000, 28000)
+            regs = plan_regions(idx, box)
+            self.assertEqual(len(regs), 2)
+            self.assertNotEqual(regs.at(5000, 10000), regs.at(65000, 10000))
+            bc = beam_counts(idx, box)["B7"]
+            self.assertEqual(bc["count"], 2)
+            self.assertEqual(sorted(bc["by_region"].values()), [1, 1])

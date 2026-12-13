@@ -15,6 +15,7 @@ import re
 from collections import defaultdict
 
 from .index import DxfIndex
+from .regions import plan_regions
 
 # a mark alone, or with its size attached: B19(450X600), B3[450X600]
 BEAM_MARK = re.compile(r"^\(?\s*(B|RB|PB|TB|LB|CB|GB|FB|PLB)\s*-?\s*(\d{1,3}[A-Z]?)\s*\)?\s*(?:[\(\[]\s*\d{2,4}\s*[Xx×*]\s*\d{2,4}\s*[\)\]])?\s*(?:MIRROR(?:ED)?|\(?TYP\.?\)?|TYPICAL|\(?MIRROR\)?)?$", re.I)
@@ -90,6 +91,7 @@ def beam_counts(idx: DxfIndex, region, axis_tol: float = 1500.0,
         if m:
             labels[norm_mark(m.group(1), m.group(2))].append(t)
     hor, ver = _beam_lines(idx, region)
+    regions = plan_regions(idx, region)
     every = [(mk, t) for mk, ts in labels.items() for t in ts]
     out = {}
     for mark, ts in labels.items():
@@ -101,15 +103,16 @@ def beam_counts(idx: DxfIndex, region, axis_tol: float = 1500.0,
         for t in ts:
             vertical = 45 < (t.rot % 180) < 135
             ax = t.x if vertical else t.y
+            rg = regions.at(t.x, t.y)           # labels of different plans on one sheet are never one beam
             for g in groups:
-                if g[0] == vertical and abs(g[1] - ax) < axis_tol:
+                if g[0] == vertical and abs(g[1] - ax) < axis_tol and g[3] == rg:
                     g[2].append(t)
                     break
             else:
-                groups.append([vertical, ax, [t]])
+                groups.append([vertical, ax, [t], rg])
         n = 0
-        runs_of = []
-        for vertical, ax, g in groups:
+        runs_of, where, by_region = [], [], {}
+        for vertical, ax, g, rg in groups:
             segs = ver if vertical else hor
             if not segs:
                 k = max(1, math.ceil(len(g) / 2))
@@ -121,7 +124,8 @@ def beam_counts(idx: DxfIndex, region, axis_tol: float = 1500.0,
                     # another mark's label on the same line (within two text heights of it) splits the run;
                     # labels of a parallel beam alongside do not
                     on_line = 2 * max(t.height for t in g) if max(t.height for t in g) > 0 else axis_tol
-                    between = [o for mk, o in every if mk != mark and abs((o.x if vertical else o.y) - axis) < on_line
+                    between = [o for mk, o in every if mk != mark and regions.at(o.x, o.y) == rg
+                               and abs((o.x if vertical else o.y) - axis) < on_line
                                and (45 < (o.rot % 180) < 135) == vertical and a < (o.y if vertical else o.x) < b]
                     L = (lengths or {}).get(mark)
                     w = 0.75 * max(t.height for t in g) * max(len(t.text.strip()) for t in g)
@@ -131,7 +135,10 @@ def beam_counts(idx: DxfIndex, region, axis_tol: float = 1500.0,
                         k += 1
             n += k
             runs_of.append(k)
-        out[mark] = {"count": n, "labels": len(ts), "groups": [len(g[2]) for g in groups], "runs": runs_of}
+            by_region[rg] = by_region.get(rg, 0) + k
+            where += [dict(region=rg, x=round(t.x), y=round(t.y)) for t in g]
+        out[mark] = {"count": n, "labels": len(ts), "groups": [len(g[2]) for g in groups], "runs": runs_of,
+                     "labels_at": where, "regions": len(regions), "by_region": by_region}
     return out
 
 

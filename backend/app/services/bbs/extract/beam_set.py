@@ -84,7 +84,9 @@ def beam_set(idx: DxfIndex, conv: Conventions, detail: SheetInfo, plan: SheetInf
         for m in info["totals"]:
             if m in bc:
                 review.append(ReviewItem(element="beam", severity="assumption", ref=f"{plan.id} {plan.title}".strip(),
-                                         text=f"{m}: {bc[m]['count']} no. from {bc[m]['labels']} plan label(s) - confirm"))
+                                         text=f"{m}: {bc[m]['count']} no. from {bc[m]['labels']} plan label(s)"
+                                              + (" (" + ", ".join(f"plan {r + 1}: {n}" for r, n in sorted(bc[m]['by_region'].items()))
+                                                 + ")" if bc[m]["regions"] > 1 else "") + " - confirm"))
     counts.update(counts_override or {})
     mems, rv = beam_members(lines, [], counts, conv, info["hscale"], sheet_id=ref)
     return mems, review + rv, dict(info, counts=counts)
