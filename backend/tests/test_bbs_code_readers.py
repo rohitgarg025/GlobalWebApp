@@ -289,3 +289,16 @@ class FloorLevelTest(unittest.TestCase):
         c3, how = _column_height(conv, SimpleNamespace(conventions={}, column_band="9th floor"), {"f": ix_})
         self.assertEqual(c3.floor_height_mm, conv.floor_height_mm)
         self.assertIn("not found", how)
+
+
+class MainMeshNoteTest(unittest.TestCase):
+    def test_tb_main_mesh_counts_as_frame(self):
+        """A main mesh written '#10@300 C/C B/W AT T/B' (no 'MAIN REINF') marks the framing plan; an extra is not."""
+        from app.services.bbs.dxf.paperspace import classify
+        doc = ezdxf.new(); msp = doc.modelspace()
+        msp.add_linear_dim(base=(0, 500), p1=(0, 0), p2=(30000, 0), text="#10@300 C/C B/W AT T/B").render()
+        kind, score = classify(list(msp), (-1000, -1000, 31000, 2000))
+        self.assertEqual(kind, "frame")
+        doc2 = ezdxf.new(); m2 = doc2.modelspace()
+        m2.add_linear_dim(base=(0, 500), p1=(0, 0), p2=(3000, 0), text="#16@100 C/C EXT. AT TOP & BOTT.").render()
+        self.assertNotEqual(classify(list(m2), (-1000, -1000, 31000, 2000))[0], "frame")

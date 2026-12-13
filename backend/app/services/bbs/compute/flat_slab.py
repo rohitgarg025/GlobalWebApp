@@ -12,7 +12,7 @@ import re
 from ..conventions import Conventions
 from ..dxf.dimbars import associate, bar_counts, clean, collect, parse_spec
 from ..dxf.notation import beam_callout, member_mark, parse
-from ..dxf.paperspace import floor_sets
+from ..dxf.paperspace import BOTH_FACES, floor_sets
 from ..models import BBSMember, BBSRow, ReviewItem
 
 
@@ -52,7 +52,7 @@ def zone_rows(msp, box, conv: Conventions, label: str, mesh: bool = False) -> tu
             issues.append(f"{label}: '{g.text}' over {g.width:.0f} - no drawn bar crosses its dimension line")
     for bar, dia, n, gs in bar_counts(dims):
         g = gs[0]
-        faces = 2 if re.search(r"TOP\s*&\s*BOT", g.text, re.I) else 1
+        faces = 2 if re.search(BOTH_FACES, g.text, re.I) else 1
         L = bar.length + _laps(bar.length, dia, conv)
         why = f"zone {g.width:.0f} / {g.spec.get('spacing', '-')} + 1, shared by {len(g.bars)} drawn bar(s)"
         rows.append(BBSRow(desc=f"{g.text}", dim=f"over {g.width:.0f}", nbar=math.ceil(n) * faces, dia=dia, cut_m=round(L) / 1000,

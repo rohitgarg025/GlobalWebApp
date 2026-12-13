@@ -79,6 +79,9 @@ def _inbox(p, b):
     return b[0] <= p[0] <= b[2] and b[1] <= p[1] <= b[3]
 
 
+BOTH_FACES = r"TOP\s*&\s*BOT|\bT\s*[/&]\s*B\b"
+
+
 def classify(msp, box) -> tuple[str, dict]:
     """'frame' (main mesh note), 'top' / 'bottom' (extra bar zones), 'beam' (ring zones, CONT callouts)."""
     c = collections.Counter()
@@ -89,7 +92,8 @@ def classify(msp, box) -> tuple[str, dict]:
             if not _inbox((p.x, p.y), box):
                 continue
             s = clean(e.dxf.get("text", "")).upper()
-            if "MAIN REINF" in s:
+            # the main mesh: 'MAIN REINF', or a B/W mesh at top & bottom that is not an extra ('#10@300 C/C B/W AT T/B')
+            if "MAIN REINF" in s or (re.search(r"\bB\s*/\s*W\b", s) and re.search(BOTH_FACES, s) and "EXT" not in s):
                 c["frame"] += 5
             elif "TOP" in s and ("EXT" in s or "AT TOP" in s):
                 c["top"] += 1
@@ -123,6 +127,13 @@ def floor_sets(doc, msp=None, max_scale: float = 1000, band: float = 60000) -> l
             sets[-1].append(v)
         else:
             sets.append([v])
+    # a set whose framing plan shares a viewport with beam elevations (COM3 mumty): that viewport is
+    # also the set's frame
+    for st in sets:
+        if not any(v["kind"] == "frame" for v in st):
+            fr = [v for v in st if v["score"].get("frame")]
+            if fr:
+                st.append(dict(max(fr, key=lambda v: v["score"]["frame"]), kind="frame"))
     return sets
 
 
