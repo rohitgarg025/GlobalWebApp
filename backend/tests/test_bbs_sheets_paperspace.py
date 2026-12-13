@@ -121,3 +121,26 @@ class FramesFirstTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TwoIssuesTest(unittest.TestCase):
+    """IN4: the same drawing in two uploads is used once, the later issue, and both are named."""
+    def _s(self, sid, date, rev="R0", no="302P-1", title="BASEMENT-1 FLOOR FRAMING PLAN (PART-1)"):
+        return SheetInfo(id=sid, bbox=(0, 0, 1, 1), kind="framing_plan", title=title, drawing_no=no,
+                         revision=rev, date=date, content_sig=sid)
+
+    def test_later_issue_used_and_both_named(self):
+        sheets = [self._s("F1-P08", "30.12.2024"), self._s("F2-P03", "07.05.2025"), self._s("F2-P04", "07.05.2025"),
+                  self._s("F1-P02", "30.12.2024", no="301P-1", title="BASEMENT-2 FLOOR FRAMING PLAN (PART-1)")]
+        sel, review = pipeline.select_sheets(sheets, pipeline.JobOptions())
+        self.assertEqual(sorted(s.id for s in sel["framing_plan"]), ["F1-P02", "F2-P03", "F2-P04"])
+        msg = [r.text for r in review if "uploads" in r.text]
+        self.assertEqual(len(msg), 1)
+        self.assertIn("F1: R0 30.12.2024", msg[0])
+        self.assertIn("Used F2 (latest", msg[0])
+
+    def test_same_revision_and_date_is_flagged(self):
+        sheets = [self._s("F1-P01", "07.05.2025"), self._s("F2-P01", "07.05.2025")]
+        sel, review = pipeline.select_sheets(sheets, pipeline.JobOptions())
+        self.assertEqual([s.id for s in sel["framing_plan"]], ["F2-P01"])
+        self.assertTrue(any("cannot tell which is current" in r.text for r in review))

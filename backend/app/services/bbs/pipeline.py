@@ -120,6 +120,47 @@ def _date(s: SheetInfo):
         return None
 
 
+def _identity(s: SheetInfo) -> tuple[str, str]:
+    """Sheet identity (IN3): drawing number and title, spacing and case ignored. Never the file name."""
+    return re.sub(r"[\s_]", "", s.drawing_no.upper()), re.sub(r"\W", "", (s.title or "").upper())
+
+
+def _one_issue(chosen: list[SheetInfo]) -> tuple[list[SheetInfo], list[ReviewItem]]:
+    """The same drawing uploaded twice (two files issued at different times, IN4): use one issue, never both.
+    The later revision, then the later date, is used; the other is listed with both issues' revision and date
+    so the user can confirm or pick it with sheet_ids. With the same revision and date it cannot be told which
+    is current: the later upload is used and the item says so."""
+    from .dxf.sheets import _rev_key
+    review: list[ReviewItem] = []
+    groups = defaultdict(list)
+    for s in chosen:
+        if s.drawing_no:
+            groups[_identity(s)].append(s)
+    drop = set()
+    for g in groups.values():
+        files = defaultdict(list)
+        for s in g:
+            m = re.match(r"(F\d+)-", s.id)          # ids are F<upload>-<sheet>
+            files[m.group(1) if m else ""].append(s)
+        if len(files) < 2:
+            continue
+        key = {f: max(_rev_key(s) for s in ss) for f, ss in files.items()}
+        order = sorted(files, key=lambda f: (key[f], int(re.sub(r"\D", "", f) or 0)))
+        use = order[-1]
+        tie = key[order[-2]] == key[use]
+        for f in order[:-1]:
+            drop |= {s.id for s in files[f]}
+        desc = "; ".join(f"{f}: {files[f][0].revision or 'no rev'} {files[f][0].date or 'no date'} "
+                         f"({', '.join(s.id for s in files[f])})" for f in order)
+        s0 = files[use][0]
+        review.append(ReviewItem(element="general", severity="check", ref=s0.id,
+                                 text=f"{s0.drawing_no} '{s0.title}' is in {len(files)} uploads - {desc}. Used {use} "
+                                      + ("(same revision and date: cannot tell which is current - confirm)" if tie
+                                         else "(latest revision / date)")
+                                      + ". The issues are never combined; pass sheet_ids to use another."))
+    return [s for s in chosen if s.id not in drop], review
+
+
 def select_sheets(sheets: list[SheetInfo], opt: JobOptions) -> tuple[dict[str, list[SheetInfo]], list[ReviewItem]]:
     review: list[ReviewItem] = []
     if opt.sheet_ids:
@@ -134,6 +175,8 @@ def select_sheets(sheets: list[SheetInfo], opt: JobOptions) -> tuple[dict[str, l
                                          text=f"{s.id}: drawing in model space on no paper-space sheet ({s.n_entities} entities, "
                                               f"'{s.title or s.kind}') - not read; a stale copy? Pass sheet_ids to use it."))
         chosen = [s for s in sheets if not s.superseded_by and not s.off_sheet]
+        chosen, rv_issues = _one_issue(chosen)
+        review += rv_issues
         for s in sheets:
             if s.superseded_by:
                 review.append(ReviewItem(element="general", severity="info", ref=s.id,
