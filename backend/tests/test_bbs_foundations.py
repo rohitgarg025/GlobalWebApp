@@ -292,6 +292,44 @@ class OutlineByContentTests(unittest.TestCase):
             self.assertTrue(any("2 separate outlines" in n for n in geo.notes))
 
 
+class LooseOutlineVoidTests(unittest.TestCase):
+    def test_loose_raft_and_voids(self):
+        """RF3: a raft drawn as four loose lines (one corner missing by 3 mm) is closed; a box with an X
+        and a box labelled VOID are openings, deducted from the mesh."""
+        from app.services.bbs.compute.raft import raft_members
+        from app.services.bbs.conventions import get_conventions
+        from app.services.bbs.dxf import outline as O
+        from app.services.bbs.dxf.index import load_dxf
+        with tempfile.TemporaryDirectory() as d:
+            doc = ezdxf.new()
+            msp = doc.modelspace()
+            pts = [(0, 0), (30000, 0), (30000, 20000), (0, 20000)]
+            for a, b in zip(pts, pts[1:] + [(3, 0)]):
+                msp.add_line(a, b, dxfattribs={"layer": "RAFT OUTLINE"})
+            for i in range(3):
+                msp.add_text(f"C{i + 1}", height=250).set_placement((5000 + 8000 * i, 15000))
+            msp.add_lwpolyline([(4000, 4000), (7000, 4000), (7000, 7000), (4000, 7000)], close=True, dxfattribs={"layer": "S-MISC"})
+            msp.add_line((4000, 4000), (7000, 7000), dxfattribs={"layer": "S-MISC"})
+            msp.add_line((4000, 7000), (7000, 4000), dxfattribs={"layer": "S-MISC"})
+            msp.add_lwpolyline([(15000, 4000), (17000, 4000), (17000, 6000), (15000, 6000)], close=True, dxfattribs={"layer": "S-MISC"})
+            msp.add_text("VOID", height=200).set_placement((15500, 5000))
+            msp.add_lwpolyline([(22000, 4000), (24000, 4000), (24000, 6000), (22000, 6000)], close=True, dxfattribs={"layer": "S-MISC"})
+            path = str(Path(d) / "r.dxf")
+            doc.saveas(path)
+            geo = O.raft_outline(load_dxf(path), (-1000, -1000, 60000, 40000))
+            self.assertIsNotNone(geo.outline)
+            self.assertAlmostEqual(geo.outline.area / 1e6, 600, delta=1)
+            self.assertTrue(any("loose lines" in n for n in geo.notes))
+            self.assertEqual(sorted(round(g.area / 1e6) for g in geo.voids), [4, 9])
+            conv = get_conventions("is_code_default")
+            mesh = {("raft", "x"): (16, 200, "both"), ("raft", "y"): (16, 200, "both")}
+            m0, _ = raft_members(geo.outline, [], mesh, conv, 1000)
+            m1, _ = raft_members(geo.outline, [], mesh, conv, 1000, voids=geo.voids)
+            run = lambda m: sum(r.nbar * r.cut_m for r in m[0].rows)
+            self.assertLess(run(m1), run(m0))
+            self.assertIn("2 void(s)", m1[0].remark)
+
+
 class RotatedRaftTests(unittest.TestCase):
     def test_mesh_follows_a_turned_grid(self):
         """RF8: a 20 x 10 m raft turned 35 deg takes the same mesh as the same raft on X / Y."""

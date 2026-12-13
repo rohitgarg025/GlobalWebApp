@@ -113,8 +113,9 @@ def grid_angle(poly) -> float:
 
 
 def raft_members(outline, pits: list, mesh: dict, conv: Conventions, depth: float | None,
-                 sheet_id: str = "") -> tuple[list[BBSMember], list[ReviewItem]]:
-    """mesh: {(part, dir): (dia, spacing, layers)} with part 'raft'/'pit', dir 'x'/'y'."""
+                 sheet_id: str = "", voids: list | None = None) -> tuple[list[BBSMember], list[ReviewItem]]:
+    """voids: openings through the raft - deducted from the mesh, no pit mesh of their own.
+    mesh: {(part, dir): (dia, spacing, layers)} with part 'raft'/'pit', dir 'x'/'y'."""
     review: list[ReviewItem] = []
     members: list[BBSMember] = []
     if outline is None:
@@ -128,10 +129,11 @@ def raft_members(outline, pits: list, mesh: dict, conv: Conventions, depth: floa
         org = outline.centroid
         outline = affinity.rotate(outline, -ang, origin=org)
         pits = [affinity.rotate(p, -ang, origin=org) for p in pits]
+        voids = [affinity.rotate(p, -ang, origin=org) for p in voids or []]
         review.append(ReviewItem(element="raft", severity="assumption", ref=sheet_id,
                                  text=f"Raft laid out on a grid turned {ang:.1f} deg: mesh X / Y taken along the raft's own edges"))
     area = outline
-    for p in pits:
+    for p in list(pits) + list(voids or []):
         area = area.difference(p)
     rows: list[BBSRow] = []
     for direction in ("x", "y"):
@@ -149,7 +151,7 @@ def raft_members(outline, pits: list, mesh: dict, conv: Conventions, depth: floa
     b = outline.bounds
     members.append(BBSMember(element="raft", item="RAFT", description="Raft through mesh",
                              dims=f"{(b[2] - b[0]) / 1000:.2f} x {(b[3] - b[1]) / 1000:.2f} m, {area.area / 1e6:.0f} m2",
-                             remark=f"edge legs {leg_text}; {len(pits)} pit(s) left out", sheet_id=sheet_id, rows=rows))
+                             remark=f"edge legs {leg_text}; {len(pits)} pit(s), {len(voids or [])} void(s) left out", sheet_id=sheet_id, rows=rows))
     review.append(ReviewItem(element="raft", severity="assumption", ref=sheet_id,
                              text=f"Raft mesh cut from the plan outline ({outline.area / 1e6:.0f} m2, less {len(pits)} lift pit(s)); "
                                   f"bars end at {c:.0f} mm cover, with {leg_text} legs at the raft edge"))

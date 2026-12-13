@@ -43,6 +43,7 @@ class RaftGeometry:
     notes: list[str] = field(default_factory=list)
     outlines: list[Polygon] = field(default_factory=list)    # every raft on the plan (outline = the largest)
     footings: list[Polygon] = field(default_factory=list)    # footings / combined footings in the same layout
+    voids: list[Polygon] = field(default_factory=list)       # openings through the raft: deducted, no pit mesh
 
 
 def _in(box, b) -> bool:
@@ -77,6 +78,70 @@ def closed_polygons(idx: DxfIndex, box, min_area: float = 1e5, lenient_layers: r
         if g.geom_type == "Polygon" and g.area >= min_area and _in(box, g.bounds):
             out.append((e.dxf.layer, g))
     return out
+
+
+VOID_TEXT = re.compile(r"\bVOID\b|\bOPENING\b|CUT\s*-?\s*OUT|\bSHAFT\b", re.I)
+LOOSE_LAYER = re.compile(OUTLINE_LAYER.pattern + "|" + PIT_LAYER.pattern + r"|VOID|SHAFT", re.I)
+
+
+def _segments(idx: DxfIndex, box, layer_rx: re.Pattern | None = None) -> dict[str, list]:
+    """LINE pieces and open-polyline sides inside a sheet, by layer."""
+    out: dict[str, list] = {}
+    for e in idx.ents_in(*box, max_rel_size=1.01):
+        t = e.dxftype()
+        l = e.dxf.layer
+        if layer_rx is not None and not layer_rx.search(l):
+            continue
+        try:
+            if t == "LINE":
+                a, b = e.dxf.start, e.dxf.end
+                segs = [((a.x, a.y), (b.x, b.y))]
+            elif t == "LWPOLYLINE" and not e.closed:
+                pts = [(p[0], p[1]) for p in e.get_points()]
+                segs = list(zip(pts, pts[1:]))
+            else:
+                continue
+        except Exception:      # noqa: BLE001 - a malformed entity only loses its lines
+            continue
+        out.setdefault(l, []).extend(s for s in segs if math.dist(*s) > 1)
+    return out
+
+
+def loose_polygons(idx: DxfIndex, box, min_area: float = 1e6, snap: float = 5.0,
+                   layer_rx: re.Pattern | None = LOOSE_LAYER) -> list[tuple[str, Polygon]]:
+    """RF3: outlines drawn as loose lines (or open polylines) closed into shapes. Ends are snapped to
+    `snap` mm so a near-miss corner still closes; only faces with no other face inside are kept per
+    layer group, i.e. the shapes as drawn, not every cell of a crossing line pattern."""
+    from shapely.geometry import LineString
+    from shapely.ops import polygonize, unary_union
+    out = []
+    for l, segs in _segments(idx, box, layer_rx).items():
+        if len(segs) < 3 or len(segs) > 5000:
+            continue
+        lines = [LineString([(round(a[0] / snap) * snap, round(a[1] / snap) * snap),
+                             (round(b[0] / snap) * snap, round(b[1] / snap) * snap)]) for a, b in segs]
+        lines = [g for g in lines if g.length > 0]
+        try:
+            faces = list(polygonize(unary_union(lines)))
+        except Exception:      # noqa: BLE001 - topology failure: the layer has no usable faces
+            continue
+        for g in faces:
+            if g.area >= min_area and _in(box, g.bounds):
+                out.append((l, Polygon(g.exterior)))
+    return out
+
+
+def _has_cross(g: Polygon, segs: list) -> bool:
+    """An X across the shape: two lines each joining opposite corners of its bounds."""
+    x0, y0, x1, y1 = g.bounds
+    tol = 0.05 * max(x1 - x0, y1 - y0)
+    diag = [((x0, y0), (x1, y1)), ((x0, y1), (x1, y0))]
+    found = set()
+    for a, b in segs:
+        for k, (p, q) in enumerate(diag):
+            if (math.dist(a, p) < tol and math.dist(b, q) < tol) or (math.dist(a, q) < tol and math.dist(b, p) < tol):
+                found.add(k)
+    return len(found) == 2
 
 
 def hatch_polygons(e) -> list[Polygon]:
@@ -124,6 +189,9 @@ def raft_outline(idx: DxfIndex, box, raft_min_area_m2: float = 200.0) -> RaftGeo
     two or more columns = raft; one column = footing; else combined footing. Only rafts are returned
     as outlines; footings are listed."""
     polys = closed_polygons(idx, box, lenient_layers=PIT_LAYER)
+    loose = [(l, g) for l, g in loose_polygons(idx, box)
+             if not any(abs(q.area - g.area) < 0.02 * g.area and q.buffer(50).contains(g) for _, q in polys)]
+    polys += loose
     sheet_area = (box[2] - box[0]) * (box[3] - box[1])
     dotted = _dotted_layers(idx, {l for l, _ in polys})
     marks = [(t.x, t.y) for t in idx.texts_in(*box) if HOLDS.match(t.text.strip())]
@@ -184,12 +252,29 @@ def raft_outline(idx: DxfIndex, box, raft_min_area_m2: float = 200.0) -> RaftGeo
         if spread > 0 and total < 0.2 * spread:
             geo.notes.append(f"The outline(s) cover {total / 1e6:.0f} m2 while the plan's marks spread over {spread / 1e6:.0f} m2: "
                              "isolated footings, or outlines not drawn closed - check")
+    if loose and any(g is c for _, c in chosen for _, g in loose):
+        geo.notes.append("A raft outline was drawn as loose lines and closed into a shape (RF3) - check it")
     if geo.outline is None:
         return geo
+    # RF3: voids - a shape with an X across it, or labelled VOID / OPENING / CUT OUT / SHAFT, inside a raft
+    segs = [s_ for v in _segments(idx, box).values() for s_ in v]
+    vtext = [(t.x, t.y) for t in idx.texts_in(*box) if VOID_TEXT.search(t.text)]
+    for l, g in sorted(polys, key=lambda t: -t[1].area):
+        if l in dotted or not (5e5 <= g.area <= 0.25 * geo.outline.area):
+            continue
+        if not any(o.contains(g.centroid) for o in geo.outlines):
+            continue
+        if any(v.buffer(10).contains(g) for v in geo.voids):
+            continue
+        if _has_cross(g, segs) or any(g.contains(Point(x, y)) for x, y in vtext):
+            geo.voids.append(g)
+    if geo.voids:
+        geo.notes.append(f"{len(geo.voids)} void(s) / opening(s) through the raft (X or VOID label): "
+                         + ", ".join(f"{g.area / 1e6:.1f} m2" for g in geo.voids) + " - deducted from the mesh")
     # lift pits / sumps / openings: closed shapes on pit-like layers inside the raft; keep the
     # outer face only (inner wall faces are drawn as a second, smaller rectangle)
     cand = [g for l, g in polys if PIT_LAYER.search(l) and 2e6 <= g.area <= 0.25 * geo.outline.area
-            and geo.outline.contains(g.centroid)]
+            and geo.outline.contains(g.centroid) and not any(v.buffer(10).contains(g) for v in geo.voids)]
     cand.sort(key=lambda g: -g.area)
     for g in cand:
         if not any(p.buffer(10).contains(g) for p in geo.pits):

@@ -81,7 +81,8 @@ def run_foundations(sel, ix, llm, opt, conv: Conventions, res: BBSResult, out_di
             outlines = geo.outlines or [geo.outline]
             for k, outline in enumerate(outlines):      # RF1: a plan can carry several rafts
                 pits = [p for p in geo.pits if outline is not None and outline.contains(p.centroid)]
-                mems, r = raft_members(outline, pits, mesh, conv, depth, ms.id)
+                voids = [p for p in geo.voids if outline is not None and outline.contains(p.centroid)]
+                mems, r = raft_members(outline, pits, mesh, conv, depth, ms.id, voids=voids)
                 if len(outlines) > 1:
                     for m_ in mems:
                         m_.item = f"Raft {k + 1} of {len(outlines)}: {m_.item}"
