@@ -88,7 +88,7 @@ There are 68 changes, grouped by the stage of the job they belong to.
 | --- | --- | --- | --- | --- |
 | IN1 | Accept DWG. Convert with LibreDWG `dwg2dxf` 0.15 or later, run as a separate program (GPLv3). An empty or near-empty result stops the job with "export as DXF". | RAD, COM3 | H1, R1 | In patch |
 | IN2 | Fallback when the DXF loses its ENTITIES section: read `dwgread -O JSON` (model space = `entmode == 2`). | RAD | R1 | To do |
-| IN3 | Sheet identity = title + level (TOC) + drawing number. Never the file name ("whatsup", "Latest", "R4"). The same drawing number can sit on several sheets. | JWC, JAG, RAD | A9, A14, R12 | To do |
+| IN3 | Sheet identity = title + level (TOC) + drawing number. Never the file name ("whatsup", "Latest", "R4"). The same drawing number can sit on several sheets. | JWC, JAG, RAD | A9, A14, R12 | Partly done (next commit): sheets with the same drawing number and title are copies only if their content matches |
 | IN4 | Two uploads with the same identity: show both with their revision and date, and ask which is current. Never merge them. | JWC | A14 | To do |
 | IN5 | Floor naming: "Nth floor framing plan" is the site's "(N−1)th floor roof". Match floors by TOC level, and ask when unsure. | COM3 | I2 | To do |
 | IN6 | A shuttering or GA plan with no bars: use it for member counts and sizes only, and name the reinforcement drawing that is missing. | RAD | H10, R16 | To do |
@@ -97,14 +97,14 @@ There are 68 changes, grouped by the stage of the job they belong to.
 
 | ID | Change | Seen in | Was | Status |
 | --- | --- | --- | --- | --- |
-| SH1 | Read paper-space layouts (title blocks, notes, blocks in paper space), and keep the model-space path for files drawn there. | BITS, JAG, JWC, COM3 | A1, A7 | Partly in patch |
+| SH1 | Read paper-space layouts (title blocks, notes, blocks in paper space), and keep the model-space path for files drawn there. | BITS, JAG, JWC, COM3 | A1, A7 | Done (next commit): the web job reads paper-space layouts, one sheet per viewport; model-space files as before |
 | SH2 | Viewport → model box includes `view_target_point`, twist and clipping. Lengths come from model units and dimensions, never the viewport scale (1:90 to 1:148 on one layout). | BITS, JAG, JWC, COM3 | A2, A3 | Partly in patch |
-| SH3 | Several sheets in one layout, in any order: match each viewport to its title block by geometry. | JWC, COM3 | A5 | Partly in patch |
-| SH4 | Broader title-block anchors (`DRAWING TITLE :`, `SHEET TITLE:`, `DRG.<TAB>NO.`, `SHEET NO.:`), with tabs and spaces normalised. Two templates can appear in one project. | all | A6 | To do |
-| SH5 | Classify each sheet or viewport by content, then title, then drawing number. A sheet can have several kinds. Titles are copied wrongly (COM3: two "bottom extra" titles, no "top"). | BITS, JWC, COM3 | A16 | Partly in patch |
-| SH6 | Find sheet frames first and split by frames, not by gaps. Split a sheet with several plans into plan regions before reading. | DEN, BITS | A11, A12 | To do |
+| SH3 | Several sheets in one layout, in any order: match each viewport to its title block by geometry. | JWC, COM3 | A5 | Done (next commit): each viewport gets the title column on its right whose height it spans |
+| SH4 | Broader title-block anchors (`DRAWING TITLE :`, `SHEET TITLE:`, `DRG.<TAB>NO.`, `SHEET NO.:`), with tabs and spaces normalised. Two templates can appear in one project. | all | A6 | Partly done (next commit): `SHEET TITLE:`, `DRG.<TAB>NO. - x`, `SHEET NO.`, revision and date lines; tabs normalised |
+| SH5 | Classify each sheet or viewport by content, then title, then drawing number. A sheet can have several kinds. Titles are copied wrongly (COM3: two "bottom extra" titles, no "top"). | BITS, JWC, COM3 | A16 | Partly done (next commit): a framing / shuttering title over beam elevations is classed by content (RAD Haveli LG); extra-reinforcement plan kinds added |
+| SH6 | Find sheet frames first and split by frames, not by gaps. Split a sheet with several plans into plan regions before reading. | DEN, BITS | A11, A12 | Partly done (next commit): framed sheets are taken out before islands are built (RAD Palace layout no longer swallows the details sheet) |
 | SH7 | One plan split over two sheets whose viewports overlap by 3.4–8.3 m: merge into one region and take each entity once. Watch for match lines. | JWC | A13 | To do |
-| SH8 | Stale copies in model space that are on no sheet: ignore them and list them on Review Items. | JAG, JWC | A4 | To do |
+| SH8 | Stale copies in model space that are on no sheet: ignore them and list them on Review Items. | JAG, JWC | A4 | Done (next commit): model-space drawing in no viewport is listed on Review Items and not read |
 | SH9 | A whole plan stored as one block insert (713 entities): explode the block's geometry, not just its text. | JWC | A15 | To do |
 | SH10 | Architectural background in structural sheets: ignore architectural layers, and require a member mark next to any size. | JAG | A8 | To do |
 | SH11 | Clamp arrowhead size in scaled blocks when rendering for Claude. | BITS | A10 | To do |
@@ -270,10 +270,12 @@ The work runs in five phases, and a phase ends only when its benchmark gate pass
 | Phase | Work | Gate (the phase ends only when this passes) | Status |
 | --- | --- | --- | --- |
 | 1 · Baseline | Merge the COM3 patch; add preset fields per element; site BBS import for all layouts; score benchmarks per mark | Scores recorded for BITS, RAD, COM3, Westin, Sky Port | Code done (aa28323, 5638c5a). Gate not run: needs the drawings, site workbooks and a `bench_all` manifest |
-| 2 · Input and sheets (IN, SH) | DWG, identity, paper space, frames, regions, split plans; code readers wired into the web job | Every sheet of the six projects classified; none silently dropped | To do |
+| 2 · Input and sheets (IN, SH) | DWG, identity, paper space, frames, regions, split plans; code readers wired into the web job | Every sheet of the six projects classified; none silently dropped | In progress. DEN, JAG, JWC, RAD: 103 sheets, all titled, 3 "other" (cutout marking plans, no steel), none silent (`sheet_report.py`). COM3 and BITS not measured: drawings not uploaded yet. Code readers not yet wired into the web job |
 | 3 · Notation and counts (NT, PC) | One tokenizer with unit tests from all six projects; plan counts with the grid location of every member | Plan counts equal the drawing's on RAD and COM3 | To do |
 | 4 · Element readers (SL, BM, CL, RF) | Slabs and beams first (most tonnage), then columns, cores and foundations | COM3 floors and RAD roofs within 3 % per dia; BITS Part D within 2 % | To do |
 | 5 · Section readers (NR) | Retaining walls, tanks, stairs, podium and ramp, lift pits and shafts | COM3 whole building within 3 % of the site BBS | To do |
+
+Phase 1, site BBS on the real Radisson workbooks (ea0f548): the Radisson layout reads (member rows, one block per member, the sheet's own unit weights and totals). Totals match the doc (Haveli beams 11.12 / 13.52 t, slabs 13.58 t). Per mark against the drawing-checked reference, the site sheet shows every known error: PB5 2 of 4, B13 2 of 3, PB9 x4 (PB10 entered as PB9), B21 -39 %, B25 -42 %. New audit finds: the Haveli Part-B footing total sums rows 332-708 only, leaving 14.2 t out (footings are 187.3 t by rows, not 173 t). Not scored yet: a run from the RAD drawings needs the beam reader of phase 4 or Claude (no API key in this session).
 
 Phase 1 detail (5638c5a):
 - Preset fields per element: every row of "Presets and rule values" is a field. Wired into compute: bend deduction per element, beam end leg D/2 + 50, raft edge legs per face, Ld rounding. The others are declared for the phase-4 readers. New presets `bits_site`, `bits_designed` (GN1 cover 75), `radisson_site`.

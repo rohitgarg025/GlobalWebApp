@@ -1,0 +1,123 @@
+"""Phase 2 of the BBS change list: sheets in paper space (SH1, SH3, SH4), stale model-space copies (SH8),
+frames before islands (SH6), copied titles (SH5) and copies judged by content (IN3)."""
+import tempfile
+import unittest
+from pathlib import Path
+
+import ezdxf
+
+from app.services.bbs import pipeline
+from app.services.bbs.dxf.index import TextItem, load_dxf
+from app.services.bbs.dxf.paperspace import paper_sheets
+from app.services.bbs.dxf.sheets import classify_sheet
+from app.services.bbs.models import SheetInfo
+
+
+def _model_plan(msp, x0, y0, label, n=120, step=100):
+    """A block of drawing at (x0, y0): beam marks and grid lines, n entities or more."""
+    for k in range(n // 2):
+        msp.add_line((x0 + k * step, y0), (x0 + k * step, y0 + 5000))
+        msp.add_text(f"B{k + 1}", height=60).set_placement((x0 + k * step, y0 + 2500))
+    msp.add_text(label, height=300).set_placement((x0, y0 - 500))
+
+
+def _title_block(lay, x, y, title_lines, drg, date="08/12/2025"):
+    """Vijaytech style: 'SHEET TITLE:' with the title under it, then the drawing number, revision and date."""
+    lay.add_text("SHEET TITLE:", height=2.5).set_placement((x, y))
+    for k, t in enumerate(title_lines):
+        lay.add_text(t, height=3).set_placement((x + 20, y - 8 - 5 * k))
+    lay.add_text("DATE             -    " + date, height=2).set_placement((x, y - 28))
+    lay.add_text("DRG.\tNO.       -       " + drg, height=2).set_placement((x, y - 33))
+    lay.add_text("REVISION      -          00", height=2).set_placement((x, y - 38))
+
+
+class PaperSpaceSheetsTest(unittest.TestCase):
+    def _doc(self, path):
+        doc = ezdxf.new()
+        msp = doc.modelspace()
+        _model_plan(msp, 0, 0, "PLAN ONE")
+        _model_plan(msp, 50000, 0, "PLAN TWO")
+        _model_plan(msp, 200000, 200000, "OLD COPY", n=300)          # in no viewport: a stale copy
+        lay = doc.layouts.new("SHEETS")
+        # two sheets side by side, each viewport (scale 100) with its title column on its right
+        for k, (cx, title, drg) in enumerate(((0, ["SEVENTH FLOOR", "FRAMING PLAN-1"], "ST-01A"),
+                                              (600, ["SEVENTH FLOOR BOTTOM HORIZONTAL", "EXTRA REINF. PLAN-1"], "ST-03A"))):
+            lay.add_viewport(center=(cx + 200, 300), size=(400, 300), view_center_point=(k * 50000 + 3000, 2500), view_height=30000)
+            _title_block(lay, cx + 405, 400, title, drg)
+        doc.saveas(path)
+
+    def test_titles_kinds_and_off_sheet_copy(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = str(Path(d) / "a.dxf"); self._doc(p)
+            idx = load_dxf(p)
+            ps = paper_sheets(idx)
+            self.assertEqual([(s.drawing_no, s.revision, s.date) for s in ps], [("ST-01A", "R0", "08.12.2025"), ("ST-03A", "R0", "08.12.2025")])
+            self.assertEqual(ps[0].title, "SEVENTH FLOOR FRAMING PLAN-1")
+            self.assertEqual([s.kind for s in ps], ["framing_plan", "slab_bottom_extra"])
+            self.assertEqual(ps[0].scale, 100.0)
+            self.assertLess(ps[0].bbox[0], 0 + 1)                         # the model box behind the viewport
+            self.assertGreater(ps[0].bbox[2], 5900)
+            sheets = pipeline.file_sheets(idx)
+            off = [s for s in sheets if s.off_sheet]
+            self.assertEqual(len(off), 1)
+            self.assertGreater(off[0].bbox[0], 190000)
+            sel, review = pipeline.select_sheets(sheets, pipeline.JobOptions())
+            chosen = {s.id for v in sel.values() for s in v}
+            self.assertNotIn(off[0].id, chosen)
+            self.assertTrue(any("no paper-space sheet" in r.text for r in review))
+
+    def test_model_space_file_has_no_paper_sheets(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = str(Path(d) / "m.dxf")
+            doc = ezdxf.new(); _model_plan(doc.modelspace(), 0, 0, "PLAN"); doc.saveas(p)
+            self.assertEqual(paper_sheets(load_dxf(p)), [])
+
+
+class CopiesAndTitlesTest(unittest.TestCase):
+    def _s(self, i, sig):
+        return SheetInfo(id=i, bbox=(0, 0, 1, 1), kind="framing_plan", drawing_no="ST-ID-HK-BB-04A", title="TOC +2175 PART-3 SHUTTERING",
+                         date="10.04.2026", content_sig=sig, n_entities=100)
+
+    def test_same_number_and_title_different_content_are_both_kept(self):
+        sel, review = pipeline.select_sheets([self._s("A", "x1"), self._s("B", "x2")], pipeline.JobOptions())
+        self.assertEqual(len([s for v in sel.values() for s in v]), 2)
+        sel, review = pipeline.select_sheets([self._s("A", "x1"), self._s("B", "x1")], pipeline.JobOptions())
+        self.assertEqual(len([s for v in sel.values() for s in v]), 1)
+        self.assertTrue(any("2 copies" in r.text for r in review))
+
+    def test_copied_framing_title_over_beam_elevations(self):
+        elev = [TextItem("T", 0, 0, t, 100, 0) for t in ["2-16# Thru.", "2-20#", "1-12#"] * 15 + ["B12 (230X600)", "B13 (230X600)", "THRU"]]
+        self.assertEqual(classify_sheet("TOC +2175 PART-3 SHUTTERING", elev), ("beam_detail", "content (title says framing)"))
+        plan = [TextItem("T", 0, 0, f"B{k} (230X600)", 100, 0) for k in range(60)] + [TextItem("T", 0, 0, "2-20 Thru.", 100, 0)] * 8
+        self.assertEqual(classify_sheet("BEAM LAYOUT", plan)[0], "framing_plan")
+
+
+class FramesFirstTest(unittest.TestCase):
+    def test_framed_sheet_is_not_part_of_the_island_around_it(self):
+        """Palace GF roof: the layout plan's island used to swallow the framed beam-details sheet."""
+        with tempfile.TemporaryDirectory() as d:
+            p = str(Path(d) / "f.dxf")
+            doc = ezdxf.new(); msp = doc.modelspace()
+            _model_plan(msp, 0, 0, "LAYOUT", n=400, step=19)            # x 0 .. 3800
+            # a framed details sheet right next to the plan, close enough to join one island
+            x0, y0, w, h = 4100, -1000, 8000, 5600
+            msp.add_lwpolyline([(x0, y0), (x0 + w, y0), (x0 + w, y0 + h), (x0, y0 + h)], close=True)
+            msp.add_text("DRAWING TITLE", height=60).set_placement((x0 + w - 1500, y0 + 900))
+            msp.add_text("BEAM DETAILS", height=60).set_placement((x0 + w - 1400, y0 + 750))
+            msp.add_text("DRG. NO.", height=60).set_placement((x0 + w - 1500, y0 + 300))
+            msp.add_text("RC-07", height=60).set_placement((x0 + w - 1000, y0 + 300))
+            for k in range(150):
+                msp.add_text(f"2-16# Thru.", height=60).set_placement((x0 + 200 + (k % 10) * 600, y0 + 1500 + (k // 10) * 250))
+            doc.saveas(p)
+            from app.services.bbs.dxf.sheets import find_sheets
+            ss = find_sheets(load_dxf(p))
+            det = [s for s in ss if "DETAIL" in s.title]
+            self.assertEqual(len(det), 1)
+            others = [s for s in ss if s is not det[0]]
+            self.assertTrue(others)
+            for s in others:                                            # no other sheet reaches into the frame
+                self.assertLess(s.bbox[2], x0 + 0.2 * w)
+
+
+if __name__ == "__main__":
+    unittest.main()

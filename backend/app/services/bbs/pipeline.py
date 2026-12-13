@@ -1,6 +1,7 @@
 """DXF file(s) -> BBSResult + Excel. Used by the API worker and the CLI."""
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import re
@@ -21,7 +22,8 @@ from .config import settings
 from .conventions import get_conventions
 from .dxf.index import DxfIndex, load_dxf
 from .dxf.plan_counts import beam_counts, column_counts, slab_panel_counts
-from .dxf.sheets import find_sheets
+from .dxf.paperspace import paper_sheets
+from .dxf.sheets import _mark_superseded, find_sheets
 from .dxf.textdump import horizontal_scale
 from .excel import write_xlsx
 from .coverage import build_coverage
@@ -63,12 +65,48 @@ def load_all(paths: list[str], progress: Progress | None = None):
         idx = load_dxf(p)
         fid = f"F{k}"
         indexes[fid] = idx
-        for s in find_sheets(idx):
+        for s in file_sheets(idx):
             s.id = f"{fid}-{s.id}"
             if s.superseded_by:
                 s.superseded_by = f"{fid}-{s.superseded_by}"
             sheets.append(s)
     return indexes, sheets
+
+
+def file_sheets(idx) -> list[SheetInfo]:
+    """Sheets of one file. Files laid out in paper space give one sheet per drawing viewport, titled from
+    its title block (SH1); model-space drawing that sits in no viewport is kept as an off-sheet entry so it
+    is reported, never read (SH8). Files without paper-space sheets are split in model space."""
+    ms = find_sheets(idx)
+    ps = paper_sheets(idx)
+    if ps:
+        for s in ms:
+            if not any(_box_share(s.bbox, p.bbox) > 0.2 or _box_share(p.bbox, s.bbox) > 0.2 for p in ps) and s.n_entities >= 200:
+                s.off_sheet = True
+                s.id = "M" + s.id[1:]
+                ps.append(s)
+        _mark_superseded([s for s in ps if not s.off_sheet])
+        out = ps
+    else:
+        out = ms
+    # a raft drawing set calls its extra plans just "TOP EXTRA ... PLAN": with raft sheets and no floor
+    # framing plan in the same file, those extras are the raft's
+    kinds = {s.kind for s in out}
+    if any(k.startswith("raft_") for k in kinds) and "framing_plan" not in kinds:
+        for s in out:
+            if s.kind in ("slab_bottom_extra", "slab_top_extra"):
+                s.kind, s.kind_source = s.kind.replace("slab_", "raft_"), s.kind_source + "+set"
+    for s in out:
+        texts = sorted(t.text for t in idx.texts_in(*s.bbox))
+        s.content_sig = hashlib.sha1("\n".join(texts).encode()).hexdigest()[:12]
+    return out
+
+
+def _box_share(a, b) -> float:
+    """Share of box a inside box b."""
+    ix = max(0.0, min(a[2], b[2]) - max(a[0], b[0]))
+    iy = max(0.0, min(a[3], b[3]) - max(a[1], b[1]))
+    return ix * iy / max((a[2] - a[0]) * (a[3] - a[1]), 1e-9)
 
 
 def _date(s: SheetInfo):
@@ -86,7 +124,12 @@ def select_sheets(sheets: list[SheetInfo], opt: JobOptions) -> tuple[dict[str, l
         if missing:
             review.append(ReviewItem(element="general", text=f"Requested sheets not found: {sorted(missing)}"))
     else:
-        chosen = [s for s in sheets if not s.superseded_by]
+        for s in sheets:
+            if s.off_sheet:
+                review.append(ReviewItem(element="general", severity="check", ref=s.id,
+                                         text=f"{s.id}: drawing in model space on no paper-space sheet ({s.n_entities} entities, "
+                                              f"'{s.title or s.kind}') - not read; a stale copy? Pass sheet_ids to use it."))
+        chosen = [s for s in sheets if not s.superseded_by and not s.off_sheet]
         for s in sheets:
             if s.superseded_by:
                 review.append(ReviewItem(element="general", severity="info", ref=s.id,
@@ -102,7 +145,9 @@ def select_sheets(sheets: list[SheetInfo], opt: JobOptions) -> tuple[dict[str, l
         for s in chosen:
             if s.drawing_no:
                 sub = re.search(r"SHEET\s*\d+\s*(OF\s*\d+)?", s.title.upper())
-                groups[(re.sub(r"\s", "", s.drawing_no.upper()), sub.group(0) if sub else s.title, s.revision, s.date)].append(s)
+                # the same drawing number can sit on several different sheets (IN3): copies must match in content too
+                groups[(re.sub(r"\s", "", s.drawing_no.upper()), sub.group(0) if sub else s.title, s.revision, s.date,
+                        s.content_sig)].append(s)
         drop = set()
         for g in groups.values():
             if len(g) > 1:

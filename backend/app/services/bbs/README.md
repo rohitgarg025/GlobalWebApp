@@ -115,10 +115,16 @@ exactly by code, with no Claude call. These readers came out of Commercial-3 (Ja
 | `extract/column_schedule.py` | column schedule tables (SIZE / REINF. / RINGS per storey band) and ring sets measured from the ring detail panels |
 | `site_bbs.py` | a site BBS workbook (columns found by header words, so GBPL, Radisson and BITS layouts; cut lengths in m are scaled): rows per element sheet, checks (rows vs the sheet's own total, copied sheets, fractional bars, blank lengths, blocks entered twice) and a benchmark JSON with per-mark totals |
 
+Sheets in paper space (`dxf/paperspace.py: paper_sheets`, used by the web job): one sheet per drawing
+viewport, titled from the title block on its right (`SHEET TITLE:` / `DRG. NO. - x` / revision / date).
+Model-space drawing in no viewport is listed on Review Items and not read. Same drawing number and title
+counts as a copy only when the content matches. `python -m app.services.bbs.sheet_report FILE.dxf ...`
+lists every sheet and fails if one is dropped without a review line.
+
 Commercial-3 results (from `Commercial3_BBS_from_drawings.xlsx`): typical floors 1-10 % under the
 site BBS, columns about 10 % under (the site's column sheets also hold the staircases), basements and
 footings 15-50 % under (podium, ramp and footing-edge steel are on drawings not read yet).
-Not wired into the web job yet: the pipeline still reads model space only (A1 in the edge-case list).
+The flat-slab and column-schedule code readers are not wired into the web job yet.
 
 ## Presets: values per element
 
