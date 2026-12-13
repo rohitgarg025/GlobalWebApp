@@ -90,8 +90,8 @@ There are 68 changes, grouped by the stage of the job they belong to.
 | IN2 | Fallback when the DXF loses its ENTITIES section: read `dwgread -O JSON` (model space = `entmode == 2`). | RAD | R1 | To do |
 | IN3 | Sheet identity = title + level (TOC) + drawing number. Never the file name ("whatsup", "Latest", "R4"). The same drawing number can sit on several sheets. | JWC, JAG, RAD | A9, A14, R12 | Partly done (4801e85): sheets with the same drawing number and title are copies only if their content matches |
 | IN4 | Two uploads with the same identity: show both with their revision and date, and ask which is current. Never merge them. | JWC | A14 | Done (9ff888a): later revision / date used, the other issue dropped and both named on a check item; no in-app question step, the choice is changed with sheet_ids |
-| IN5 | Floor naming: "Nth floor framing plan" is the site's "(N−1)th floor roof". Match floors by TOC level, and ask when unsure. | COM3 | I2 | To do |
-| IN6 | A shuttering or GA plan with no bars: use it for member counts and sizes only, and name the reinforcement drawing that is missing. | RAD | H10, R16 | To do |
+| IN5 | Floor naming: "Nth floor framing plan" is the site's "(N−1)th floor roof". Match floors by TOC level, and ask when unsure. | COM3 | I2 | Done (4848be8): levels from titles (floor and TOC), SG roof names = next floor framing, site names parsed; detail sheets pair with the plan of their level; mixed levels flagged. No in-app question: unknown levels go to Review Items |
+| IN6 | A shuttering or GA plan with no bars: use it for member counts and sizes only, and name the reinforcement drawing that is missing. | RAD | H10, R16 | Done (efdc68c): one check item per level naming the missing beam details or slab reinforcement drawing |
 
 ### 2. Sheets and plan regions
 
@@ -102,7 +102,7 @@ There are 68 changes, grouped by the stage of the job they belong to.
 | SH3 | Several sheets in one layout, in any order: match each viewport to its title block by geometry. | JWC, COM3 | A5 | Done (4801e85): each viewport gets the title column on its right whose height it spans |
 | SH4 | Broader title-block anchors (`DRAWING TITLE :`, `SHEET TITLE:`, `DRG.<TAB>NO.`, `SHEET NO.:`), with tabs and spaces normalised. Two templates can appear in one project. | all | A6 | Partly done (4801e85): `SHEET TITLE:`, `DRG.<TAB>NO. - x`, `SHEET NO.`, revision and date lines; tabs normalised |
 | SH5 | Classify each sheet or viewport by content, then title, then drawing number. A sheet can have several kinds. Titles are copied wrongly (COM3: two "bottom extra" titles, no "top"). | BITS, JWC, COM3 | A16 | Partly done (4801e85): a framing / shuttering title over beam elevations is classed by content (RAD Haveli LG); extra-reinforcement plan kinds added |
-| SH6 | Find sheet frames first and split by frames, not by gaps. Split a sheet with several plans into plan regions before reading. | DEN, BITS | A11, A12 | Partly done (4801e85): framed sheets are taken out before islands are built (RAD Palace layout no longer swallows the details sheet) |
+| SH6 | Find sheet frames first and split by frames, not by gaps. Split a sheet with several plans into plan regions before reading. | DEN, BITS | A11, A12 | Partly done (4801e85, 1df8d2f): framed sheets taken out before islands; plans on one sheet found as regions (dxf/regions.py) and beam labels grouped per region |
 | SH7 | One plan split over two sheets whose viewports overlap by 3.4–8.3 m: merge into one region and take each entity once. Watch for match lines. | JWC | A13 | To do |
 | SH8 | Stale copies in model space that are on no sheet: ignore them and list them on Review Items. | JAG, JWC | A4 | Done (4801e85): model-space drawing in no viewport is listed on Review Items and not read |
 | SH9 | A whole plan stored as one block insert (713 entities): explode the block's geometry, not just its text. | JWC | A15 | To do |
@@ -185,7 +185,7 @@ One tokenizer is shared by every reader. It returns count, dia, spacing, legs, f
 | --- | --- | --- | --- | --- |
 | PC1 | The plan counter accepts every mark form in NT10. Today JWC beam counts are 0. | JAG, JWC, RAD, COM3 | D7 | Partly in patch; MIRROR / TYP suffixes (7a2f0b8) |
 | PC2 | Marks written on every span: group collinear labels of one mark into one beam, with the tolerance taken from the text height (about 3h). | RAD | H6, R9 | Partly done (7a2f0b8): the elevation length decides end labels vs repeated beams; a run splits only on labels within 2h of its line |
-| PC3 | Count only inside the plan region, and list every counted member's grid location. Site counts disagree often (PB5, B13, B6, B7). | RAD | R9 | Partly done (7a2f0b8): elevation labels left out of plan counts; grid locations not listed |
+| PC3 | Count only inside the plan region, and list every counted member's grid location. Site counts disagree often (PB5, B13, B6, B7). | RAD | R9 | Partly done (7a2f0b8, 1df8d2f): elevation labels left out; counts per plan region with each label position on the result; grid names not read |
 
 ### 4. Elements with no reader yet (largest first)
 
