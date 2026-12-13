@@ -76,6 +76,10 @@ class BeamReaderTest(unittest.TestCase):
         self.assertEqual(r["cross_beam"], {"crose beam"})
         r = roles_of(["Steel", "MY BARS"], {"bar": r"^MY BARS$"})
         self.assertEqual(r["bar"], {"MY BARS"})
+        # a plain 'BEAM' layer is the outline only when no outline layer of its own is there
+        self.assertEqual(roles_of(["BEAM", "Beam cover"])["beam_edge"], {"Beam cover"})
+        self.assertEqual(roles_of(["BEAM", "Main Reinf.", "EXT.STEEL"])["beam_edge"], {"BEAM"})
+        self.assertEqual(roles_of(["Main Reinf.", "EXT.STEEL", "Basement Column", "Cross-Beam"])["extra"], {"EXT.STEEL"})
 
     def test_one_beam(self):
         idx = self._load(lambda m: _elevation(m, 0, 0))
@@ -101,6 +105,32 @@ class BeamReaderTest(unittest.TestCase):
         self.assertTrue(rings and all(r.source == "assumption" for r in rings))
         # 2D = 1200 at 100 c/c from each support face, 200 c/c between: 12 + 1 + 9 + 12
         self.assertEqual(sum(r.nbar for r in rings), 34)
+
+    def test_span_by_span_labels_join_into_one_beam(self):
+        """BM2, span-by-span style: P.B-1A / P.B-1B each label one span with its own leg-less stirrup
+        dimension ('#8@200C/C'), broken at the middle column; the main bar runs the whole beam and its
+        'Cont.' callout is written at both spans. One beam PB1 of two spans, one through bar per face."""
+        def build(m):
+            spans = [(0, 4000), (4300, 8300)]                       # column 4000..4300 between them
+            for (a, b), k in zip(spans, "AB"):
+                _text(m, f"P.B-1{k}(230X450)", a + 500, 0, "BEAM NO")
+                _dim(m, a, b, 715, "#8@200C/C")
+                _callout(m, "2-12# Cont.", a + 1500, 2500, (a + 1500, 2125))
+                _callout(m, "2-12# Cont.", a + 1500, 800, (a + 1500, 1075))
+            for x0, x1 in ((-300, 0), (4000, 4300), (8300, 8600)):
+                _poly(m, [(x0, 2200), (x0, 2800), (x1, 2800), (x1, 2200)], "COLUMN")
+            _poly(m, [(-300, 1000), (8600, 1000), (8600, 2200), (-300, 2200), (-300, 1000)], "Beam cover")
+            _poly(m, [(-275, 1800), (-275, 2125), (8575, 2125), (8575, 1800)], "Steel")
+            _poly(m, [(-275, 1400), (-275, 1075), (8575, 1075), (8575, 1400)], "Steel")
+        idx = self._load(build)
+        beams, _ = read_elevations(idx, (-2000, -1000, 11000, 4000))
+        read = [b for b in beams if b.line]
+        self.assertEqual([b.mark for b in read], ["PB1"])
+        line = read[0].line
+        self.assertEqual([sp.mark for sp in line.spans], ["PB1A", "PB1B"])
+        self.assertEqual(sorted((x.position, x.count, x.dia) for x in line.bars), [("bottom", 2, 12), ("top", 2, 12)])
+        self.assertTrue(any("2 legs taken" in n for n in read[0].notes))
+        self.assertTrue(any("repeated at each span" in n for n in read[0].notes))
 
     def test_two_sections_share_the_drawn_bar(self):
         def build(m):

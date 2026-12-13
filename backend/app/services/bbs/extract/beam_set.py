@@ -3,6 +3,8 @@ from the framing plan (dxf/plan_counts.py, with each beam's length from its elev
 compute/beams.py with the preset. No Claude call."""
 from __future__ import annotations
 
+from collections import Counter
+
 from ..compute.beams import beam_members
 from ..conventions import Conventions
 from ..dxf.index import DxfIndex
@@ -80,6 +82,23 @@ def beam_set(idx: DxfIndex, conv: Conventions, detail: SheetInfo, plan: SheetInf
                                          text=f"{m}: {bc[m]['count']} no. from {bc[m]['labels']} plan label(s)"
                                               + (" (" + ", ".join(f"plan {r + 1}: {n}" for r, n in sorted(bc[m]['by_region'].items()))
                                                  + ")" if bc[m]["regions"] > 1 else "") + " - confirm"))
+        # span-by-span labels: the plan labels each span (PB1A, PB1B, ...), the beam is read as PB1
+        for ln in lines:
+            base = ln.marks[0]
+            span_marks = sorted({sp.mark for sp in ln.spans if sp.mark != base})
+            if not span_marks or base in counts:
+                continue
+            got = {m: counts[m] for m in span_marks if counts.get(m)}
+            if not got:
+                continue
+            n = Counter(got.values()).most_common(1)[0][0]
+            counts[base] = n
+            miss = [m for m in span_marks if m not in got]
+            odd = {m: v for m, v in got.items() if v != n}
+            review.append(ReviewItem(element="beam", severity="assumption", ref=f"{plan.id} {plan.title}".strip(),
+                                     text=f"{base}: {n} no. from the plan labels of its spans ({', '.join(span_marks)})"
+                                          + (f"; spans counted differently: {odd}" if odd else "")
+                                          + (f"; spans not on the plan: {miss}" if miss else "") + " - confirm"))
     counts.update(counts_override or {})
     mems, rv = beam_members(lines, [], counts, conv, info["hscale"], sheet_id=ref)
     for mark, used, other in info["duplicates"]:

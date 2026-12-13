@@ -124,7 +124,7 @@ One tokenizer is shared by every reader. It returns count, dia, spacing, legs, f
 | NT7 | Layer-numbered bars: `(2ND)`, `(3RD)`, `(4TH) LAYER`. | BITS | B6 | Done (0e568e8) |
 | NT8 | `#` meaning "number" (`BASEMENT #2 T.O.C.LVL.`) is never read as a bar: a bar needs a count, a spacing or bar context. | JWC | B7 | Done (0e568e8): every reader moved to the tokenizer |
 | NT9 | Orphan ATTDEF entities in model space are text (slab tags `S1` with an empty value): index them, using the tag when the value is empty. | RAD | H7, R10 | Done (4c26413) |
-| NT10 | Member marks in every form: `()`, `[]` and `{}` sizes, `AA` suffixes, `PB`, `S.B-`, `SB-`, `B-12AA(900XAS/SECTION)`, `%%U` and ✳ stripped. | JAG, JWC, RAD, COM3 | D7 | Done (4c26413): notation.member_marks in every reader |
+| NT10 | Member marks in every form: `()`, `[]` and `{}` sizes, `AA` suffixes, `PB`, `S.B-`, `SB-`, `B-12AA(900XAS/SECTION)`, `%%U` and ✳ stripped. | JAG, JWC, RAD, COM3 | D7 | Done (4c26413, COMMIT): notation.member_marks in every reader; `P.B-1A` (dot inside a two-letter prefix) added |
 
 ### 4. Element readers: rafts and footings
 
@@ -158,7 +158,7 @@ One tokenizer is shared by every reader. It returns count, dia, spacing, legs, f
 
 | ID | Change | Seen in | Was | Status |
 | --- | --- | --- | --- | --- |
-| BM1 | A code-first beam elevation reader, with Claude only for rows it can't settle:\<br>• beam extent from the chain of stirrup or ring-zone dimensions\<br>• bars from layer roles, where a segment counts as horizontal when \|dx\| > 2\|dy\|\<br>• callouts linked to bars through leader lines\<br>• supports from column and wall lines | RAD, COM3, JWC | H2, R2 | Partly done (7a2f0b8, 7da4d05): code reader done and used by the web job ahead of Claude; sheets it reads poorly go to the Claude reader whole, not row by row |
+| BM1 | A code-first beam elevation reader, with Claude only for rows it can't settle:\<br>• beam extent from the chain of stirrup or ring-zone dimensions\<br>• bars from layer roles, where a segment counts as horizontal when \|dx\| > 2\|dy\|\<br>• callouts linked to bars through leader lines\<br>• supports from column and wall lines | RAD, COM3, JWC | H2, R2 | Partly done (7a2f0b8, 7da4d05, COMMIT): code reader done and used by the web job ahead of Claude; sheets it reads poorly go to the Claude reader whole, not row by row. Span-by-span drawings (JAG: B-1A, B-1B, ... one stirrup dimension per span, written '#8@200C/C' without legs) are now read: span labels of one base mark joined across a drawn support into one beam, the 'Cont.' callout repeated at each span taken once, 2 legs assumed and flagged, count from the plan labels of the spans. JAG plinth 52 of 65 lines read, first floor 45 of 54; not scored (no JAG site BBS) |
 | BM2 | One mark, several sections (600×825 / 600×600; 230×600 + 450×600 6L): keep a list of sections per beam, each with its own rings. When two callouts share one drawn bar, count `n − n_other` over the larger one's section. | RAD | H4, R4 | Done (7a2f0b8) |
 | BM3 | Multi-leg rings: report each inner ring as its own row. The inner-ring width is a preset rule (equal bays, or the site's fixed sizes: 4L = 425×550 + 145×550). | RAD, COM3 | R7 | Done (7a2f0b8): inner rings as rows; rules equal_bays / spanning_bays / fixed |
 | BM4 | Side-face bars counted per face. A preset sets them to include or report only (sites often leave them out). | RAD, JWC | R8 | Done (7a2f0b8) |

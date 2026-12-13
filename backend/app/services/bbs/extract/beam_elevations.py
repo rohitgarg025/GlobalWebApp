@@ -30,14 +30,27 @@ from ..dxf.notation import Callout, bar_runs, member_mark, parse, stirrup
 from ..models import BeamBar, BeamLineExtract, BeamSpan, StirrupZone
 
 DEFAULT_ROLES = {
-    "bar": r"^(STEEL|MAIN\s*BARS?|REINF(ORCEMENT)?|BARS?|BEAM\s*STEEL|THRU\s*BARS?)$",
+    "bar": r"^(STEEL|MAIN\s*BARS?|(MAIN\s*)?REINF(ORCEMENT|\.)?|BARS?|BEAM\s*STEEL|THRU\s*BARS?)$",
     "extra_top": r"TOP\s*EXTRA|EXTRA\s*TOP",
     "extra_bottom": r"BOTT?OM\s*EXTRA|EXTRA\s*BOTT?OM",
+    "extra": r"^(EXT(RA)?\.?\s*(STEEL|BARS?))$",          # face taken from where it is drawn
     "leader": r"^(ARROW|ARROWS|LEADERS?)$",
     "beam_edge": r"BEAM\s*COVER|BEAM\s*OUTLINE|BEAM\s*EDGE",
-    "support": r"^(COLUMN|COLUMNS|RCC\s*WALL|WALL|SHEAR\s*WALL)$",
-    "cross_beam": r"CRO+S+E?\s*BEAM",
+    "support": r"^([A-Z]+\s+)?(COLUMN|COLUMNS|RCC\s*WALL|WALL|SHEAR\s*WALL)$",
+    "cross_beam": r"CRO+S+E?[\s\-]*BEAM",
 }
+def _stirrup_no_legs(text: str) -> dict | None:
+    """A stirrup dimension written without legs ('#8@200C/C'): one spec with a dia and a spacing and
+    nothing else. Legs are taken as 2 and the read says so."""
+    n = parse(clean_text(text))
+    if len(n.specs) != 1:
+        return None
+    s = n.specs[0]
+    if not (s.dia and s.spacing) or s.count:
+        return None
+    return dict(legs=2, dia=s.dia, spacing=s.spacing, per_schedule=False, legs_assumed=True)
+
+
 def _label(text: str):
     """An elevation label: a beam mark with its section size(s) in brackets ('B21(230X600)',
     'B6(600X825)(600X600)'), read by the shared mark parser (NT10). Sizes 'AS/SECTION' are not elevations."""
@@ -62,6 +75,11 @@ class Piece:
         return self.x1 - self.x0
 
 
+# used only when no layer matches the role's own pattern: a plain 'BEAM' layer is the elevation outline
+# in some offices and plan beams in others
+FALLBACK_ROLES = {"beam_edge": r"^BEAMS?$"}
+
+
 def roles_of(layers, overrides: dict | None = None) -> dict[str, set[str]]:
     rx = {k: re.compile(v, re.I) for k, v in {**DEFAULT_ROLES, **(overrides or {})}.items()}
     out = {k: set() for k in rx}
@@ -70,6 +88,10 @@ def roles_of(layers, overrides: dict | None = None) -> dict[str, set[str]]:
             if r.search(lay.strip()):
                 out[k].add(lay)
                 break
+    taken = set().union(*out.values())
+    for k, pat in FALLBACK_ROLES.items():
+        if not out.get(k) and not (overrides and k in overrides):
+            out[k] = {l for l in set(layers) if l not in taken and re.search(pat, l.strip(), re.I)}
     return out
 
 
@@ -168,7 +190,7 @@ def read_elevations(idx: DxfIndex, box, roles_override: dict | None = None, cove
             labels.append(dict(mark=mk.key, secs=[(b, d) for b, d in mk.sizes], x=t.x, y=t.y, h=t.height or h, text=t.text))
     ring_dims = []
     for d in dims:
-        st = stirrup(d.text)
+        st = stirrup(d.text) or _stirrup_no_legs(d.text)
         if st and d.value and d.value > 0:
             x0, x1 = sorted((d.p1[0], d.p2[0]))
             ring_dims.append(dict(x0=x0, x1=x1, y=d.p0[1], meas=d.value, spec=st, text=d.text))
@@ -194,6 +216,7 @@ def read_elevations(idx: DxfIndex, box, roles_override: dict | None = None, cove
                                placed=[(lab["x"], sz) for sz in lab["secs"]]))
     beams: list[ReadBeam] = []
     report = dict(roles={k: sorted(v) for k, v in roles.items()}, labels=len(labels), ring_dims=len(ring_dims))
+    found = []
     for g in groups:
         lh = g["h"]
         near = [d for d in ring_dims if 0 < d["y"] - g["y"] < 8 * lh
@@ -214,10 +237,19 @@ def read_elevations(idx: DxfIndex, box, roles_override: dict | None = None, cove
                 elif abs(d["x1"] - lo) < 0.05 * lh + 5 and d["x0"] < lo:
                     chain.append(d); lo = d["x0"]; changed = True
         chain.sort(key=lambda d: d["x0"])
+        g["span_marks"] = [(x, g["mark"]) for x in g["xs"]]
+        found.append((g, chain))
+    sup = [(min(p[0] for p in pts), max(p[0] for p in pts), min(p[1] for p in pts), max(p[1] for p in pts))
+           for e in ents if role_of.get(e.dxf.layer) == "support" and (pts := _pts(e))]
+    found = _join_spans(found, sup)
+    for g, chain in found:
+        lh = g["h"]
+        d0 = min(chain, key=lambda d: d["y"] - g["y"])
+        lo, hi = chain[0]["x0"], chain[-1]["x1"]
         hscale = statistics.median(d["meas"] / max(d["x1"] - d["x0"], 1e-6) for d in chain)
         # vertical reach: up to the next label row above that overlaps this beam
         above = [l["y"] for l in labels if l["y"] > d0["y"] and l["x"] < hi and l["x"] > lo - 3 * lh
-                 and not (l["mark"] == g["mark"] and l["x"] in g["xs"])]
+                 and not (l["x"] in g["xs"] and (l["mark"] in (g["mark"], g.get("base_of")) or abs(l["y"] - g["y"]) < lh))]
         y_top = min(above) - 0.3 * lh if above else d0["y"] + 25 * lh
         bx = (lo - 0.5 * lh, d0["y"] - 0.5 * lh, hi + 0.5 * lh, y_top)
         beams.append(_read_one(g, chain, bx, ents, texts, role_of, hscale, cover, lh))
@@ -226,6 +258,38 @@ def read_elevations(idx: DxfIndex, box, roles_override: dict | None = None, cove
     report["hscale"] = statistics.median([b.hscale for b in beams if b.line] or [1.0])
     report["label_points"] = [(l["x"], l["y"]) for l in labels]
     return beams, report
+
+
+SPAN_SUFFIX = re.compile(r"(\d)[A-Z]{1,2}$")
+
+
+def _join_spans(found: list, sup: list) -> list:
+    """BM2, span-by-span labels: a continuous beam whose spans are labelled one by one (B-1A, B-1B, ...)
+    has one stirrup dimension per span, broken only at the supports. Neighbouring labels of one base mark
+    in one row are one beam when the gap between their dimension chains is a drawn support; the beam takes
+    the base mark and each span keeps its own label."""
+    found = sorted(found, key=lambda t: (round(t[1][0]["y"]), t[1][0]["x0"]))
+    out = []
+    for g, chain in found:
+        if out:
+            pg, pc = out[-1]
+            base, pbase = SPAN_SUFFIX.sub(r"\1", g["mark"]), SPAN_SUFFIX.sub(r"\1", pg.get("base_of", pg["mark"]))
+            lh = g["h"]
+            lo, hi = chain[0]["x0"], pc[-1]["x1"]
+            gap_ok = -5 <= lo - hi <= 8 * lh and any(
+                a <= hi + 0.1 * lh and b >= lo - 0.1 * lh and c <= chain[0]["y"] + 20 * lh and d >= chain[0]["y"] - 20 * lh
+                for a, b, c, d in sup) if lo - hi > 5 else -5 <= lo - hi <= 5
+            if (base == pbase and base != g["mark"] and SPAN_SUFFIX.search(pg.get("base_of", pg["mark"])) and abs(chain[0]["y"] - pc[0]["y"]) < lh and gap_ok):
+                pg.setdefault("base_of", pg["mark"])
+                pg["mark"] = base
+                pg["secs"] = pg["secs"] + g["secs"]
+                pg["xs"] = pg["xs"] + g["xs"]
+                pg["placed"] = pg["placed"] + g["placed"]
+                pg["span_marks"] = pg["span_marks"] + g["span_marks"]
+                out[-1] = (pg, pc + chain)
+                continue
+        out.append((g, chain))
+    return out
 
 
 def _inside(p, bx) -> bool:
@@ -278,7 +342,7 @@ def _read_one(g, chain, bx, ents, texts, role_of, hscale, cover, lh) -> ReadBeam
         if all(_inside(p, bx) for p in pts):
             return True
         # a drawn bar may run on past the outline into the next part: kept when most of it is in this beam
-        if role_of[e.dxf.layer] not in ("bar", "extra_top", "extra_bottom") or not all(bx[1] <= p[1] <= bx[3] for p in pts):
+        if role_of[e.dxf.layer] not in ("bar", "extra_top", "extra_bottom", "extra") or not all(bx[1] <= p[1] <= bx[3] for p in pts):
             return False
         xs = [p[0] for p in pts]
         return max(xs) - min(xs) > 0 and (min(max(xs), bx[2]) - max(min(xs), bx[0])) >= 0.8 * (max(xs) - min(xs))
@@ -289,7 +353,7 @@ def _read_one(g, chain, bx, ents, texts, role_of, hscale, cover, lh) -> ReadBeam
     pieces: list[Piece] = []
     verticals = []
     min_leg = 0.6 * lh
-    for role in ("bar", "extra_top", "extra_bottom"):
+    for role in ("bar", "extra_top", "extra_bottom", "extra"):
         line_pieces = []
         for e in by_role[role]:
             pts = _pts(e)
@@ -329,7 +393,7 @@ def _read_one(g, chain, bx, ents, texts, role_of, hscale, cover, lh) -> ReadBeam
     def linked_piece(cl):
         tp = (cl["x"], cl["y"])
         # a THRU callout points at a through bar; any other callout at an extra if its leader reaches one
-        want = ("bar",) if cl["c"].thru else ("extra_top", "extra_bottom", "bar")
+        want = ("bar",) if cl["c"].thru else ("extra_top", "extra_bottom", "extra", "bar")
         best = None
         for L in leaders:
             if len(L) < 2:
@@ -372,6 +436,9 @@ def _read_one(g, chain, bx, ents, texts, role_of, hscale, cover, lh) -> ReadBeam
             cross.append((min(xs), max(xs)))
     cross = sorted(set((round(a), round(b)) for a, b in cross))
     spans: list[BeamSpan] = []
+    assumed = sorted({d["text"] for d, _, _ in sec_of if d["spec"].get("legs_assumed")})
+    if assumed:
+        notes.append(f"stirrup legs not written ({', '.join(assumed)}): 2 legs taken")
     for d, bw, D in sec_of:
         blocks = []
         for x in [x for x in sup_x if d["x0"] - 5 <= x <= d["x1"] + 5]:
@@ -387,7 +454,8 @@ def _read_one(g, chain, bx, ents, texts, role_of, hscale, cover, lh) -> ReadBeam
         for i in range(0, len(edges) - 1, 2):
             a, b = edges[i], edges[i + 1]
             if (b - a) * hscale > 250:
-                spans.append(BeamSpan(mark=mark, width_mm=bw, depth_mm=D, x_start=a, x_end=b,
+                sm = [m_ for x, m_ in g.get("span_marks", []) if d["x0"] - 0.5 * lh <= x <= d["x1"]]
+                spans.append(BeamSpan(mark=sm[0] if sm else mark, width_mm=bw, depth_mm=D, x_start=a, x_end=b,
                                       stirrup_zones=[StirrupZone(code=None, dia=st["dia"], legs=st["legs"],
                                                                  spacing_mm=st["spacing"], length_mm=None)]))
     if not spans:
@@ -397,6 +465,7 @@ def _read_one(g, chain, bx, ents, texts, role_of, hscale, cover, lh) -> ReadBeam
     used = set()
     face = lambda y: "top" if y > y_mid else "bottom"          # noqa: E731
     thru_calls = [c for c in calls if c["c"].thru]
+    seen_thru: dict = {}
     for cl in thru_calls:
         top = cl["y"] > y_mid
         cands = [i for i, p in enumerate(pieces) if p.role == "bar" and (p.y > y_mid) == top]
@@ -409,6 +478,11 @@ def _read_one(g, chain, bx, ents, texts, role_of, hscale, cover, lh) -> ReadBeam
             notes.append(f"'{cl['c'].text}': no through bar drawn on that face; full length used")
             i = None
         p = pieces[i] if i is not None else None
+        rep_key = (top, tuple((r.count, r.dia) for r in cl["c"].runs), i if p is None or p.length < 0.9 * (x_hi - x_lo) else "full")
+        if rep_key in seen_thru and "base_of" in g:        # span-by-span labels repeat the continuous bar
+            seen_thru[rep_key] += 1
+            continue
+        seen_thru[rep_key] = 1
         if i is not None:
             used.add(i)
         full = p is None or p.length > 0.9 * (x_hi - x_lo)
@@ -432,6 +506,9 @@ def _read_one(g, chain, bx, ents, texts, role_of, hscale, cover, lh) -> ReadBeam
             bars.append(BeamBar(position="top" if top else "bottom", count=n, dia=r.dia, x_start=xa, x_end=xb,
                                 left_end=(p.left if p else "bent"), right_end=(p.right if p else "bent"),
                                 left_leg_mm=None, right_leg_mm=None, callout=cl["c"].text))
+    rep = [f"'{' + '.join(f'{r[0]}-{r[1]}#' for r in k[1])}' {'top' if k[0] else 'bottom'} x{n}" for k, n in seen_thru.items() if n > 1]
+    if rep:
+        notes.append("through-bar callout repeated at each span, one bar taken: " + ", ".join(rep))
     for cl in calls:
         c: Callout = cl["c"]
         if c.thru:

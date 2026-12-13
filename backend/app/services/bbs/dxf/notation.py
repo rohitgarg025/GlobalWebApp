@@ -266,7 +266,7 @@ class Mark:
         return f"{self.prefix}{self.number}"
 
 
-_MK_PREFIX = r"(?:S\s*\.?\s*B|PLB|[PRTLCGF]B|B)"
+_MK_PREFIX = r"(?:S\s*\.?\s*B|PLB|[PRTLCGF]\s*\.?\s*B|B)"
 _MK_ONE = r"(" + _MK_PREFIX + r")\s*[-.]?\s*(\d{1,3}(?!\d)[A-Z]{0,2})"
 _MK_SIZE = r"(\d{2,4})\s*[X×*]\s*\*?\s*(?:(\d{2,4})|AS\s*/?\s*(?:SECTION|SEC\.?|PLAN))"
 _MK_NOTE = (r"(MIRROR(?:ED)?|\(?\s*MIRROR\s*\)?|\(?\s*TYP(?:ICAL)?\.?\s*\)?|\d{2,4}\s*MM\s*(?:INV|DROP|SUNK)\.?|"
