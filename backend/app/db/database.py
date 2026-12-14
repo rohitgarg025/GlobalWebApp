@@ -76,6 +76,7 @@ _POST_BASELINE_TABLES = {
     "pm_progress_entries", "pm_schedule_revisions", "pm_revision_activities",
     "mpr_reports",
     "contract_jobs",  # 0011
+    "project_members",  # 0012
 }
 
 
