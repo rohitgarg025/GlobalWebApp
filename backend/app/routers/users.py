@@ -13,7 +13,7 @@ from app.models.schemas import (
     AssignRoleRequest,
 )
 from app.services import auth_service
-from app.services.auth_deps import require_module
+from app.services.auth_deps import require_admin, require_module
 from app.services.modules import ALL_MODULES, MODULE_USER_MANAGEMENT
 
 router = APIRouter(
@@ -50,7 +50,7 @@ async def assign_role(
     user_id: int,
     body: AssignRoleRequest,
     db: Session = Depends(get_db),
-    current: AuthUser = Depends(require_module(MODULE_USER_MANAGEMENT)),
+    current: AuthUser = Depends(require_admin),
 ):
     user = db.query(AuthUser).filter(AuthUser.id == user_id).first()
     if user is None:
@@ -59,8 +59,15 @@ async def assign_role(
     if role is None:
         raise HTTPException(status_code=404, detail="Role not found.")
 
-    if user.id == current.id and MODULE_USER_MANAGEMENT not in auth_service.get_role_modules(role):
-        raise HTTPException(status_code=422, detail="You cannot remove your own access to User Management.")
+    if user.id == current.id:
+        raise HTTPException(status_code=422, detail="You cannot change your own role.")
+
+    if auth_service.is_allowlisted(user.email) and role.name != "admin":
+        raise HTTPException(
+            status_code=422,
+            detail=f"{user.email} is in ADMIN_EMAILS and must stay admin. "
+            "Remove it from ADMIN_EMAILS (and restart the backend) to change its role.",
+        )
 
     user.role_id = role.id
     db.commit()
@@ -74,7 +81,11 @@ async def list_roles(db: Session = Depends(get_db)):
 
 
 @router.post("/roles", response_model=RoleOut)
-async def create_role(body: RoleCreateRequest, db: Session = Depends(get_db)):
+async def create_role(
+    body: RoleCreateRequest,
+    db: Session = Depends(get_db),
+    _: AuthUser = Depends(require_admin),
+):
     name = body.name.strip()
     if not name:
         raise HTTPException(status_code=422, detail="Role name cannot be empty.")
@@ -89,7 +100,12 @@ async def create_role(body: RoleCreateRequest, db: Session = Depends(get_db)):
 
 
 @router.put("/roles/{role_id}", response_model=RoleOut)
-async def update_role(role_id: int, body: RoleUpdateRequest, db: Session = Depends(get_db)):
+async def update_role(
+    role_id: int,
+    body: RoleUpdateRequest,
+    db: Session = Depends(get_db),
+    _: AuthUser = Depends(require_admin),
+):
     role = db.query(AuthRole).filter(AuthRole.id == role_id).first()
     if role is None:
         raise HTTPException(status_code=404, detail="Role not found.")
@@ -116,7 +132,11 @@ async def update_role(role_id: int, body: RoleUpdateRequest, db: Session = Depen
 
 
 @router.delete("/roles/{role_id}")
-async def delete_role(role_id: int, db: Session = Depends(get_db)):
+async def delete_role(
+    role_id: int,
+    db: Session = Depends(get_db),
+    _: AuthUser = Depends(require_admin),
+):
     role = db.query(AuthRole).filter(AuthRole.id == role_id).first()
     if role is None:
         raise HTTPException(status_code=404, detail="Role not found.")

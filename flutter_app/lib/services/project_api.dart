@@ -13,6 +13,9 @@ class Project {
   final String? createdAt;
   final String? createdBy;
 
+  /// The signed-in user's role on this project: owner | admin | editor | viewer.
+  final String? myRole;
+
   const Project({
     required this.id,
     required this.name,
@@ -22,7 +25,14 @@ class Project {
     required this.status,
     this.createdAt,
     this.createdBy,
+    this.myRole,
   });
+
+  /// May add, change and remove data in this project.
+  bool get canEdit => myRole == 'editor' || canManage;
+
+  /// May manage this project's members and floors.
+  bool get canManage => myRole == 'admin' || myRole == 'owner';
 
   factory Project.fromJson(Map<String, dynamic> j) => Project(
         id: j['id'] as int,
@@ -33,7 +43,53 @@ class Project {
         status: j['status'] as String? ?? 'active',
         createdAt: j['created_at'] as String?,
         createdBy: j['created_by'] as String?,
+        myRole: j['my_role'] as String?,
       );
+}
+
+/// Project roles, lowest to highest.
+const projectRoles = ['viewer', 'editor', 'admin', 'owner'];
+
+const projectRoleHelp = {
+  'viewer': 'Can view the project',
+  'editor': 'Can add, edit and delete project data',
+  'admin': 'Editor, plus manages floors and editors / viewers',
+  'owner': 'Admin, plus manages admins and owners',
+};
+
+class ProjectMember {
+  final int userId;
+  final String email;
+  final String? name;
+  final String? picture;
+  final String role;
+
+  const ProjectMember({
+    required this.userId,
+    required this.email,
+    this.name,
+    this.picture,
+    required this.role,
+  });
+
+  factory ProjectMember.fromJson(Map<String, dynamic> j) => ProjectMember(
+        userId: j['user_id'] as int,
+        email: j['email'] as String,
+        name: j['name'] as String?,
+        picture: j['picture'] as String?,
+        role: j['role'] as String,
+      );
+}
+
+/// The server's error message: `detail` is a string, or {code, message} for access errors.
+String errorDetail(http.Response res, String fallback) {
+  try {
+    final err = jsonDecode(res.body);
+    final detail = err is Map ? err['detail'] : null;
+    if (detail is Map && detail['message'] != null) return detail['message'].toString();
+    if (detail != null) return detail.toString();
+  } catch (_) {}
+  return fallback;
 }
 
 class ProjectApi {
@@ -49,7 +105,7 @@ class ProjectApi {
         .get(Uri.parse('$_base$path'), headers: _auth)
         .timeout(const Duration(seconds: 15));
     _check401(res);
-    if (res.statusCode != 200) throw Exception('GET $path failed (${res.statusCode})');
+    if (res.statusCode != 200) throw Exception(errorDetail(res, 'GET $path failed (${res.statusCode})'));
     return parse(jsonDecode(res.body));
   }
 
@@ -68,12 +124,7 @@ class ProjectApi {
         .timeout(const Duration(seconds: 15));
     _check401(res);
     if (res.statusCode != successCode && res.statusCode != 200 && res.statusCode != 201) {
-      String detail = 'Request failed (${res.statusCode})';
-      try {
-        final err = jsonDecode(res.body);
-        if (err is Map && err['detail'] != null) detail = err['detail'].toString();
-      } catch (_) {}
-      throw Exception(detail);
+      throw Exception(errorDetail(res, 'Request failed (${res.statusCode})'));
     }
     return parse(jsonDecode(res.body));
   }
@@ -81,23 +132,18 @@ class ProjectApi {
   static Future<T> _patch<T>(
     String path,
     Map<String, dynamic> body,
-    T Function(dynamic) parse,
-  ) async {
-    final res = await http
-        .patch(
-          Uri.parse('$_base$path'),
-          headers: {'Content-Type': 'application/json', ..._auth},
-          body: jsonEncode(body),
-        )
+    T Function(dynamic) parse, {
+    bool put = false,
+  }) async {
+    final uri = Uri.parse('$_base$path');
+    final headers = {'Content-Type': 'application/json', ..._auth};
+    final res = await (put
+            ? http.put(uri, headers: headers, body: jsonEncode(body))
+            : http.patch(uri, headers: headers, body: jsonEncode(body)))
         .timeout(const Duration(seconds: 15));
     _check401(res);
     if (res.statusCode != 200) {
-      String detail = 'Request failed (${res.statusCode})';
-      try {
-        final err = jsonDecode(res.body);
-        if (err is Map && err['detail'] != null) detail = err['detail'].toString();
-      } catch (_) {}
-      throw Exception(detail);
+      throw Exception(errorDetail(res, 'Request failed (${res.statusCode})'));
     }
     return parse(jsonDecode(res.body));
   }
@@ -108,12 +154,7 @@ class ProjectApi {
         .timeout(const Duration(seconds: 10));
     _check401(res);
     if (res.statusCode != 204 && res.statusCode != 200) {
-      String detail = 'Delete failed (${res.statusCode})';
-      try {
-        final err = jsonDecode(res.body);
-        if (err is Map && err['detail'] != null) detail = err['detail'].toString();
-      } catch (_) {}
-      throw Exception(detail);
+      throw Exception(errorDetail(res, 'Delete failed (${res.statusCode})'));
     }
   }
 
@@ -164,6 +205,31 @@ class ProjectApi {
       _post('/projects/$id/archive', {}, (j) => Project.fromJson(j as Map<String, dynamic>));
 
   static Future<void> deleteProject(int id) => _delete('/projects/$id');
+
+  // ── Members ───────────────────────────────────────────────────────────────
+
+  static Future<List<ProjectMember>> listMembers(int projectId) => _get(
+        '/projects/$projectId/members',
+        (j) => (j as List).map((e) => ProjectMember.fromJson(e as Map<String, dynamic>)).toList(),
+      );
+
+  /// Adds a user who has signed in at least once.
+  static Future<ProjectMember> addMember(int projectId, String email, String role) => _post(
+        '/projects/$projectId/members',
+        {'email': email, 'role': role},
+        (j) => ProjectMember.fromJson(j as Map<String, dynamic>),
+        successCode: 201,
+      );
+
+  static Future<ProjectMember> updateMember(int projectId, int userId, String role) => _patch(
+        '/projects/$projectId/members/$userId',
+        {'role': role},
+        (j) => ProjectMember.fromJson(j as Map<String, dynamic>),
+        put: true,
+      );
+
+  static Future<void> removeMember(int projectId, int userId) =>
+      _delete('/projects/$projectId/members/$userId');
 
   // ── Floors ────────────────────────────────────────────────────────────────
 

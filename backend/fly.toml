@@ -15,6 +15,7 @@ primary_region = 'bom'
   destination = '/data'
 
 [env]
+  APP_ENV = 'production'
   DB_PATH = '/data/app.db'
   TAKEOFF_DIR = '/data/takeoff'
   BBS_DIR = '/data/bbs'

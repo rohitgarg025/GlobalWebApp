@@ -45,14 +45,24 @@ class GoogleLoginRequest(BaseModel):
     id_token: str
 
 
+class ProjectAccessOut(BaseModel):
+    id: int
+    name: str
+    role: str  # owner | admin | editor | viewer
+
+
 class AuthUserOut(BaseModel):
     id: int
     email: str
     name: Optional[str] = None
     picture: Optional[str] = None
     role: str
+    # True while the email is in ADMIN_EMAILS: the user is always admin and the role can't be changed
+    admin_locked: bool = False
     modules: List[str]
     last_login_at: Optional[str] = None
+    # [{id, name, role}]: the projects the user may open, with their project role
+    projects: Optional[List[ProjectAccessOut]] = None
 
 
 class LoginResponse(BaseModel):

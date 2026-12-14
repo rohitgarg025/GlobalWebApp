@@ -14,7 +14,7 @@ from sqlalchemy.orm import sessionmaker
 
 import app.db.models  # noqa: F401 — registers models
 from app.db.database import Base, get_db
-from app.db.models import AuthUser, Drawing, DrawingRevision, Project
+from app.db.models import AuthRole, AuthUser, Drawing, DrawingRevision, Project
 from app.main_api import app
 from app.services import drawing_service as svc
 from app.services.auth_deps import get_current_user, get_current_user_modules
@@ -50,6 +50,8 @@ class DrawingRegisterTests(unittest.TestCase):
         cls.modules = [MODULE_DRAWING_REGISTER, MODULE_DRAWING_REGISTER_DELETE]
         app.dependency_overrides[get_current_user_modules] = lambda: cls.modules
         with cls.Session() as s:
+            # role 1 is the global admin role, so project access checks pass; modules are faked above
+            s.add(AuthRole(id=1, name="admin", modules="[]", is_system=True))
             s.add_all([Project(id=1, name="Tower A"), Project(id=2, name="Tower B")])
             s.commit()
         cls.client = TestClient(app)

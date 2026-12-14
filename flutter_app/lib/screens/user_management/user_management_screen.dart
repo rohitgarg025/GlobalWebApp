@@ -287,21 +287,44 @@ class _UsersTab extends StatelessWidget {
                     )),
                     DataCell(Text(u.email)),
                     DataCell(
-                      DropdownButton<int>(
-                        value: roles
-                            .firstWhere((r) => r.name == u.role,
-                                orElse: () => roles.first)
-                            .id,
-                        underline: const SizedBox.shrink(),
-                        items: roles
-                            .map((r) => DropdownMenuItem(
-                                value: r.id, child: Text(r.name)))
-                            .toList(),
-                        onChanged: (roleId) {
-                          if (roleId == null) return;
-                          final role = roles.firstWhere((r) => r.id == roleId);
-                          if (role.name != u.role) onAssign(u, role);
-                        },
+                      Tooltip(
+                        message: u.adminLocked
+                            ? 'Set by ADMIN_EMAILS: always admin. Remove the '
+                                'email from ADMIN_EMAILS to change the role.'
+                            : '',
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            DropdownButton<int>(
+                              value: roles
+                                  .firstWhere((r) => r.name == u.role,
+                                      orElse: () => roles.first)
+                                  .id,
+                              underline: const SizedBox.shrink(),
+                              items: roles
+                                  .map((r) => DropdownMenuItem(
+                                      value: r.id, child: Text(r.name)))
+                                  .toList(),
+                              // null disables the dropdown for ADMIN_EMAILS users
+                              onChanged: u.adminLocked
+                                  ? null
+                                  : (roleId) {
+                                      if (roleId == null) return;
+                                      final role = roles
+                                          .firstWhere((r) => r.id == roleId);
+                                      if (role.name != u.role) {
+                                        onAssign(u, role);
+                                      }
+                                    },
+                            ),
+                            if (u.adminLocked)
+                              const Padding(
+                                padding: EdgeInsets.only(left: 4),
+                                child: Icon(Icons.lock_outline,
+                                    size: 14, color: Colors.grey),
+                              ),
+                          ],
+                        ),
                       ),
                     ),
                     DataCell(Text(

@@ -7,17 +7,21 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.db.database import get_db
-from app.db.models import AuthUser
+from app.db.models import AuthUser, PmActivity
 from app.services import schedule_service as svc
 from app.services import schedule_import, schedule_progress, schedule_revisions
 from app.services.schedule_export import export_schedule
 from app.services.auth_deps import require_module
 from app.services.modules import MODULE_PROJECT_SCHEDULE
+from app.services.project_access import project_guard, via
 
 router = APIRouter(
     prefix="/api/project-schedule",
     tags=["project-schedule"],
-    dependencies=[Depends(require_module(MODULE_PROJECT_SCHEDULE))],
+    dependencies=[
+        Depends(require_module(MODULE_PROJECT_SCHEDULE)),
+        Depends(project_guard(resolvers={"activity_id": via(PmActivity)})),
+    ],
 )
 
 

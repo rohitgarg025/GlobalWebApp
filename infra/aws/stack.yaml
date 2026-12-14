@@ -400,6 +400,7 @@ Resources:
               --query 'Parameters[*].[Name,Value]' --output text \
               | while IFS=$'\t' read -r name value; do echo "${!name#/gbe/}=$value"; done > "$ENV_FILE.new"
             {
+              echo "APP_ENV=production"
               echo "DB_PATH=/data/app.db"
               echo "TAKEOFF_DIR=/data/takeoff"
               echo "BBS_DIR=/data/bbs"

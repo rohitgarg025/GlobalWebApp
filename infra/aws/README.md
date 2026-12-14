@@ -90,13 +90,13 @@ Switch to `t3.medium` (4 GB, ~$33) if large DWG conversions are slow or fail:
    aws ssm put-parameter --region ap-south-1 --type SecureString --name /gbe/ANTHROPIC_API_KEY --value 'sk-ant-…'
    ```
    ```bash
-   aws ssm put-parameter --region ap-south-1 --type String --name /gbe/ADMIN_EMAILS --value 'you@company.com'
-   ```
-   ```bash
    aws ssm put-parameter --region ap-south-1 --type String --name /gbe/ALLOWED_ORIGINS --value 'https://<id>.cloudfront.net'
    ```
-   Optional, once Google sign-in is configured: `/gbe/GOOGLE_CLIENT_ID`.
-   Dev login ("Skip — Enter as Dev / Admin") stays **enabled**. To turn it off later, set `/gbe/DISABLE_DEV_LOGIN` = `1` and redeploy the backend.
+   For Google sign-in, the OAuth Client ID (the web app reads it from the server at start-up, so it is not built into the app):
+   ```bash
+   aws ssm put-parameter --region ap-south-1 --type String --name /gbe/GOOGLE_CLIENT_ID --value '<id>.apps.googleusercontent.com'
+   ```
+   `APP_ENV=production` is set automatically by `run.sh`, so `AUTH_SECRET_KEY` and an explicit `/gbe/ALLOWED_ORIGINS` are required. Dev login is **disabled by default**; never set `ENABLE_DEV_LOGIN` or `AUTH_ALLOW_INSECURE_DEV` in AWS/Fly. For local development only, set `APP_ENV=development` and `ENABLE_DEV_LOGIN=1`.
 4. **GitHub variables.** Add the values printed in step 2 under repo Settings → Secrets and variables → Actions → **Variables**: `AWS_REGION`, `AWS_DEPLOY_ROLE_ARN`, `AWS_ECR_URI`, `AWS_INSTANCE_ID`, `AWS_SITE_BUCKET`, `AWS_DISTRIBUTION_ID`, `AWS_APP_URL`, `DEPLOY_TARGET`.
 5. **First deploy.** Push to `main` with `DEPLOY_TARGET=aws`, or run the workflow manually with target `aws`.
 
@@ -110,7 +110,7 @@ Switch to `t3.medium` (4 GB, ~$33) if large DWG conversions are slow or fail:
   ```bash
   fly secrets set AUTH_SECRET_KEY=$(openssl rand -hex 32) -a globalbuildestatewebapp-backend
   ```
-  Also set `ANTHROPIC_API_KEY` there.
+  Also set `ANTHROPIC_API_KEY` there, and `GOOGLE_CLIENT_ID` for Google sign-in.
 - **GitHub secret `FLY_API_TOKEN`:** create it with `fly tokens create deploy`.
 
 ---
