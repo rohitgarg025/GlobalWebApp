@@ -42,7 +42,17 @@ class AuthService extends ChangeNotifier {
 
   static const _tokenKey = 'auth_token';
 
-  final GoogleSignIn _googleSignIn = GoogleSignIn(scopes: ['email', 'profile']);
+  static const _scopes = ['email', 'profile'];
+
+  /// Created once the client ID is known. On web the client ID comes from the
+  /// backend (/api/auth/config), which reads it from the server environment,
+  /// so it is never built into the app. The plugin starts as soon as it is
+  /// created, so it must not exist before the ID is known.
+  GoogleSignIn? _googleSignIn;
+
+  /// False when the server has no GOOGLE_CLIENT_ID (or could not be reached):
+  /// the sign-in screen then hides the Google button.
+  bool get googleSignInAvailable => _googleSignIn != null;
 
   bool _initialized = false;
   bool _signingIn = false;
@@ -67,11 +77,7 @@ class AuthService extends ChangeNotifier {
   /// Restore a stored session and start listening for Google sign-in events
   /// (the web "Sign in with Google" button reports through this stream).
   Future<void> init() async {
-    _googleSignIn.onCurrentUserChanged.listen((account) async {
-      if (account != null && !isAuthenticated) {
-        await _loginWithGoogleAccount(account);
-      }
-    });
+    await _setUpGoogleSignIn();
 
     try {
       final prefs = await SharedPreferences.getInstance();
@@ -99,16 +105,45 @@ class AuthService extends ChangeNotifier {
     // handles this via onCurrentUserChanged.
     if (!kIsWeb && !isAuthenticated) {
       try {
-        await _googleSignIn.signInSilently();
+        await _googleSignIn?.signInSilently();
       } catch (_) {}
     }
+  }
+
+  Future<void> _setUpGoogleSignIn() async {
+    if (kIsWeb) {
+      String? clientId;
+      try {
+        final res = await http
+            .get(Uri.parse('${ApiService.baseUrl}/api/auth/config'))
+            .timeout(const Duration(seconds: 10));
+        if (res.statusCode == 200) {
+          final id = (jsonDecode(res.body) as Map)['google_client_id'];
+          if (id is String && id.trim().isNotEmpty) clientId = id.trim();
+        }
+      } catch (_) {}
+      if (clientId == null) return;
+      _googleSignIn = GoogleSignIn(clientId: clientId, scopes: _scopes);
+    } else {
+      // Mobile reads its client configuration from the platform project files.
+      _googleSignIn = GoogleSignIn(scopes: _scopes);
+    }
+    _googleSignIn!.onCurrentUserChanged.listen((account) async {
+      if (account != null && !isAuthenticated) {
+        await _loginWithGoogleAccount(account);
+      }
+    });
   }
 
   /// Programmatic sign-in for non-web platforms (web uses the rendered button).
   Future<void> signInWithGoogle() async {
     try {
       _error = null;
-      final account = await _googleSignIn.signIn();
+      final googleSignIn = _googleSignIn;
+      if (googleSignIn == null) {
+        throw Exception('Google sign-in is not configured on the server.');
+      }
+      final account = await googleSignIn.signIn();
       if (account != null) await _loginWithGoogleAccount(account);
     } catch (e) {
       _error = 'Sign-in failed: $e';
@@ -207,7 +242,7 @@ class AuthService extends ChangeNotifier {
   Future<void> signOut() async {
     await _clearSession();
     try {
-      await _googleSignIn.signOut();
+      await _googleSignIn?.signOut();
     } catch (_) {}
     notifyListeners();
   }

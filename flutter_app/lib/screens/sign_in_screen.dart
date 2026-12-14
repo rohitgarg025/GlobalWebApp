@@ -82,19 +82,28 @@ class SignInScreen extends StatelessWidget {
                     child: CircularProgressIndicator(),
                   )
                 else ...[
-                  buildGoogleSignInButton(),
-                  const SizedBox(height: 12),
-                  const Row(
-                    children: [
-                      Expanded(child: Divider()),
-                      Padding(
-                        padding: EdgeInsets.symmetric(horizontal: 12),
-                        child: Text('or', style: TextStyle(fontSize: 12, color: Colors.grey)),
-                      ),
-                      Expanded(child: Divider()),
-                    ],
-                  ),
-                  const SizedBox(height: 12),
+                  if (auth.googleSignInAvailable) ...[
+                    buildGoogleSignInButton(),
+                    const SizedBox(height: 12),
+                    const Row(
+                      children: [
+                        Expanded(child: Divider()),
+                        Padding(
+                          padding: EdgeInsets.symmetric(horizontal: 12),
+                          child: Text('or', style: TextStyle(fontSize: 12, color: Colors.grey)),
+                        ),
+                        Expanded(child: Divider()),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                  ] else ...[
+                    Text(
+                      'Google sign-in is not set up on this server yet.',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(fontSize: 12, color: Colors.grey.shade600),
+                    ),
+                    const SizedBox(height: 12),
+                  ],
                   _DevLoginButton(),
                 ],
                 if (auth.error != null) ...[

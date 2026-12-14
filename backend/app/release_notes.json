@@ -8,7 +8,8 @@
       {
         "heading": "For admins",
         "points": [
-          "The Google Client ID is in the web app and in the Fly.io backend settings. On AWS it is read from the SSM parameter /gbe/GOOGLE_CLIENT_ID, which must be set before the server restarts.",
+          "The Google Client ID is kept only in the server environment, not in the app: SSM parameter /gbe/GOOGLE_CLIENT_ID on AWS, and the Fly secret GOOGLE_CLIENT_ID on Fly.io. The web app reads it at start-up from /api/auth/config, so changing it needs only a server restart.",
+          "Until the Client ID is set, the sign-in screen hides the Google button and says Google sign-in is not set up.",
           "Google only allows sign-in from addresses listed under Authorized JavaScript origins in Google Cloud Console. If the app's address changes (for example after moving to CloudFront), add the new address there."
         ]
       }

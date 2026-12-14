@@ -13,6 +13,14 @@ from app.services.auth_deps import get_current_user
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 
 
+@router.get("/config")
+async def auth_config():
+    """Public sign-in settings for the web app, read from the environment
+    (AWS: SSM /gbe/GOOGLE_CLIENT_ID; Fly: secret GOOGLE_CLIENT_ID).
+    google_client_id is null when Google sign-in is not configured."""
+    return {"google_client_id": auth_service.GOOGLE_CLIENT_ID or None}
+
+
 @router.post("/google", response_model=LoginResponse)
 async def google_login(body: GoogleLoginRequest, db: Session = Depends(get_db)):
     try:
