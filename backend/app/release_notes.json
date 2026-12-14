@@ -1,6 +1,21 @@
 [
   {
     "date": null,
+    "title": "Sign in with Google is set up",
+    "area": "Sign-in",
+    "summary": "The app now has its own Google sign-in client, so people can sign in and sign up with their Google account.",
+    "sections": [
+      {
+        "heading": "For admins",
+        "points": [
+          "The Google Client ID is in the web app and in the Fly.io backend settings. On AWS it is read from the SSM parameter /gbe/GOOGLE_CLIENT_ID, which must be set before the server restarts.",
+          "Google only allows sign-in from addresses listed under Authorized JavaScript origins in Google Cloud Console. If the app's address changes (for example after moving to CloudFront), add the new address there."
+        ]
+      }
+    ]
+  },
+  {
+    "date": null,
     "title": "BBS: drawings read in code first, with fewer Claude calls; DWG upload",
     "area": "Bar Bending Schedule",
     "summary": "Beam, slab, raft, footing and column sheets that follow a recognised layout are now read directly from the drawing instead of by Claude. Each row says where it came from, and anything the reader cannot settle is listed on Review Items. Results are not yet accurate enough to use without an engineer's check: against 17 site BBS, 2 are within 3 %.",
