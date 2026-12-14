@@ -9,8 +9,8 @@ turns a Google identity into an app session, and how every later API request is 
 |---|---|---|
 | Flutter auth state | `flutter_app/lib/services/auth_service.dart` | Runs Google Sign-In, exchanges the Google ID token for an app JWT, stores the JWT, attaches it to API calls |
 | Web sign-in button | `flutter_app/lib/widgets/google_sign_in_button_web.dart` | Renders the Google Identity Services (GIS) button on web |
-| Google client ID (web) | `flutter_app/web/index.html` (`google-signin-client_id` meta tag) | OAuth client the browser signs in against |
-| Auth router | `backend/app/routers/auth.py` | `POST /api/auth/google`, `POST /api/auth/dev-login`, `GET /api/auth/me` |
+| Google client ID (web) | backend env `GOOGLE_CLIENT_ID`, served by `GET /api/auth/config` | OAuth client the browser signs in against. The web app fetches it at start-up, so it is not built into the app |
+| Auth router | `backend/app/routers/auth.py` | `GET /api/auth/config`, `POST /api/auth/google`, `POST /api/auth/dev-login`, `GET /api/auth/me` |
 | Auth service | `backend/app/services/auth_service.py` | Verifies the Google ID token, provisions the user, issues/decodes the JWT |
 | Auth dependencies | `backend/app/services/auth_deps.py` | `get_current_user`, `require_module`, `require_admin` |
 | Project access | `backend/app/services/project_access.py` | Per-project roles (`owner` / `admin` / `editor` / `viewer`) |
@@ -216,8 +216,7 @@ on requests if the dev email is in the list.
 
 | Variable / file | Where | Purpose |
 |---|---|---|
-| `GOOGLE_CLIENT_ID` | backend env | Expected `aud` of Google ID tokens; login fails with 401 if missing |
-| `google-signin-client_id` | `flutter_app/web/index.html` | OAuth client used by the web GIS button (must match `GOOGLE_CLIENT_ID`) |
+| `GOOGLE_CLIENT_ID` | backend env (AWS: SSM `/gbe/GOOGLE_CLIENT_ID`; Fly: secret) | Expected `aud` of Google ID tokens, and the OAuth client the web GIS button uses: the app reads it from `GET /api/auth/config` at start-up. When unset, login fails with 401 and the sign-in screen hides the Google button |
 | `AUTH_SECRET_KEY` | backend env | HS256 signing key for app JWTs. Required (≥ 32 chars) in production. In development a random key is generated if unset, so every restart signs everyone out |
 | `ADMIN_EMAILS` | backend env | Comma-separated emails that are always global admins; their role can't be changed while listed (see section 6) |
 | `ENABLE_DEV_LOGIN`, `DISABLE_DEV_LOGIN`, `DEV_LOGIN_EMAIL` | backend env | Dev-login switches (see above) |

@@ -98,7 +98,14 @@ class SignInScreen extends StatelessWidget {
                     child: CircularProgressIndicator(),
                   )
                 else ...[
-                  buildGoogleSignInButton(),
+                  if (auth.googleSignInAvailable)
+                    buildGoogleSignInButton()
+                  else
+                    Text(
+                      'Google sign-in is not set up on this server yet.',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(fontSize: 12, color: Colors.grey.shade600),
+                    ),
                   if (_kDevLoginEnabled) ...[
                     const SizedBox(height: 12),
                     const Row(

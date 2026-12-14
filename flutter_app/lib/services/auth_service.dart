@@ -59,7 +59,18 @@ class AuthService extends ChangeNotifier {
 
   static const _tokenKey = 'auth_token';
 
-  final GoogleSignIn _googleSignIn = GoogleSignIn(scopes: ['email', 'profile']);
+  static const _scopes = ['email', 'profile'];
+
+  /// On web the client ID comes from the backend (/api/auth/config), which
+  /// reads it from the server environment, so it is never built into the app.
+  /// The web plugin starts as soon as GoogleSignIn is created, so on web it is
+  /// created in init() once the ID is known. Mobile reads its client
+  /// configuration from the platform project files.
+  GoogleSignIn? _googleSignIn = kIsWeb ? null : GoogleSignIn(scopes: _scopes);
+
+  /// False when the server has no GOOGLE_CLIENT_ID (or could not be reached):
+  /// the sign-in screen then hides the Google button.
+  bool get googleSignInAvailable => _googleSignIn != null;
 
   bool _initialized = false;
   bool _signingIn = false;
@@ -123,7 +134,8 @@ class AuthService extends ChangeNotifier {
   /// Restore a stored session and start listening for Google sign-in events
   /// (the web "Sign in with Google" button reports through this stream).
   Future<void> init() async {
-    _googleSignIn.onCurrentUserChanged.listen((account) async {
+    if (kIsWeb) await _loadWebClientId();
+    _googleSignIn?.onCurrentUserChanged.listen((account) async {
       if (account != null && !isAuthenticated) {
         await _loginWithGoogleAccount(account);
       }
@@ -156,7 +168,7 @@ class AuthService extends ChangeNotifier {
     // Check it explicitly so a persisted/reused Google session still reaches
     // the backend allowlist check instead of silently staying on sign-in.
     if (!isAuthenticated) {
-      final currentUser = _googleSignIn.currentUser;
+      final currentUser = _googleSignIn?.currentUser;
       if (currentUser != null) {
         await _loginWithGoogleAccount(currentUser);
       }
@@ -166,7 +178,7 @@ class AuthService extends ChangeNotifier {
     // handles this via onCurrentUserChanged.
     if (!kIsWeb && !isAuthenticated) {
       try {
-        final account = await _googleSignIn.signInSilently();
+        final account = await _googleSignIn?.signInSilently();
         if (account != null && !isAuthenticated) {
           await _loginWithGoogleAccount(account);
         }
@@ -174,11 +186,28 @@ class AuthService extends ChangeNotifier {
     }
   }
 
+  Future<void> _loadWebClientId() async {
+    try {
+      final res = await http
+          .get(Uri.parse('${ApiService.baseUrl}/api/auth/config'))
+          .timeout(const Duration(seconds: 10));
+      if (res.statusCode != 200) return;
+      final id = (jsonDecode(res.body) as Map)['google_client_id'];
+      if (id is String && id.trim().isNotEmpty) {
+        _googleSignIn = GoogleSignIn(clientId: id.trim(), scopes: _scopes);
+      }
+    } catch (_) {}
+  }
+
   /// Programmatic sign-in for non-web platforms (web uses the rendered button).
   Future<void> signInWithGoogle() async {
     try {
       _error = null;
-      final account = await _googleSignIn.signIn();
+      final googleSignIn = _googleSignIn;
+      if (googleSignIn == null) {
+        throw Exception('Google sign-in is not configured on the server.');
+      }
+      final account = await googleSignIn.signIn();
       if (account != null) await _loginWithGoogleAccount(account);
     } catch (e) {
       _error = 'Sign-in failed: $e';
@@ -246,7 +275,7 @@ class AuthService extends ChangeNotifier {
           _accessDeniedMessage = AuthService.accessDeniedMessageFromResponse(res);
           await _clearSession();
           try {
-            await _googleSignIn.signOut();
+            await _googleSignIn?.signOut();
           } catch (_) {}
           return;
         }
@@ -306,7 +335,7 @@ class AuthService extends ChangeNotifier {
     _accessDeniedMessage = null;
     await _clearSession();
     try {
-      await _googleSignIn.signOut();
+      await _googleSignIn?.signOut();
     } catch (_) {}
     notifyListeners();
   }
