@@ -13,6 +13,14 @@ from app.services.rate_limit import rate_limit
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 
 
+@router.get("/config")
+async def auth_config():
+    """Public sign-in settings for the web app, read from the environment
+    (AWS: SSM /gbe/GOOGLE_CLIENT_ID; Fly: secret GOOGLE_CLIENT_ID).
+    google_client_id is null when Google sign-in is not configured."""
+    return {"google_client_id": auth_service.google_client_id() or None}
+
+
 @router.post(
     "/google",
     response_model=LoginResponse,
