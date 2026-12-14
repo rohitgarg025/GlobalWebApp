@@ -32,7 +32,7 @@ Run it on http://127.0.0.1:8765. With no settings it uses a local SQLite file, `
 .venv/bin/python3 -m uvicorn app.main_api:app --port 8765 --reload
 ```
 
-Converting DWG drawings (Quantity Takeoff, BBS, Drawing Register previews) needs LibreDWG's `dwg2dxf` on your PATH. The BBS module prefers [ODA File Converter](https://www.opendesign.com/guestfiles/oda_file_converter) (free, with `xvfb` for running it headless) and falls back to LibreDWG; the Docker image installs both. Everything else works without them, and `.dxf` files can always be uploaded. Settings are listed in `backend/.env.example`.
+Converting DWG drawings (Quantity Takeoff, Drawing Register previews) needs LibreDWG's `dwg2dxf` on your PATH; the Docker image installs it. Everything else works without it, and `.dxf` files can always be uploaded. The BBS module reads `.dxf` only. Settings are listed in `backend/.env.example`.
 
 **Web app** (Flutter 3.x)
 

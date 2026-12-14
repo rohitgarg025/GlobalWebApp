@@ -13,7 +13,7 @@ from app.db.models import (
     PmHindrance,
     PmCodeCounter,
     Drawing,
-    ProjectMember,
+    MprReport,
 )
 
 
@@ -133,6 +133,7 @@ def delete_project(db: Session, project_id: int) -> None:
         or db.query(PmActivity).filter_by(project_id=project_id).first()
         or db.query(PmHindrance).filter_by(project_id=project_id).first()
         or db.query(Drawing).filter_by(project_id=project_id).first()
+        or db.query(MprReport).filter_by(project_id=project_id).first()
     )
     if has_children:
         raise HTTPException(
@@ -140,6 +141,5 @@ def delete_project(db: Session, project_id: int) -> None:
             "Project has related data. Archive it instead of deleting.",
         )
     db.query(PmCodeCounter).filter_by(project_id=project_id).delete()
-    db.query(ProjectMember).filter_by(project_id=project_id).delete()
     db.delete(proj)
     db.commit()

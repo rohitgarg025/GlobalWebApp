@@ -72,11 +72,10 @@ _BACKEND_DIR = Path(__file__).resolve().parent.parent.parent
 BASELINE_REVISION = "0001"
 # Tables added by migrations after the baseline (created by those migrations, never create_all).
 _POST_BASELINE_TABLES = {
-    "bbs_consultants", "bbs_consultant_profiles", "bbs_project_settings", "bbs_drawings", "bbs_sheets",
-    "bbs_tasks", "bbs_members", "bbs_member_facts", "bbs_requirements", "bbs_runs", "bbs_bars",
-    "bbs_corrections", "bbs_llm_calls",
+    "bbs_jobs",  # 0010 (replaces the legacy bbs_jobs table of the baseline)
     "pm_progress_entries", "pm_schedule_revisions", "pm_revision_activities",
-    "project_members",
+    "mpr_reports",
+    "contract_jobs",  # 0011
 }
 
 
@@ -184,6 +183,8 @@ def _seed_roles() -> None:
         admin = db.query(AuthRole).filter(AuthRole.name == "admin").first()
         if not admin:
             db.add(AuthRole(name="admin", modules=json.dumps(ALL_MODULES), is_system=True))
+        else:
+            admin.modules = json.dumps(ALL_MODULES)
         db.commit()
     finally:
         db.close()

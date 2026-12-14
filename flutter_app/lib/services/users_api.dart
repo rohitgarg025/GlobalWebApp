@@ -71,7 +71,7 @@ const Map<String, String> kModuleLabels = {
   'drawing_register_delete': 'Drawing Register — delete drawings',
   'quantity_takeoff': 'Quantity Takeoff (AI)',
   'bbs': 'Bar Bending Schedule',
-  'bbs_approve': 'BBS — approve schedules',
+  'contract_extractor': 'Contract Management (AI)',
   'user_management': 'User Management',
 };
 

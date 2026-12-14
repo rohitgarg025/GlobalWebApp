@@ -4,9 +4,8 @@ Files are kept on disk under <root>/<drawing_id>/<rev_no>/<filename>; the newest
 current and older ones stay downloadable as superseded. DWG revisions get a PNG preview
 rendered in the background. Each revision is issued GFC or as an Advance Copy.
 
-Deleting is soft: the row is marked deleted and hidden everywhere, and its file stays, because
-BBS drawings keep a link to the register revision they were read from. Revision numbers are
-never reused; a deleted drawing's number gets a suffix so a new drawing can take it.
+Deleting is soft: the row is marked deleted and hidden everywhere, and its file stays, so the
+register's history survives. Revision numbers are never reused; a deleted drawing's number gets a suffix so a new drawing can take it.
 """
 from __future__ import annotations
 

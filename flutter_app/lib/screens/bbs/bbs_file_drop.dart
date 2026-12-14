@@ -5,7 +5,7 @@ import 'package:web/web.dart' as web;
 
 /// Files dragged from the desktop and dropped anywhere on the page (web only).
 ///
-/// Attach while the Drawings tab is showing; detach on dispose so other screens keep the
+/// Attach while the BBS screen is showing; detach on dispose so other screens keep the
 /// browser's default behaviour.
 class WindowFileDrop {
   final void Function(bool over) onHover;

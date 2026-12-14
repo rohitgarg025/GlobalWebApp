@@ -1,6 +1,193 @@
 [
   {
     "date": null,
+    "title": "BBS: drawings read in code first, with fewer Claude calls; DWG upload",
+    "area": "Bar Bending Schedule",
+    "summary": "Beam, slab, raft, footing and column sheets that follow a recognised layout are now read directly from the drawing instead of by Claude. Each row says where it came from, and anything the reader cannot settle is listed on Review Items. Results are not yet accurate enough to use without an engineer's check: against 17 site BBS, 2 are within 3 %.",
+    "sections": [
+      {
+        "heading": "What changed",
+        "points": [
+          "DWG files can be uploaded directly; they are converted on the server.",
+          "Paper-space layouts are read sheet by sheet, with title, drawing number, revision and date from each title block. If the same drawing is uploaded in two issues, only the later issue is used and Review Items names both.",
+          "Beam detail sheets, slab panels, raft meshes (including BITS-style one-face-per-sheet rafts and turned grids), mesh footings, column schedules and core details are read in code where the layout is recognised. Other sheets still go to Claude.",
+          "Storey heights for columns come from the floor-level table on the framing plans.",
+          "Bar sizes outside the standard list are never taken off; they are listed for review."
+        ]
+      },
+      {
+        "heading": "For admins",
+        "points": [
+          "The server image now builds LibreDWG 0.15.",
+          "Treat every BBS as a draft to be checked by an engineer. Check Review Items before using the totals."
+        ]
+      }
+    ]
+  },
+  {
+    "date": null,
+    "title": "Contract Management: key terms of a contract, work order or PO as Excel",
+    "area": "Contract Management",
+    "summary": "Upload a contract, work order or purchase order (PDF, Word or a phone photo) and get an Excel file of its 24 key terms, such as contract value, completion period, payment terms, retention, PBG, liquidated damages and basic rates, each with the sentence it was taken from and the page.",
+    "sections": [
+      {
+        "heading": "What you do",
+        "points": [
+          "Open Contract Management in the sidebar and upload the document. It works for any project; no project needs to be chosen.",
+          "Choose who reads it: Claude (fast; the document is sent to Anthropic's Claude API) or Private AI (stays on our own server).",
+          "When it finishes, the Excel file downloads by itself and you are asked whether the document is a Tender or a Potential project.",
+          "Your runs are listed in a table with a Type column. Sort by any column, or show only Tenders or only Potential projects. You can change the type from the table.",
+          "Check every row marked 'Please check' against the quote and page in the Excel file before you rely on it. The file opens in Files, Numbers or Excel on an iPhone."
+        ]
+      },
+      {
+        "heading": "For admins",
+        "points": [
+          "Give roles the 'Contract Management (AI)' module in User Management.",
+          "Claude uses the server's ANTHROPIC_API_KEY (the same key as BBS). Private AI needs CONTRACTS_RAG_URL set to the private AI server; until then it shows as not available."
+        ]
+      }
+    ]
+  },
+  {
+    "date": null,
+    "title": "BBS: continuous beams counted once, stirrups 'as per schedule' from the drawing's rule",
+    "area": "Bar Bending Schedule",
+    "summary": "Beams labelled on every span are now counted once per continuous beam, not once per label. Stirrups written 'As per Sch.' take the drawing's typical stirrup rule (e.g. @100 for 2D at supports, @200 elsewhere); if the drawing has no rule, IS 13920.",
+    "sections": [
+      {
+        "heading": "What changed",
+        "points": [
+          "Labels of one beam mark joined by continuous beam lines on the plan, with no other mark between them, are one beam. Counts are still listed on Review Items.",
+          "Stirrups without a spacing use the typical stirrup rule found on the drawing (source: drawing), else IS 13920 cl 6.3.5 (source: Indian Standard).",
+          "Small beam elevation sheets without a title (e.g. inverted beams B20[230X925]) go to the beam reader."
+        ]
+      }
+    ]
+  },
+  {
+    "date": null,
+    "title": "BBS: slabs counted from the panels, and every value shows its source",
+    "area": "Bar Bending Schedule",
+    "summary": "Slab steel drawn on a framing plan (one bar per panel with its spacing) is now counted from each panel's size, the way a billing engineer does it. Every row says where its numbers came from: the drawing first, then Indian Standards (IS 456, SP 34) where the drawing is silent, and an assumption only where neither gives the value.",
+    "sections": [
+      {
+        "heading": "What you do",
+        "points": [
+          "Upload the floor's framing plan with its slab steel; keep the Slab chip on.",
+          "In the Excel, rows coloured amber take a value from an Indian Standard, red from an assumption; the Basis column says which value. The Summary shows the steel by source.",
+          "Check the Review Items: slab types with no bars on the drawing (taken at IS 456 minimum steel), bars without a callout, and panels with no slab tag."
+        ]
+      },
+      {
+        "heading": "What changed",
+        "points": [
+          "Panels are found between beam lines; slab tags (S4 / 150) give each panel's type and thickness.",
+          "Bars: drawn lengths, cranks per SP 34, count = clear width / spacing + 1, alternate bars share the count; panels of the same type take that type's bars.",
+          "T/B meshes on sunk slabs, distribution bars at top under every top run, corner bars written as '3 NO. 16mm'.",
+          "Beam marks written with square brackets, e.g. B3[450X600], are read."
+        ]
+      }
+    ]
+  },
+  {
+    "date": null,
+    "title": "BBS: any member on the drawing, and a Coverage sheet",
+    "area": "Bar Bending Schedule",
+    "summary": "The BBS now also takes off members that have no dedicated reader: pit and retaining walls, staircases, tanks, lintels, dowels and any other detail with bars. A new Coverage sheet in the Excel lists every bar callout on the drawing and whether it was taken off, so nothing is lost silently.",
+    "sections": [
+      {
+        "heading": "What you do",
+        "points": [
+          "Keep the new 'Other members' chip on (it replaces 'Pits & walls').",
+          "After a run, open the Coverage sheet: each drawing sheet shows how many bar callouts it has and how many were taken off; the callouts not taken off are listed with the nearest detail title.",
+          "A member whose number is not written on the drawing or on a plan is taken as 1 and listed on Review Items: correct it there."
+        ]
+      },
+      {
+        "heading": "Good to know",
+        "points": [
+          "Bars are worked out from their shape (straight, L, U, crank, ring, link, hooked, spiral) and the dimensions on the drawing; a bar without the dimension it needs is listed, never guessed.",
+          "Reading every detail costs more Claude calls: a full foundation set is about $15-20 per run."
+        ]
+      }
+    ]
+  },
+  {
+    "date": null,
+    "title": "BBS: drop in DXF drawings, download the BBS in Excel, foundations included",
+    "area": "Bar Bending Schedule",
+    "summary": "The Bar Bending Schedule screen is now one step: add the floor's drawings as DXF, say which floor, and download the BBS in the site format. Claude reads the beam details, slab plans and column schedule; cut lengths, laps, ties and weights are worked out in code. Anything uncertain is listed on the workbook's Review Items sheet. Foundation drawings work too: raft mesh, lift pits, pedestals and coded extra zones, top and bottom extras, footings and pit/STP walls.",
+    "sections": [
+      {
+        "heading": "What you do",
+        "points": [
+          "Choose the project, then drop the DXF files on the page or click the box to pick them. Beam details, slab reinforcement, the framing plan and the column schedule can all go in one run.",
+          "Type the floor as it appears in the sheet titles (for example SEVENTH FLOOR) and the column storey (for example 6th floor, band 5TH TO 7TH FLOOR).",
+          "Pick Site practice (36d column laps, 46d beam laps, 550 mm confining zone, chairs) or IS code defaults, and the floor height.",
+          "Press Generate BBS. A large drawing takes several minutes; you can leave the page.",
+          "When it is done, see the total steel by element and press Download Excel. Check the Review Items sheet before issuing."
+        ]
+      },
+      {
+        "heading": "Foundations",
+        "points": [
+          "Drop in the raft plans (through mesh, bottom extra, top extra X/Y), the raft section and any footing or pit drawings. Leave Floor empty.",
+          "The raft mesh is cut from the raft outline on the plan: lift pits are left out and get their own mesh, bars get legs at the raft edge and are lapped every 12 m, grouped into parts as on site BBS sheets.",
+          "Extra-bar zones marked with a CODE letter are taken off from the plan and the CODE table; zones hatched as pedestals also get the bent pedestal bars.",
+          "Footing numbers come from the F-marks on the plan. If no footing detail drawing is uploaded, the footings are listed on Review Items instead of being guessed.",
+          "Site practice (Laps & ties: Site practice) uses the Sky Port BBS rules: 415 mm raft edge legs, 50d laps, pedestal bars Ld + 10d with Ld = 44d, and 3% extra steel on the Summary."
+        ]
+      },
+      {
+        "heading": "Good to know",
+        "points": [
+          "Only DXF files are read. Save DWG drawings as DXF in AutoCAD first.",
+          "Member numbers come from the mark labels on the framing plan. Confirm them against the drawing.",
+          "Reading log (zip) holds every image and answer Claude worked from, to trace any figure.",
+          "Earlier BBS drawings, members and corrections from the previous BBS screen are no longer kept."
+        ]
+      }
+    ]
+  },
+  {
+    "date": null,
+    "title": "Report Transformer: Monthly Progress Report (MPR)",
+    "area": "Report Transformer",
+    "summary": "A new report type builds the whole MPR in one go: pick the month, upload the Resource Reconciliation, Resource Requirement, Stock Report and SRN Report, confirm the project name read from the files, and get one workbook. It has a Summary page, this month's progress against last month's MPR, the Labour, Material Reconciliation, Theoretical Consumption and Bill Master sheets, and the month's Project Schedule progress and hindrances. Only Bill Master shows rates and amounts. Every MPR is kept and can be downloaded again.",
+    "sections": [
+      {
+        "heading": "What you do",
+        "points": [
+          "In Report Transformer, choose Monthly Progress Report (MPR). The month is set to last month; change it if needed.",
+          "Add the four files in their slots. The project name is read from the Resource Reconciliation: tick the box to confirm it. If the project is in the app, its Project Schedule, Hindrance Register and earlier MPRs are used; if not, the MPR is saved under that name. You can also choose a project in the app instead.",
+          "Tick the box confirming the Resource Reconciliation and Stock Report are exported as of the end of the month, then press Generate Report.",
+          "Earlier MPRs for the project are listed under the form, newest month first, each with a download button. MPRs saved before a project was added to the app are picked up once it is."
+        ]
+      },
+      {
+        "heading": "What's in the workbook",
+        "points": [
+          "Summary: labour lines not started, in progress and completed; material used over theoretical; SRNs and contractors billed this month; schedule and hindrance counts; and what needs attention.",
+          "Monthly Progress: DPR, SRN and material quantities up to last month, this month and cumulative, worked out from the project's previous MPR in the app. The first MPR of a project shows cumulative only.",
+          "Schedule Progress: activities from the Project Schedule with planned % by month end, actual % at the start and end of the month, and whether each is behind plan.",
+          "Hindrances: the month's entries from the Hindrance Register.",
+          "The Labour, Material Reconciliation, Theoretical Consumption and Bill Master sheets are the same as the separate reports."
+        ]
+      },
+      {
+        "heading": "Checks before it is made",
+        "points": [
+          "Each file must be the export its slot asks for. Swapped files are named in the message.",
+          "All four files must be for the same project, and the SRN Report must have bills dated in the chosen month and none after it.",
+          "If anything fails, no file is made and every problem is listed under its file.",
+          "Resource Reconciliation rows with no match in the Resource Requirement don't stop the report: they are listed on an extra Unmatched Rows sheet and shown as a warning."
+        ]
+      }
+    ]
+  },
+  {
+    "date": null,
     "title": "Drawing Register: GFC or Advance Copy, delete, and project search",
     "area": "Drawing Register",
     "summary": "Every upload is now marked GFC (good for construction) or Advance Copy, and the mark shows in the register, the drawing panel and the revision history. A wrong revision or a whole drawing can be deleted from the drawing panel. The project picker has a search box.",
