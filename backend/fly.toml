@@ -18,6 +18,7 @@ primary_region = 'bom'
   DB_PATH = '/data/app.db'
   TAKEOFF_DIR = '/data/takeoff'
   BBS_DIR = '/data/bbs'
+  GOOGLE_CLIENT_ID = '461360896920-r2vl55gpoveteufcg03casb59lss29on.apps.googleusercontent.com'
 
 [http_service]
   internal_port = 8000
