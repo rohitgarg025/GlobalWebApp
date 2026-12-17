@@ -1,5 +1,5 @@
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.db.database import get_db
@@ -104,6 +104,15 @@ def delete_project(
 class FloorCreate(BaseModel):
     name: str
     display_order: int | None = None
+    floor_height_m: float | None = Field(None, gt=0)
+    built_up_area_sqm: float | None = Field(None, gt=0)
+
+
+class FloorUpdate(BaseModel):
+    """Only the fields sent are changed; send null to clear height or area."""
+    name: str | None = None
+    floor_height_m: float | None = Field(None, gt=0)
+    built_up_area_sqm: float | None = Field(None, gt=0)
 
 
 class FloorReorder(BaseModel):
@@ -128,7 +137,23 @@ def create_floor(
 ):
     existing = floor_svc.list_floors(db, project_id)
     order = body.display_order if body.display_order is not None else len(existing)
-    return floor_svc.create_floor(db, project_id, body.name.strip(), order)
+    return floor_svc.create_floor(
+        db, project_id, body.name.strip(), order, body.floor_height_m, body.built_up_area_sqm
+    )
+
+
+@router.patch("/projects/floors/{floor_id}")
+def update_floor(
+    floor_id: int,
+    body: FloorUpdate,
+    db: Session = Depends(get_db),
+    user: AuthUser = Depends(get_current_user),
+):
+    floor = db.get(QsFloor, floor_id)
+    if floor is None:
+        raise HTTPException(404, "Floor not found")
+    access.check(db, user, floor.project_id, ADMIN)
+    return floor_svc.update_floor(db, floor_id, body.model_dump(exclude_unset=True))
 
 
 @router.delete("/projects/floors/{floor_id}", status_code=204)

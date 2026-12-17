@@ -240,24 +240,43 @@ class ProjectApi {
             .toList(),
       );
 
-  static Future<ProjectFloor> createFloor(int projectId, String name) => _post(
+  static Future<ProjectFloor> createFloor(int projectId, String name,
+          {double? floorHeightM, double? builtUpAreaSqm}) =>
+      _post(
         '/projects/$projectId/floors',
-        {'name': name},
+        {
+          'name': name,
+          'floor_height_m': ?floorHeightM,
+          'built_up_area_sqm': ?builtUpAreaSqm,
+        },
         (j) => ProjectFloor.fromJson(j as Map<String, dynamic>),
         successCode: 201,
+      );
+
+  /// Updates name, height and area together; a null height or area clears it.
+  static Future<ProjectFloor> updateFloor(int floorId,
+          {required String name, double? floorHeightM, double? builtUpAreaSqm}) =>
+      _patch(
+        '/projects/floors/$floorId',
+        {
+          'name': name,
+          'floor_height_m': floorHeightM,
+          'built_up_area_sqm': builtUpAreaSqm,
+        },
+        (j) => ProjectFloor.fromJson(j as Map<String, dynamic>),
       );
 
   static Future<void> deleteFloor(int floorId) => _delete('/projects/floors/$floorId');
 
   static Future<List<ProjectFloor>> reorderFloors(
           int projectId, List<int> floorIds) =>
-      _post(
+      _patch(
         '/projects/$projectId/floors/reorder',
         {'floor_ids': floorIds},
         (j) => (j as List)
             .map((e) => ProjectFloor.fromJson(e as Map<String, dynamic>))
             .toList(),
-        successCode: 200,
+        put: true,
       );
 }
 
@@ -267,16 +286,26 @@ class ProjectFloor {
   final String name;
   final int displayOrder;
 
+  /// Floor-to-floor height in metres.
+  final double? floorHeightM;
+
+  /// Built-up area in square metres.
+  final double? builtUpAreaSqm;
+
   const ProjectFloor(
       {required this.id,
       required this.projectId,
       required this.name,
-      required this.displayOrder});
+      required this.displayOrder,
+      this.floorHeightM,
+      this.builtUpAreaSqm});
 
   factory ProjectFloor.fromJson(Map<String, dynamic> j) => ProjectFloor(
         id: j['id'] as int,
         projectId: j['project_id'] as int,
         name: j['name'] as String,
         displayOrder: j['display_order'] as int? ?? 0,
+        floorHeightM: (j['floor_height_m'] as num?)?.toDouble(),
+        builtUpAreaSqm: (j['built_up_area_sqm'] as num?)?.toDouble(),
       );
 }

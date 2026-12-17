@@ -1,6 +1,31 @@
 [
   {
     "date": null,
+    "title": "Floors: delete works again, and each floor stores its height and built-up area",
+    "area": "Project Master",
+    "summary": "In Manage Floors, the delete button was hidden under a drag handle on computers, so floors could not be removed. That is fixed. Each floor can now also store its floor-to-floor height and built-up area.",
+    "sections": [
+      {
+        "heading": "What changed",
+        "points": [
+          "The drag handle is now only on the left of each floor. Edit, move up, move down and delete sit on the right, and nothing covers them.",
+          "Removing a floor asks you to confirm first.",
+          "The up and down arrows now save the new order. Before, the list went back to its old order.",
+          "When adding a floor you can enter its floor-to-floor height (metres) and built-up area (square metres). Both are optional.",
+          "Each floor shows its height and area under its name. The pencil button changes a floor's name, height or area."
+        ]
+      },
+      {
+        "heading": "For admins",
+        "points": [
+          "Only project admins can add, edit, reorder or remove floors, as before.",
+          "Database change: two optional columns on floors. They are added automatically when the backend starts; existing floors keep working with the values empty."
+        ]
+      }
+    ]
+  },
+  {
+    "date": null,
     "title": "Hindrance Register: all your projects at once, and works on phones",
     "area": "Hindrance Register",
     "summary": "The register now opens on every hindrance from every active project you are a member of, instead of an empty screen asking for a project. It also adapts to phone screens, so it can be used from an iPhone browser on site.",

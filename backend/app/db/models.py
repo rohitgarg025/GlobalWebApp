@@ -71,6 +71,8 @@ class QsFloor(Base):
     project_id = Column(Integer, ForeignKey("projects.id"), nullable=False)
     name = Column(String, nullable=False)  # e.g. B2, B1, GF, FF, RF
     display_order = Column(Integer, nullable=False, default=0)
+    floor_height_m = Column(Float)  # floor-to-floor height, metres
+    built_up_area_sqm = Column(Float)  # built-up area, square metres
     __table_args__ = (UniqueConstraint("project_id", "name"),)
 
 
