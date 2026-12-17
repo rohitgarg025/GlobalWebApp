@@ -152,6 +152,68 @@ class ProjectRoleTests(unittest.TestCase):
         res = self.client.delete("/api/hindrance-register/hindrances/21", headers=self.h(3))
         self.assertEqual(self.denied(res)["code"], "PROJECT_ACCESS_DENIED")
 
+    # hindrances across all projects ------------------------------------------------
+
+    ALL = "/api/hindrance-register/hindrances"
+
+    def test_all_projects_list_covers_only_member_projects_with_role(self):
+        res = self.client.get(self.ALL, headers=self.h(4))
+        self.assertEqual(res.status_code, 200, res.text)
+        body = res.json()
+        self.assertEqual({(i["id"], i["project_name"], i["my_role"]) for i in body["items"]},
+                         {(11, "Tower A", "editor"), (12, "Tower A", "editor"), (21, "Mall B", "viewer")})
+        self.assertEqual(body["total"], 3)
+        ids = [i["id"] for i in self.client.get(self.ALL, headers=self.h(3)).json()["items"]]
+        self.assertEqual(sorted(ids), [11, 12])
+
+    def test_all_projects_list_for_admin_and_newcomer(self):
+        items = self.client.get(self.ALL, headers=self.h(1)).json()["items"]
+        self.assertEqual({(i["id"], i["my_role"]) for i in items}, {(11, "owner"), (12, "owner"), (21, "owner")})
+        body = self.client.get(self.ALL, headers=self.h(2)).json()
+        self.assertEqual((body["items"], body["total"]), ([], 0))
+
+    def test_all_projects_list_ignores_projects_the_user_cannot_see(self):
+        res = self.client.get(f"{self.ALL}?project_ids={P2}", headers=self.h(3))
+        self.assertEqual(res.status_code, 200, res.text)
+        self.assertEqual(res.json()["items"], [])
+        items = self.client.get(f"{self.ALL}?project_ids={P2}", headers=self.h(4)).json()["items"]
+        self.assertEqual([i["id"] for i in items], [21])
+
+    def test_all_projects_list_filters_and_sorts_open_first(self):
+        with self.Session() as s:
+            s.get(PmHindrance, 12).status = "closed"
+            s.add(PmHindrance(id=13, project_id=P1, raised_on=date(2026, 12, 5), type="drawing",
+                              description="slab drawing awaited", status="open"))
+            s.commit()
+        body = self.client.get(self.ALL, headers=self.h(1)).json()
+        self.assertEqual([i["id"] for i in body["items"]], [13, 21, 11, 12])
+        self.assertEqual(body["counts"], {"open": 3, "closed": 1})
+        body = self.client.get(f"{self.ALL}?status=closed", headers=self.h(1)).json()
+        self.assertEqual(([i["id"] for i in body["items"]], body["counts"]["open"]), ([12], 3))
+        items = self.client.get(f"{self.ALL}?type=drawing", headers=self.h(1)).json()["items"]
+        self.assertEqual([i["id"] for i in items], [13])
+        items = self.client.get(f"{self.ALL}?q=mall", headers=self.h(1)).json()["items"]
+        self.assertEqual([i["id"] for i in items], [21])
+        items = self.client.get(f"{self.ALL}?from=2026-12-02", headers=self.h(1)).json()["items"]
+        self.assertEqual([i["id"] for i in items], [13])
+        body = self.client.get(f"{self.ALL}?page=2&page_size=3", headers=self.h(1)).json()
+        self.assertEqual(([i["id"] for i in body["items"]], body["total"]), ([12], 4))
+
+    def test_all_projects_list_skips_archived_projects(self):
+        with self.Session() as s:
+            s.get(Project, P2).status = "archived"
+            s.commit()
+        items = self.client.get(self.ALL, headers=self.h(1)).json()["items"]
+        self.assertNotIn(21, [i["id"] for i in items])
+
+    def test_all_projects_list_needs_the_module(self):
+        res = self.client.get(self.ALL, headers=self.h(7))
+        self.assertEqual(res.status_code, 403)
+
+    def test_bad_project_ids_are_rejected(self):
+        res = self.client.get(f"{self.ALL}?project_ids=abc", headers=self.h(1))
+        self.assertEqual(res.status_code, 422)
+
     def test_module_is_still_required(self):
         # user 7 is an editor on P1, but their global role lacks the hindrance module
         res = self.client.get(f"/api/hindrance-register/projects/{P1}/hindrances", headers=self.h(7))
