@@ -85,6 +85,7 @@ _POST_BASELINE_TABLES = {
 _POST_BASELINE_COLUMNS = {
     "drawings": {"deleted_at", "deleted_by"},  # 0008
     "drawing_revisions": {"issue_type", "deleted_at", "deleted_by"},  # 0008
+    "qs_floors": {"floor_height_m", "built_up_area_sqm"},  # 0013
 }
 
 

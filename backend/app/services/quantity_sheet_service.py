@@ -47,13 +47,53 @@ def list_floors(db: Session, project_id: int) -> list[dict]:
     return [_floor_to_dict(r) for r in rows]
 
 
-def create_floor(db: Session, project_id: int, name: str, display_order: int) -> dict:
+def create_floor(
+    db: Session,
+    project_id: int,
+    name: str,
+    display_order: int,
+    floor_height_m: float | None = None,
+    built_up_area_sqm: float | None = None,
+) -> dict:
     _get_project(db, project_id)
+    if not name:
+        raise HTTPException(400, "Floor name is required")
     existing = db.query(QsFloor).filter_by(project_id=project_id, name=name).first()
     if existing:
         raise HTTPException(400, f"Floor '{name}' already exists in this project")
-    floor = QsFloor(project_id=project_id, name=name, display_order=display_order)
+    floor = QsFloor(
+        project_id=project_id,
+        name=name,
+        display_order=display_order,
+        floor_height_m=floor_height_m,
+        built_up_area_sqm=built_up_area_sqm,
+    )
     db.add(floor)
+    db.commit()
+    db.refresh(floor)
+    return _floor_to_dict(floor)
+
+
+def update_floor(db: Session, floor_id: int, changes: dict) -> dict:
+    """Apply the given fields (name, floor_height_m, built_up_area_sqm); None clears a number."""
+    floor = db.query(QsFloor).filter_by(id=floor_id).first()
+    if not floor:
+        raise HTTPException(404, "Floor not found")
+    if "name" in changes:
+        name = (changes["name"] or "").strip()
+        if not name:
+            raise HTTPException(400, "Floor name is required")
+        clash = (
+            db.query(QsFloor)
+            .filter(QsFloor.project_id == floor.project_id, QsFloor.name == name, QsFloor.id != floor.id)
+            .first()
+        )
+        if clash:
+            raise HTTPException(400, f"Floor '{name}' already exists in this project")
+        floor.name = name
+    for key in ("floor_height_m", "built_up_area_sqm"):
+        if key in changes:
+            setattr(floor, key, changes[key])
     db.commit()
     db.refresh(floor)
     return _floor_to_dict(floor)
@@ -85,7 +125,14 @@ def reorder_floors(db: Session, project_id: int, floor_ids: list[int]) -> list[d
 
 
 def _floor_to_dict(f: QsFloor) -> dict:
-    return {"id": f.id, "project_id": f.project_id, "name": f.name, "display_order": f.display_order}
+    return {
+        "id": f.id,
+        "project_id": f.project_id,
+        "name": f.name,
+        "display_order": f.display_order,
+        "floor_height_m": f.floor_height_m,
+        "built_up_area_sqm": f.built_up_area_sqm,
+    }
 
 
 # ─── Activities ───────────────────────────────────────────────────────────────

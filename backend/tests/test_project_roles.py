@@ -165,6 +165,25 @@ class ProjectRoleTests(unittest.TestCase):
         res = self.client.post(f"/api/projects/{P1}/floors", json=body, headers=self.h(5))
         self.assertEqual(res.status_code, 201, res.text)
 
+    def test_floor_height_and_area(self):
+        body = {"name": "1F", "floor_height_m": 3.15, "built_up_area_sqm": 1250}
+        res = self.client.post(f"/api/projects/{P1}/floors", json=body, headers=self.h(5))
+        self.assertEqual(res.status_code, 201, res.text)
+        floor = res.json()
+        self.assertEqual(floor["floor_height_m"], 3.15)
+        self.assertEqual(floor["built_up_area_sqm"], 1250)
+        url = f"/api/projects/floors/{floor['id']}"
+        # editors may not change floors
+        self.denied(self.client.patch(url, json={"floor_height_m": 3.3}, headers=self.h(4)))
+        res = self.client.patch(url, json={"floor_height_m": 3.3, "built_up_area_sqm": None},
+                                headers=self.h(5))
+        self.assertEqual(res.status_code, 200, res.text)
+        self.assertEqual(res.json()["floor_height_m"], 3.3)
+        self.assertIsNone(res.json()["built_up_area_sqm"])
+        self.assertEqual(res.json()["name"], "1F")
+        res = self.client.patch(url, json={"floor_height_m": -1}, headers=self.h(5))
+        self.assertEqual(res.status_code, 422)
+
     # members ---------------------------------------------------------------------
 
     def test_any_member_lists_members_owners_first(self):

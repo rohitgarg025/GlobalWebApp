@@ -487,6 +487,21 @@ class _ProjectDialogState extends State<_ProjectDialog> {
 
 // ─── Floors dialog ───────────────────────────────────────────────────────────
 
+/// Parses an optional positive number; empty text is null.
+double? _parseOptionalNumber(String text) {
+  final t = text.trim().replaceAll(',', '');
+  if (t.isEmpty) return null;
+  final v = double.tryParse(t);
+  return (v == null || v <= 0) ? double.nan : v;
+}
+
+String _formatNumber(double v) {
+  if (v == v.roundToDouble()) return v.toStringAsFixed(0);
+  return v.toStringAsFixed(2).replaceFirst(RegExp(r'0+$'), '');
+}
+
+final _numberInput = [FilteringTextInputFormatter.allow(RegExp(r'[0-9.,]'))];
+
 class _FloorsDialog extends StatefulWidget {
   final Project project;
   const _FloorsDialog({required this.project});
@@ -500,6 +515,8 @@ class _FloorsDialogState extends State<_FloorsDialog> {
   bool _loading = true;
   String? _error;
   final _addCtrl = TextEditingController();
+  final _heightCtrl = TextEditingController();
+  final _areaCtrl = TextEditingController();
   bool _adding = false;
 
   @override
@@ -511,7 +528,18 @@ class _FloorsDialogState extends State<_FloorsDialog> {
   @override
   void dispose() {
     _addCtrl.dispose();
+    _heightCtrl.dispose();
+    _areaCtrl.dispose();
     super.dispose();
+  }
+
+  void _showError(Object e) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+          content: Text(e.toString().replaceFirst('Exception: ', '')),
+          backgroundColor: _kError),
+    );
   }
 
   Future<void> _load() async {
@@ -532,53 +560,80 @@ class _FloorsDialogState extends State<_FloorsDialog> {
   Future<void> _addFloor() async {
     final name = _addCtrl.text.trim();
     if (name.isEmpty) return;
+    final height = _parseOptionalNumber(_heightCtrl.text);
+    final area = _parseOptionalNumber(_areaCtrl.text);
+    if ((height?.isNaN ?? false) || (area?.isNaN ?? false)) {
+      _showError('Height and area must be positive numbers.');
+      return;
+    }
     setState(() => _adding = true);
     try {
-      await ProjectApi.createFloor(widget.project.id, name);
+      await ProjectApi.createFloor(widget.project.id, name,
+          floorHeightM: height, builtUpAreaSqm: area);
       _addCtrl.clear();
+      _heightCtrl.clear();
+      _areaCtrl.clear();
       await _load();
     } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-              content: Text(e.toString().replaceFirst('Exception: ', '')),
-              backgroundColor: _kError),
-        );
-      }
+      _showError(e);
     } finally {
       if (mounted) setState(() => _adding = false);
     }
   }
 
+  Future<void> _editFloor(ProjectFloor f) async {
+    final updated = await showDialog<ProjectFloor>(
+      context: context,
+      builder: (_) => _EditFloorDialog(floor: f),
+    );
+    if (updated != null && mounted) {
+      setState(() => _floors = [for (final x in _floors) x.id == updated.id ? updated : x]);
+    }
+  }
+
   Future<void> _deleteFloor(ProjectFloor f) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('Remove floor ${f.name}?'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            style: TextButton.styleFrom(foregroundColor: _kError),
+            child: const Text('Remove'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true) return;
     try {
       await ProjectApi.deleteFloor(f.id);
       await _load();
     } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-              content: Text(e.toString().replaceFirst('Exception: ', '')),
-              backgroundColor: _kError),
-        );
-      }
+      _showError(e);
     }
   }
 
-  Future<void> _move(int index, int direction) async {
+  Future<void> _saveOrder(List<ProjectFloor> reordered) async {
+    setState(() => _floors = reordered);
+    try {
+      await ProjectApi.reorderFloors(
+          widget.project.id, reordered.map((f) => f.id).toList());
+    } catch (e) {
+      _showError(e);
+      await _load();
+    }
+  }
+
+  void _move(int index, int direction) {
     final newIndex = index + direction;
     if (newIndex < 0 || newIndex >= _floors.length) return;
     final reordered = List<ProjectFloor>.from(_floors);
     final tmp = reordered[index];
     reordered[index] = reordered[newIndex];
     reordered[newIndex] = tmp;
-    setState(() => _floors = reordered);
-    try {
-      await ProjectApi.reorderFloors(
-          widget.project.id, reordered.map((f) => f.id).toList());
-    } catch (_) {
-      await _load();
-    }
+    _saveOrder(reordered);
   }
 
   @override
@@ -595,7 +650,7 @@ class _FloorsDialogState extends State<_FloorsDialog> {
         ],
       ),
       content: SizedBox(
-        width: 380,
+        width: 560,
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -618,18 +673,18 @@ class _FloorsDialogState extends State<_FloorsDialog> {
               )
             else
               ConstrainedBox(
-                constraints: const BoxConstraints(maxHeight: 280),
+                constraints: const BoxConstraints(maxHeight: 320),
                 child: ReorderableListView.builder(
                   shrinkWrap: true,
+                  // The row draws its own drag handle on the left. The default handles
+                  // sit on the right on desktop and cover the row's buttons.
+                  buildDefaultDragHandles: false,
                   itemCount: _floors.length,
-                  onReorder: (oldIndex, newIndex) {
-                    if (newIndex > oldIndex) newIndex--;
+                  onReorderItem: (oldIndex, newIndex) {
                     final reordered = List<ProjectFloor>.from(_floors);
                     final item = reordered.removeAt(oldIndex);
                     reordered.insert(newIndex, item);
-                    setState(() => _floors = reordered);
-                    ProjectApi.reorderFloors(
-                        widget.project.id, reordered.map((f) => f.id).toList());
+                    _saveOrder(reordered);
                   },
                   itemBuilder: (ctx, i) {
                     final f = _floors[i];
@@ -640,6 +695,7 @@ class _FloorsDialogState extends State<_FloorsDialog> {
                       total: _floors.length,
                       onMoveUp: () => _move(i, -1),
                       onMoveDown: () => _move(i, 1),
+                      onEdit: () => _editFloor(f),
                       onDelete: () => _deleteFloor(f),
                     );
                   },
@@ -648,13 +704,15 @@ class _FloorsDialogState extends State<_FloorsDialog> {
             const Divider(height: 24),
             // Add floor row
             Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Expanded(
+                  flex: 3,
                   child: TextField(
                     controller: _addCtrl,
-                    autofocus: false,
                     decoration: const InputDecoration(
-                      hintText: 'Floor name (e.g. B2, GF, 1F, Terrace)',
+                      labelText: 'Floor name',
+                      hintText: 'e.g. B2, GF, 1F, Terrace',
                       border: OutlineInputBorder(),
                       isDense: true,
                     ),
@@ -663,11 +721,43 @@ class _FloorsDialogState extends State<_FloorsDialog> {
                   ),
                 ),
                 const SizedBox(width: 8),
+                Expanded(
+                  flex: 2,
+                  child: TextField(
+                    controller: _heightCtrl,
+                    keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                    inputFormatters: _numberInput,
+                    decoration: const InputDecoration(
+                      labelText: 'Height',
+                      suffixText: 'm',
+                      border: OutlineInputBorder(),
+                      isDense: true,
+                    ),
+                    onSubmitted: (_) => _addFloor(),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  flex: 2,
+                  child: TextField(
+                    controller: _areaCtrl,
+                    keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                    inputFormatters: _numberInput,
+                    decoration: const InputDecoration(
+                      labelText: 'Built-up area',
+                      suffixText: 'sq m',
+                      border: OutlineInputBorder(),
+                      isDense: true,
+                    ),
+                    onSubmitted: (_) => _addFloor(),
+                  ),
+                ),
+                const SizedBox(width: 8),
                 ElevatedButton(
                   style: ElevatedButton.styleFrom(
                     backgroundColor: _kBrand,
                     foregroundColor: Colors.white,
-                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
                     shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
                   ),
                   onPressed: _adding ? null : _addFloor,
@@ -680,6 +770,9 @@ class _FloorsDialogState extends State<_FloorsDialog> {
                 ),
               ],
             ),
+            const SizedBox(height: 6),
+            Text('Height is floor-to-floor. Both are optional and can be edited later.',
+                style: TextStyle(color: Colors.grey.shade500, fontSize: 11)),
           ],
         ),
       ),
@@ -692,12 +785,129 @@ class _FloorsDialogState extends State<_FloorsDialog> {
   }
 }
 
+class _EditFloorDialog extends StatefulWidget {
+  final ProjectFloor floor;
+  const _EditFloorDialog({required this.floor});
+
+  @override
+  State<_EditFloorDialog> createState() => _EditFloorDialogState();
+}
+
+class _EditFloorDialogState extends State<_EditFloorDialog> {
+  late final _nameCtrl = TextEditingController(text: widget.floor.name);
+  late final _heightCtrl = TextEditingController(
+      text: widget.floor.floorHeightM == null ? '' : _formatNumber(widget.floor.floorHeightM!));
+  late final _areaCtrl = TextEditingController(
+      text: widget.floor.builtUpAreaSqm == null ? '' : _formatNumber(widget.floor.builtUpAreaSqm!));
+  bool _saving = false;
+  String? _error;
+
+  @override
+  void dispose() {
+    _nameCtrl.dispose();
+    _heightCtrl.dispose();
+    _areaCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _save() async {
+    final name = _nameCtrl.text.trim();
+    final height = _parseOptionalNumber(_heightCtrl.text);
+    final area = _parseOptionalNumber(_areaCtrl.text);
+    if (name.isEmpty) {
+      setState(() => _error = 'Floor name is required.');
+      return;
+    }
+    if ((height?.isNaN ?? false) || (area?.isNaN ?? false)) {
+      setState(() => _error = 'Height and area must be positive numbers.');
+      return;
+    }
+    setState(() {
+      _saving = true;
+      _error = null;
+    });
+    try {
+      final updated = await ProjectApi.updateFloor(widget.floor.id,
+          name: name, floorHeightM: height, builtUpAreaSqm: area);
+      if (mounted) Navigator.pop(context, updated);
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _saving = false;
+          _error = e.toString().replaceFirst('Exception: ', '');
+        });
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: Text('Edit floor ${widget.floor.name}', style: const TextStyle(fontSize: 16)),
+      content: SizedBox(
+        width: 340,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (_error != null)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: Text(_error!, style: const TextStyle(color: _kError, fontSize: 13)),
+              ),
+            TextField(
+              controller: _nameCtrl,
+              autofocus: true,
+              inputFormatters: [LengthLimitingTextInputFormatter(30)],
+              decoration: const InputDecoration(
+                  labelText: 'Floor name', border: OutlineInputBorder(), isDense: true),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _heightCtrl,
+              keyboardType: const TextInputType.numberWithOptions(decimal: true),
+              inputFormatters: _numberInput,
+              decoration: const InputDecoration(
+                  labelText: 'Floor-to-floor height',
+                  suffixText: 'm',
+                  border: OutlineInputBorder(),
+                  isDense: true),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _areaCtrl,
+              keyboardType: const TextInputType.numberWithOptions(decimal: true),
+              inputFormatters: _numberInput,
+              decoration: const InputDecoration(
+                  labelText: 'Built-up area',
+                  suffixText: 'sq m',
+                  border: OutlineInputBorder(),
+                  isDense: true),
+              onSubmitted: (_) => _save(),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+        TextButton(
+          onPressed: _saving ? null : _save,
+          child: _saving
+              ? const SizedBox(
+                  width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2))
+              : const Text('Save'),
+        ),
+      ],
+    );
+  }
+}
+
 class _FloorRow extends StatelessWidget {
   final ProjectFloor floor;
   final int index;
   final int total;
   final VoidCallback onMoveUp;
   final VoidCallback onMoveDown;
+  final VoidCallback onEdit;
   final VoidCallback onDelete;
 
   const _FloorRow({
@@ -707,11 +917,16 @@ class _FloorRow extends StatelessWidget {
     required this.total,
     required this.onMoveUp,
     required this.onMoveDown,
+    required this.onEdit,
     required this.onDelete,
   });
 
   @override
   Widget build(BuildContext context) {
+    final details = [
+      if (floor.floorHeightM != null) 'Height ${_formatNumber(floor.floorHeightM!)} m',
+      if (floor.builtUpAreaSqm != null) 'BUA ${_formatNumber(floor.builtUpAreaSqm!)} sq m',
+    ].join('  ·  ');
     return Container(
       margin: const EdgeInsets.symmetric(vertical: 2),
       decoration: BoxDecoration(
@@ -721,23 +936,44 @@ class _FloorRow extends StatelessWidget {
       ),
       child: Row(
         children: [
-          const Padding(
-            padding: EdgeInsets.only(left: 8),
-            child: Icon(Icons.drag_handle, size: 18, color: Colors.grey),
+          ReorderableDragStartListener(
+            index: index,
+            child: const MouseRegion(
+              cursor: SystemMouseCursors.grab,
+              child: Padding(
+                padding: EdgeInsets.symmetric(horizontal: 8, vertical: 10),
+                child: Icon(Icons.drag_handle, size: 18, color: Colors.grey),
+              ),
+            ),
           ),
-          const SizedBox(width: 8),
           Expanded(
             child: Padding(
-              padding: const EdgeInsets.symmetric(vertical: 10),
-              child: Text(floor.name,
-                  style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w500)),
+              padding: const EdgeInsets.symmetric(vertical: 8),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(floor.name,
+                      style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w500)),
+                  const SizedBox(height: 2),
+                  Text(details.isEmpty ? 'No height or area yet' : details,
+                      style: TextStyle(fontSize: 11, color: Colors.grey.shade600)),
+                ],
+              ),
             ),
+          ),
+          IconButton(
+            icon: const Icon(Icons.edit_outlined, size: 16),
+            onPressed: onEdit,
+            tooltip: 'Edit floor',
+            padding: const EdgeInsets.all(6),
+            constraints: const BoxConstraints(),
+            color: Colors.grey.shade700,
           ),
           IconButton(
             icon: const Icon(Icons.keyboard_arrow_up, size: 18),
             onPressed: index == 0 ? null : onMoveUp,
             tooltip: 'Move up',
-            padding: const EdgeInsets.all(4),
+            padding: const EdgeInsets.all(6),
             constraints: const BoxConstraints(),
             color: Colors.grey.shade600,
           ),
@@ -745,7 +981,7 @@ class _FloorRow extends StatelessWidget {
             icon: const Icon(Icons.keyboard_arrow_down, size: 18),
             onPressed: index == total - 1 ? null : onMoveDown,
             tooltip: 'Move down',
-            padding: const EdgeInsets.all(4),
+            padding: const EdgeInsets.all(6),
             constraints: const BoxConstraints(),
             color: Colors.grey.shade600,
           ),
@@ -753,7 +989,7 @@ class _FloorRow extends StatelessWidget {
             icon: const Icon(Icons.delete_outline, size: 16),
             onPressed: onDelete,
             tooltip: 'Remove floor',
-            padding: const EdgeInsets.all(4),
+            padding: const EdgeInsets.all(6),
             constraints: const BoxConstraints(),
             color: _kError,
           ),
@@ -857,3 +1093,4 @@ class _ArchiveToggle extends StatelessWidget {
     );
   }
 }
+
