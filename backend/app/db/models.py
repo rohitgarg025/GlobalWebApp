@@ -350,3 +350,41 @@ class ContractJob(Base):
     created_by = Column(String, index=True)
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
+# ─── Quarterly plan (planned vs achieved quantities per project, per FY quarter) ───────
+
+class QpPlan(Base):
+    """A project's plan for one quarter of an Indian financial year (Apr–Mar).
+    fy_year is the year the FY starts in: 2026 = FY 2026-27; quarter 1 = Apr–Jun ... 4 = Jan–Mar."""
+    __tablename__ = "qp_plans"
+    id = Column(Integer, primary_key=True)
+    project_id = Column(Integer, ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True)
+    fy_year = Column(Integer, nullable=False)
+    quarter = Column(Integer, nullable=False)
+    created_by = Column(String)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    __table_args__ = (UniqueConstraint("project_id", "fy_year", "quarter"),)
+
+
+class QpPlanMonth(Base):
+    """One month of a quarterly plan, with the remarks of its Plan and Achieve rows."""
+    __tablename__ = "qp_plan_months"
+    id = Column(Integer, primary_key=True)
+    plan_id = Column(Integer, ForeignKey("qp_plans.id", ondelete="CASCADE"), nullable=False, index=True)
+    month = Column(String, nullable=False)  # YYYY-MM
+    plan_remarks = Column(Text)
+    achieve_remarks = Column(Text)
+    __table_args__ = (UniqueConstraint("plan_id", "month"),)
+
+
+class QpPlanValue(Base):
+    """Planned and achieved quantity of one work item in one month (item keys: quarterly_plan_service.ITEMS)."""
+    __tablename__ = "qp_plan_values"
+    id = Column(Integer, primary_key=True)
+    plan_month_id = Column(Integer, ForeignKey("qp_plan_months.id", ondelete="CASCADE"), nullable=False, index=True)
+    item_key = Column(String, nullable=False)
+    planned_qty = Column(Float)
+    achieved_qty = Column(Float)
+    __table_args__ = (UniqueConstraint("plan_month_id", "item_key"),)

@@ -6,6 +6,7 @@ import secrets
 from datetime import datetime, timedelta, timezone
 
 import jwt
+import requests
 from google.auth import exceptions as google_auth_exceptions
 from google.auth.transport import requests as google_requests
 from google.oauth2 import id_token as google_id_token
@@ -104,6 +105,33 @@ def auth_secret_key() -> str:
     return _FALLBACK_SECRET
 
 
+GOOGLE_TIMEOUT_SECONDS = 5
+
+
+class _IPv4Adapter(requests.adapters.HTTPAdapter):
+    """Connects over IPv4 only: binding to an IPv4 address makes IPv6 attempts fail at once."""
+
+    def init_poolmanager(self, *args, **kwargs):
+        super().init_poolmanager(*args, source_address=("0.0.0.0", 0), **kwargs)
+
+
+class _GoogleRequest(google_requests.Request):
+    """Google transport that tries IPv4 first, with a short timeout.
+
+    Python tries addresses one by one, so on a network with broken IPv6 the default transport
+    waits minutes before reaching a working IPv4 address. If IPv4 fails, the default is used."""
+
+    def __call__(self, url, method="GET", body=None, headers=None,
+                 timeout=GOOGLE_TIMEOUT_SECONDS, **kwargs):
+        with requests.Session() as session:
+            session.mount("https://", _IPv4Adapter())
+            try:
+                return google_requests.Request(session)(url, method, body, headers, timeout, **kwargs)
+            except google_auth_exceptions.TransportError:
+                pass
+        return super().__call__(url, method, body, headers, timeout, **kwargs)
+
+
 def verify_google_token(id_token_str: str) -> dict:
     """Verify a Google ID token and return {email, name, picture}."""
     client_id = google_client_id()
@@ -111,8 +139,11 @@ def verify_google_token(id_token_str: str) -> dict:
         raise AuthError("Server is missing GOOGLE_CLIENT_ID configuration.")
     try:
         info = google_id_token.verify_oauth2_token(
-            id_token_str, google_requests.Request(), audience=client_id
+            id_token_str, _GoogleRequest(), audience=client_id
         )
+    except google_auth_exceptions.TransportError as e:
+        logging.getLogger(__name__).warning("Could not fetch Google's certificates: %s", e)
+        raise AuthError("Could not reach Google to verify the sign-in. Please try again.")
     except (ValueError, google_auth_exceptions.GoogleAuthError) as e:
         raise AuthError(f"Invalid Google token: {e}")
     email = (info.get("email") or "").lower()
