@@ -1,0 +1,282 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hindrance register revamp</title>
+<meta name="claude:search" content="A product design proposal for revamping a construction hindrance register so it works on iPhone and web. It compares three layout options with side-by-side web and phone mock-ups, and specifies an all-projects default view. Similar to a design review doc or UX options memo.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#0c1420);--ink:light-dark(#101820,#e8eef5);--mute:light-dark(#5b6675,#9aa7b6);--line:light-dark(#e3e8ee,#223043);--brand:#0066cc;--soft:light-dark(#eef5fd,#10243b);--card:light-dark(#fff,#111c2a);--open:#e8590c;--prog:#0066cc;--done:#2b8a3e}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+.band{padding-block:clamp(28px,4vw,56px);padding-left:max(5vw,16px);padding-right:max(5vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+h1{font-size:clamp(32px,5vw,48px);line-height:1.05;margin:0 0 14px;font-weight:800;letter-spacing:-.02em}
+h2{font-size:clamp(24px,3vw,32px);line-height:1.1;margin:0 0 10px;font-weight:800}
+h3{font-size:18px;margin:22px 0 6px}
+p{max-width:70ch;margin:0 0 12px}
+.lede{font-size:18px;color:var(--mute)}
+.hero{background:var(--brand);color:#fff}
+.hero .lede{color:#d6e8fb}
+.hero a{color:#fff}
+.nav{display:flex;gap:18px;flex-wrap:wrap;margin-top:18px}
+.nav a{font-weight:600;text-decoration:none;border-bottom:2px solid #ffffff66}
+.alt{background:var(--soft)}
+.tag{display:inline-block;font-size:13px;font-weight:700;padding:3px 10px;border-radius:99px;background:var(--brand);color:#fff;margin-bottom:10px}
+.tag.rec{background:#ffd84a;color:#101820}
+.stage{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:28px;align-items:start;margin:22px 0}
+@media(max-width:900px){.stage{grid-template-columns:minmax(0,1fr)}.phone{margin:0 auto}}
+.cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:24px}
+ul{margin:0 0 12px;padding-left:20px}li{margin:3px 0}
+.pros li::marker{content:"+  ";color:var(--done);font-weight:800}
+.cons li::marker{content:"–  ";color:var(--open);font-weight:800}
+.small{font-size:13px;color:var(--mute)}
+/* browser frame */
+.web{border:1px solid var(--line);border-radius:12px;overflow:hidden;background:var(--card);box-shadow:0 10px 30px #0b1f3a1a}
+.bar{display:flex;gap:6px;align-items:center;padding:9px 12px;border-bottom:1px solid var(--line);background:light-dark(#f4f6f9,#0f1926)}
+.bar i{width:10px;height:10px;border-radius:50%;background:light-dark(#d3d9e0,#2a3a4f)}
+.bar span{margin-left:10px;font-size:13px;color:var(--mute)}
+.app{display:grid;grid-template-columns:150px minmax(0,1fr);min-height:380px;font-size:13px}
+.side{background:light-dark(#f7f9fb,#0f1926);border-right:1px solid var(--line);padding:12px 10px}
+.side div{padding:6px 8px;border-radius:6px;color:var(--mute)}
+.side .on{background:var(--soft);color:var(--brand);font-weight:700}
+.main{padding:14px;overflow:hidden}
+@media(max-width:620px){.app{grid-template-columns:minmax(0,1fr)}.side{display:none}}
+.top{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:10px}
+.top b{font-size:15px;margin-right:auto}
+.btn{background:var(--brand);color:#fff;border-radius:7px;padding:5px 10px;font-weight:600;font-size:13px;white-space:nowrap}
+.chip{border:1px solid var(--line);border-radius:99px;padding:3px 10px;font-size:13px;white-space:nowrap;background:var(--card)}
+.chip.on{border-color:var(--brand);color:var(--brand);background:var(--soft);font-weight:600}
+.chips{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px}
+.tbl{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:13px}
+th{text-align:left;color:var(--mute);font-weight:600;padding:6px 8px;border-bottom:1px solid var(--line);white-space:nowrap}
+td{padding:7px 8px;border-bottom:1px solid var(--line);white-space:nowrap}
+td.d{white-space:normal;min-width:180px}
+.st{font-weight:700;font-size:13px}
+.st.open{color:var(--open)}.st.prog{color:var(--prog)}.st.closed{color:var(--done)}
+.pj{font-size:13px;color:var(--mute)}
+.kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin-bottom:12px}
+.kpi{border:1px solid var(--line);border-radius:8px;padding:8px 10px}
+.kpi b{display:block;font-size:20px}
+.kpi.hot{background:#ffd84a;color:#101820;border-color:#ffd84a}
+.split{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.1fr);gap:12px}
+@media(max-width:620px){.split{grid-template-columns:minmax(0,1fr)}.split .det{display:none}.kpis{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.item{border:1px solid var(--line);border-radius:8px;padding:8px 10px;margin-bottom:6px;background:var(--card)}
+.item.sel{border-color:var(--brand);box-shadow:inset 3px 0 0 var(--brand)}
+.item .r{display:flex;justify-content:space-between;gap:8px}
+.det{border:1px solid var(--line);border-radius:8px;padding:12px}
+.tl{border-left:2px solid var(--line);margin:8px 0 0 4px;padding-left:12px}
+.tl div{margin-bottom:6px;font-size:13px}
+.rows .pr{display:grid;grid-template-columns:110px minmax(0,1fr) 40px;gap:8px;align-items:center;margin:6px 0;font-size:13px}
+.track{height:12px;background:light-dark(#edf1f5,#1b293b);border-radius:6px;overflow:hidden}
+.track i{display:block;height:100%;background:var(--open)}
+/* phone */
+.phone{width:290px;border:9px solid #111;border-radius:40px;background:var(--card);overflow:hidden;box-shadow:0 14px 34px #0b1f3a33;font-size:13px;position:relative}
+.notch{height:26px;display:flex;justify-content:center;align-items:center;background:var(--card)}
+.notch i{width:80px;height:20px;border-radius:12px;background:#111}
+.ph{padding:6px 12px 10px}
+.ph h4{margin:4px 0 8px;font-size:20px;font-weight:800}
+.ph .chips{flex-wrap:nowrap;overflow:hidden}
+.pc{border:1px solid var(--line);border-radius:12px;padding:10px;margin-bottom:8px}
+.pc .r{display:flex;justify-content:space-between;gap:6px;align-items:baseline}
+.pc p{margin:4px 0;font-size:13px;line-height:1.35}
+.tabs{display:grid;grid-template-columns:repeat(4,1fr);border-top:1px solid var(--line);font-size:13px;text-align:center;color:var(--mute);padding:8px 0 16px}
+.tabs .on{color:var(--brand);font-weight:700}
+.fab{position:absolute;right:16px;bottom:62px;width:50px;height:50px;border-radius:50%;background:var(--brand);color:#fff;font-size:28px;display:grid;place-items:center;box-shadow:0 6px 16px #0066cc66}
+.sheet{border-top:1px solid var(--line);border-radius:16px 16px 0 0;padding:12px;background:var(--soft);margin:0 -12px -10px}
+.field{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:8px 10px;margin-bottom:6px;color:var(--mute)}
+.typegrid{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin-bottom:6px}
+.typegrid span{border:1px solid var(--line);border-radius:8px;padding:6px;text-align:center;background:var(--card)}
+.typegrid .on{border-color:var(--brand);color:var(--brand);font-weight:700}
+/* compare */
+.cmp{display:grid;grid-template-columns:150px repeat(3,minmax(0,1fr));gap:1px;background:var(--line);border:1px solid var(--line);border-radius:10px;overflow:hidden;font-size:15px}
+.cmp div{background:var(--card);padding:10px 12px}
+.cmp .h{font-weight:700}
+.dots{letter-spacing:2px;color:var(--brand);font-weight:800}
+@media(max-width:700px){.cmp{grid-template-columns:110px repeat(3,minmax(0,1fr));font-size:13px}.cmp div{padding:8px}}
+.spec{border-left:4px solid var(--brand);padding:4px 0 4px 16px;margin:14px 0}
+code{background:var(--soft);padding:1px 5px;border-radius:4px;font-size:14px;overflow-wrap:anywhere}
+pre{background:light-dark(#0f1926,#0a121c);color:#e8eef5;padding:14px;border-radius:10px;font-size:13px;overflow-x:auto}
+.steps{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:14px;counter-reset:s}
+.steps div{border:1px solid var(--line);border-radius:10px;padding:14px;background:var(--card)}
+.steps b{display:block;color:var(--brand)}
+</style>
+</head>
+<body>
+
+<header class="band hero"><div class="wrap">
+  <span class="tag rec">Recommendation: Option B, with Option C's quick capture on iPhone</span>
+  <h1>Hindrance register: one screen that works on iPhone and web</h1>
+  <p class="lede">Today the register shows nothing until you pick a single project, and its header row and pop-up dialogs are built for a desktop. The revamp opens on every hindrance across all projects you can access, and uses the same Flutter screen for both iPhone and web. Below the screen width breakpoint it switches to a phone layout.</p>
+  <nav class="nav"><a href="#today">What's wrong today</a><a href="#all-projects">All-projects default</a><a href="#option-a">Option A</a><a href="#option-b">Option B</a><a href="#option-c">Option C</a><a href="#compare">Compare</a><a href="#plan">Delivery plan</a></nav>
+</div></header>
+
+<section class="band" id="today"><div class="wrap">
+  <h2>What's wrong with the current screen</h2>
+  <p>Based on the current code (<code>hindrance_register_screen.dart</code>, <code>hindrance_register.py</code>):</p>
+  <div class="cols">
+    <div><h3>Project-first, not hindrance-first</h3><p>The screen opens empty ("No project selected"). Site managers on several projects must switch project one at a time to see what's blocking them. The API only offers <code>/projects/{id}/hindrances</code>.</p></div>
+    <div><h3>Breaks on a phone</h3><p>The header is one fixed row: icon, title, project dropdown, status chips and the Add button. At iPhone width (390px) this overflows. Add and Edit open centred desktop dialogs rather than full-screen sheets.</p></div>
+    <div><h3>Thin workflow</h3><p>Status is only open or closed. There is no owner, due date, photo, impact (cost or days) or history. Delete shows for everyone, even viewers, who then get a 403 error.</p></div>
+  </div>
+</div></section>
+
+<section class="band alt" id="all-projects"><div class="wrap">
+  <h2>Default view: all projects you can access</h2>
+  <p>This applies to all three options. When the register opens, it shows every hindrance from every active project you're a member of. Global admins see every active project.</p>
+  <div class="cols">
+    <div class="spec"><b>Behaviour</b><ul>
+      <li>The project picker becomes a multi-select filter chip. Its default label is <b>"All projects (n)"</b>.</li>
+      <li>Each row shows its project name. You can group or sort by project.</li>
+      <li>Default sort: open hindrances first, then by most days of delay, then newest.</li>
+      <li>The register remembers each user's last filter, with a one-tap "Reset to all".</li>
+      <li>Edit, close and delete show only where your role on that project is editor or higher. Viewer rows are read-only.</li>
+      <li>"Add hindrance" asks for the project. It's pre-filled when the filter has one project, or with the last project you used.</li>
+    </ul></div>
+    <div class="spec"><b>Backend change</b>
+      <p>New endpoint, scoped with the existing <code>accessible_project_ids()</code>:</p>
+<pre>GET /api/hindrance-register/hindrances
+  ?project_ids=3,7      # omitted = all accessible
+  &amp;status=open,in_progress
+  &amp;type=drawing,material
+  &amp;q=slab   &amp;from=2026-11-01 &amp;to=2026-12-31
+  &amp;sort=-delay_days  &amp;page=1 &amp;page_size=50
+
+→ { items:[{..., project_id, project_name,
+            my_role:"editor"}],
+    total, counts:{open, in_progress, closed},
+    delay_days_open }</pre>
+      <p class="small">Keep the per-project route for the monthly progress report (MPR) and existing callers. Exclude archived projects. Add an index on <code>(project_id, status, raised_on)</code>.</p>
+    </div>
+  </div>
+</div></section>
+
+<section class="band" id="option-a"><div class="wrap">
+  <span class="tag">Option A</span>
+  <h2>Responsive register: table on web, cards on iPhone</h2>
+  <p>The smallest change. Keep today's data and flow, and make the screen adapt. On web it's a dense, sortable table with filter chips. On iPhone each row becomes a card, filters move into a bottom sheet, and Add or Edit opens as a full-screen form.</p>
+  <div class="stage">
+    <div class="web"><div class="bar"><i></i><i></i><i></i><span>Web · Hindrance register</span></div>
+      <div class="app"><div class="side" id="sideA"></div><div class="main">
+        <div class="top"><b>Hindrance register</b><span class="btn">+ Add hindrance</span></div>
+        <div class="chips"><span class="chip on">All projects (4) ▾</span><span class="chip on">Open</span><span class="chip">Type ▾</span><span class="chip">Date ▾</span><span class="chip">Search…</span></div>
+        <div class="tbl"><table><thead><tr><th>Project</th><th>Raised</th><th>Type</th><th>Description</th><th>Delay</th><th>Status</th></tr></thead><tbody id="tA"></tbody></table></div>
+      </div></div></div>
+    <div class="phone"><div class="notch"><i></i></div><div class="ph">
+      <h4>Hindrances</h4>
+      <div class="chips"><span class="chip on">All projects ▾</span><span class="chip on">Open</span><span class="chip">Filters</span></div>
+      <div id="pA"></div>
+    </div><div class="fab">+</div><div class="tabs"><span>Home</span><span class="on">Hindrance</span><span>Schedule</span><span>More</span></div></div>
+  </div>
+  <div class="cols"><ul class="pros"><li>Fastest to ship: one screen and one new endpoint</li><li>Familiar to current users</li><li>Low risk for the MPR export</li></ul><ul class="cons"><li>Still a "log", not a tool for chasing resolution</li><li>No ownership or follow-up, so hindrances go stale</li></ul></div>
+</div></section>
+
+<section class="band alt" id="option-b"><div class="wrap">
+  <span class="tag rec">Option B · recommended</span>
+  <h2>Triage inbox: list and detail, with owner and history</h2>
+  <p>Treat each hindrance as an issue to resolve. On web you see a list and its detail side by side. On iPhone you tap from the list into the detail. The status flow becomes <b>Open → In progress → Resolved → Closed</b>. Each hindrance gets an owner, a target date, photos and an activity timeline (who changed what), and shows how many days it has been open.</p>
+  <div class="stage">
+    <div class="web"><div class="bar"><i></i><i></i><i></i><span>Web · Hindrance register</span></div>
+      <div class="app"><div class="side" id="sideB"></div><div class="main">
+        <div class="top"><b>Hindrances</b><span class="chip on">All projects (4) ▾</span><span class="chip on">Assigned to me</span><span class="btn">+ Raise</span></div>
+        <div class="split"><div id="lB"></div>
+          <div class="det">
+            <div class="pj">Tower B · Drawing · raised 28 Nov by site engineer</div>
+            <b style="font-size:15px">Revised column schedule for level 9 pending from consultant</b>
+            <div class="chips" style="margin-top:8px"><span class="chip">Owner: Design coordinator</span><span class="chip">Target: 20 Dec</span><span class="chip">Activity: B-SLAB-09</span></div>
+            <div class="kpis" style="grid-template-columns:repeat(2,minmax(0,1fr))"><div class="kpi hot"><b>19 days</b>open</div><div class="kpi"><b>12 days</b>delay to schedule</div></div>
+            <b>Timeline</b>
+            <div class="tl"><div>16 Dec · Status set to In progress</div><div>09 Dec · Comment: "Consultant promised by Friday"</div><div>28 Nov · Raised with 2 photos</div></div>
+            <div class="chips" style="margin-top:10px"><span class="btn">Mark resolved</span><span class="chip">Comment</span><span class="chip">Reassign</span></div>
+          </div></div>
+      </div></div></div>
+    <div class="phone"><div class="notch"><i></i></div><div class="ph">
+      <div class="small">‹ Hindrances</div>
+      <h4 style="font-size:17px;line-height:1.25">Revised column schedule for level 9 pending</h4>
+      <div class="pj">Tower B · Drawing</div>
+      <div class="kpis" style="grid-template-columns:repeat(2,minmax(0,1fr));margin-top:8px"><div class="kpi hot"><b>19 d</b>open</div><div class="kpi"><b>12 d</b>delay</div></div>
+      <div class="field">Owner: Design coordinator</div><div class="field">Target: 20 Dec 2026</div>
+      <b>Timeline</b>
+      <div class="tl"><div>16 Dec · In progress</div><div>09 Dec · Comment added</div><div>28 Nov · Raised · 2 photos</div></div>
+      <div class="sheet" style="margin-top:10px;display:flex;gap:6px"><span class="btn" style="flex:1;text-align:center;padding:10px">Mark resolved</span><span class="chip" style="padding:9px 12px">Comment</span></div>
+    </div></div>
+  </div>
+  <div class="cols"><ul class="pros"><li>Hindrances get chased and closed, not just logged</li><li>The timeline is evidence for extension-of-time claims</li><li>"Assigned to me" makes it a daily-use screen on iPhone</li><li>The web two-pane layout scales to hundreds of rows</li></ul><ul class="cons"><li>Schema changes: owner, target date, attachments and events tables</li><li>Status mapping is needed for the MPR export (Open and In progress both count as "open")</li><li>About two to three times the effort of Option A</li></ul></div>
+</div></section>
+
+<section class="band" id="option-c"><div class="wrap">
+  <span class="tag">Option C</span>
+  <h2>Dashboard first, with quick capture on iPhone</h2>
+  <p>Open on a summary across all projects: open count, delay days and the oldest items, plus a bar for each project. Tapping a project or bar drills into the list. On iPhone a large + button opens a three-step quick capture: choose the project, tap a type, take a photo and type or dictate one line. The date and the person who raised it are filled in automatically.</p>
+  <div class="stage">
+    <div class="web"><div class="bar"><i></i><i></i><i></i><span>Web · Hindrance overview</span></div>
+      <div class="app"><div class="side" id="sideC"></div><div class="main">
+        <div class="top"><b>Hindrance overview</b><span class="chip on">All projects (4) ▾</span><span class="chip">Last 90 days ▾</span></div>
+        <div class="kpis"><div class="kpi hot"><b>14</b>open</div><div class="kpi"><b>63 d</b>open delay</div><div class="kpi"><b>5</b>open &gt; 14 days</div><div class="kpi"><b>9</b>closed this month</div></div>
+        <b>Open delay days by project</b>
+        <div class="rows" id="bC"></div>
+        <b style="display:block;margin-top:10px">By type</b>
+        <div class="chips" style="margin-top:6px"><span class="chip">Drawing 6</span><span class="chip">Material 4</span><span class="chip">Client 2</span><span class="chip">Labour 1</span><span class="chip">Weather 1</span></div>
+      </div></div></div>
+    <div class="phone"><div class="notch"><i></i></div><div class="ph">
+      <h4>Raise hindrance</h4>
+      <div class="field">Project: Tower B ▾</div>
+      <div class="typegrid"><span>Weather</span><span class="on">Drawing</span><span>Material</span><span>Labour</span><span>Client</span><span>Other</span></div>
+      <div class="field" style="height:54px">What's blocking work?</div>
+      <div class="field">+ Add photo</div>
+      <div class="field">Link activity (optional)</div>
+      <div class="sheet"><span class="btn" style="display:block;text-align:center;padding:11px">Save · today, by you</span></div>
+    </div></div>
+  </div>
+  <div class="cols"><ul class="pros"><li>Management sees the whole portfolio at a glance</li><li>Quick capture takes about 15 seconds on site, which drives adoption</li><li>Feeds the MPR and dashboards naturally</li></ul><ul class="cons"><li>The dashboard alone doesn't solve follow-up</li><li>Charts need aggregate endpoints and caching</li><li>Photo upload needs storage (S3 or similar) and iOS camera permission</li></ul></div>
+</div></section>
+
+<section class="band alt" id="compare"><div class="wrap">
+  <h2>How the options compare</h2>
+  <div class="scroll"><div class="cmp" id="cmp"></div></div>
+  <p class="small" style="margin-top:10px">Ratings are relative design judgements, not measured estimates. The sample projects and rows in the mock-ups are illustrative.</p>
+</div></section>
+
+<section class="band" id="plan"><div class="wrap">
+  <h2>Delivery plan: ship A's foundation, grow into B, add C's capture</h2>
+  <div class="steps">
+    <div><b>Phase 1 · all projects and responsive layout</b>Add the cross-project endpoint and the "All projects" default filter. Use a responsive layout: a table at 900px and wider, cards below that. Add and Edit open as full-screen sheets on phone. Hide actions by project role. Include search, type and date filters.</div>
+    <div><b>Phase 2 · triage workflow</b>Add the new statuses, owner, target date and days open. Add an events table for the timeline, comments, and an "Assigned to me" view. On web, use the list-and-detail split.</div>
+    <div><b>Phase 3 · capture and insight</b>Add iPhone quick capture with photo, voice dictation for the description and offline drafts. Add the summary strip of key figures, and push notifications when an item is assigned to you or overdue.</div>
+  </div>
+  <h3>Open questions for the team</h3>
+  <ul><li>Should viewers be allowed to raise a hindrance (for example, client representatives), or only see them?</li><li>Do closed projects' hindrances need to stay searchable from the register, or only in the MPR archive?</li><li>Is the iPhone app the Flutter iOS build, or the web app opened in Safari? Push notifications and camera access are smoother in the native build.</li></ul>
+</div></section>
+
+<script>
+{
+const rows=[
+ ["Tower B","28 Nov","Drawing","Revised column schedule for level 9 pending","12 d","In progress","prog"],
+ ["Metro Mall","05 Dec","Material","TMT 16mm delivery short by 18 MT","6 d","Open","open"],
+ ["Riverside Villas","10 Dec","Client","Change in façade finish awaited from client","4 d","Open","open"],
+ ["Tower B","12 Dec","Weather","Unseasonal rain, concreting halted","2 d","Open","open"],
+ ["Hospital Wing","01 Dec","Labour","Shuttering gang demobilised","3 d","Closed","closed"]];
+const esc=s=>String(s).replace(/[&<>"']/g,c=>`&#${c.charCodeAt(0)};`);
+const side='<div>Dashboard</div><div>Project master</div><div>Schedule</div><div>Drawing register</div><div class="on">Hindrance register</div><div>Quantity sheet</div>';
+for(const id of['sideA','sideB','sideC'])document.getElementById(id).innerHTML=side;
+document.getElementById('tA').innerHTML=rows.map(r=>`<tr><td>${esc(r[0])}</td><td>${r[1]}</td><td>${r[2]}</td><td class="d">${esc(r[3])}</td><td>${r[4]}</td><td class="st ${r[6]}">${r[5]}</td></tr>`).join('');
+document.getElementById('pA').innerHTML=rows.slice(0,4).map(r=>`<div class="pc"><div class="r"><span class="pj">${esc(r[0])} · ${r[2]}</span><span class="st ${r[6]}">${r[5]}</span></div><p>${esc(r[3])}</p><div class="r small"><span>Raised ${r[1]}</span><b>${r[4]} delay</b></div></div>`).join('');
+document.getElementById('lB').innerHTML=rows.slice(0,4).map((r,i)=>`<div class="item ${i?'':'sel'}"><div class="r"><span class="pj">${esc(r[0])}</span><span class="st ${r[6]}">${r[5]}</span></div><div>${esc(r[3])}</div><div class="small">${[19,12,7,5][i]} days open</div></div>`).join('');
+const bars=[["Tower B",28],["Metro Mall",17],["Riverside Villas",11],["Hospital Wing",7]];
+document.getElementById('bC').innerHTML=bars.map(([n,v])=>`<div class="pr"><span>${n}</span><div class="track"><i style="width:${v/28*100}%"></i></div><b>${v}</b></div>`).join('');
+const cmp=[["","A · Responsive","B · Triage inbox","C · Dashboard + capture"],
+ ["Effort","●○○ low","●●○ medium","●●○ medium"],
+ ["iPhone fit","●●○","●●●","●●●"],
+ ["Gets items closed","●○○","●●●","●○○"],
+ ["Portfolio view","●●○","●●○","●●●"],
+ ["Schema change","None","Owner, target, events","Attachments"],
+ ["Best for","Quick win","Site and project teams","Management"]];
+document.getElementById('cmp').innerHTML=cmp.map((r,i)=>r.map((c,j)=>`<div class="${i===0||j===0?'h':''} ${/●/.test(c)?'dots':''}">${c}</div>`).join('')).join('');
+}
+</script>
+</body>
+</html>
