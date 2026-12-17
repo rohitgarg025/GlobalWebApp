@@ -4,9 +4,10 @@ from __future__ import annotations
 from datetime import date, datetime
 
 from fastapi import HTTPException
+from sqlalchemy import case, func
 from sqlalchemy.orm import Session
 
-from app.db.models import PmActivity, PmHindrance
+from app.db.models import PmActivity, PmHindrance, Project
 from app.services.project_service import get_project, require_active_project
 
 HINDRANCE_TYPES = ("weather", "drawing", "material", "labour", "client", "other")
@@ -75,6 +76,88 @@ def list_hindrances(db: Session, project_id: int) -> list[dict]:
         code, name = _activity_label(db, h.activity_id)
         out.append(_to_dict(h, code, name))
     return out
+
+
+MAX_PAGE_SIZE = 500
+
+
+def list_across_projects(
+    db: Session,
+    allowed_project_ids: set[int] | None,
+    roles: dict[int, str] | None,
+    project_ids: list[int] | None = None,
+    statuses: list[str] | None = None,
+    types: list[str] | None = None,
+    q: str | None = None,
+    date_from: date | None = None,
+    date_to: date | None = None,
+    page: int = 1,
+    page_size: int = 200,
+) -> dict:
+    """Hindrances from every active project the user may see, newest first within open/closed.
+
+    allowed_project_ids None means every project (global admin). roles maps project id to the
+    user's project role; None means owner everywhere. Project ids the user may not see are
+    ignored, never an error, so a stale saved filter just shows less."""
+    query = (
+        db.query(PmHindrance, Project.name, PmActivity.code, PmActivity.name)
+        .join(Project, Project.id == PmHindrance.project_id)
+        .outerjoin(PmActivity, PmActivity.id == PmHindrance.activity_id)
+        .filter(Project.status == "active")
+    )
+    if allowed_project_ids is not None:
+        wanted = set(allowed_project_ids)
+        if project_ids:
+            wanted &= set(project_ids)
+        if not wanted:
+            return {"items": [], "total": 0, "counts": {"open": 0, "closed": 0},
+                    "page": page, "page_size": page_size}
+        query = query.filter(PmHindrance.project_id.in_(wanted))
+    elif project_ids:
+        query = query.filter(PmHindrance.project_id.in_(project_ids))
+    if types:
+        query = query.filter(PmHindrance.type.in_([t.strip().lower() for t in types]))
+    if q and q.strip():
+        like = f"%{q.strip()}%"
+        query = query.filter(
+            PmHindrance.description.ilike(like)
+            | PmHindrance.remarks.ilike(like)
+            | PmHindrance.raised_by.ilike(like)
+            | Project.name.ilike(like)
+        )
+    if date_from:
+        query = query.filter(PmHindrance.raised_on >= date_from)
+    if date_to:
+        query = query.filter(PmHindrance.raised_on <= date_to)
+
+    # Counts follow every filter except status, so the status chips can show them.
+    counts = {"open": 0, "closed": 0}
+    for status, n in (query.with_entities(PmHindrance.status, func.count(PmHindrance.id))
+                      .group_by(PmHindrance.status)):
+        counts[status] = n
+    if statuses:
+        query = query.filter(PmHindrance.status.in_([s.strip().lower() for s in statuses]))
+
+    total = query.count()
+    page = max(1, page)
+    page_size = max(1, min(page_size, MAX_PAGE_SIZE))
+    rows = (
+        query.order_by(
+            case((PmHindrance.status == "open", 0), else_=1),
+            PmHindrance.raised_on.desc(),
+            PmHindrance.id.desc(),
+        )
+        .offset((page - 1) * page_size)
+        .limit(page_size)
+        .all()
+    )
+    items = []
+    for h, project_name, act_code, act_name in rows:
+        d = _to_dict(h, act_code, act_name)
+        d["project_name"] = project_name
+        d["my_role"] = "owner" if roles is None else roles.get(h.project_id)
+        items.append(d)
+    return {"items": items, "total": total, "counts": counts, "page": page, "page_size": page_size}
 
 
 def create_hindrance(

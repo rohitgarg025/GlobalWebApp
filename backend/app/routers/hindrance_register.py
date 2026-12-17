@@ -1,16 +1,16 @@
 from datetime import date
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from app.db.database import get_db
-from app.db.models import AuthUser, PmHindrance
+from app.db.models import AuthUser, PmHindrance, ProjectMember
 from app.services import hindrance_service as svc
 from app.services import schedule_service as schedule_svc
 from app.services.auth_deps import require_module
 from app.services.modules import MODULE_HINDRANCE_REGISTER
-from app.services.project_access import project_guard, via
+from app.services.project_access import accessible_project_ids, project_guard, via
 
 router = APIRouter(
     prefix="/api/hindrance-register",
@@ -45,6 +45,49 @@ class HindranceUpdate(BaseModel):
     delay_days: int | None = None
     status: str | None = None
     remarks: str | None = None
+
+
+def _csv(value: str | None) -> list[str]:
+    return [v.strip() for v in (value or "").split(",") if v.strip()]
+
+
+def _csv_ints(value: str | None) -> list[int]:
+    try:
+        return [int(v) for v in _csv(value)]
+    except ValueError:
+        raise HTTPException(422, "project_ids must be comma-separated numbers")
+
+
+@router.get("/hindrances")
+def list_all_hindrances(
+    project_ids: str | None = Query(None, description="Comma-separated; omit for every project you can see"),
+    status: str | None = Query(None, description="Comma-separated: open, closed"),
+    type: str | None = Query(None, description="Comma-separated hindrance types"),
+    q: str | None = Query(None, description="Search description, remarks, raised by and project name"),
+    date_from: date | None = Query(None, alias="from"),
+    date_to: date | None = Query(None, alias="to"),
+    page: int = Query(1, ge=1),
+    page_size: int = Query(200, ge=1, le=svc.MAX_PAGE_SIZE),
+    db: Session = Depends(get_db),
+    user: AuthUser = Depends(require_module(MODULE_HINDRANCE_REGISTER)),
+):
+    """Hindrances across every active project the user is a member of (all for global admins)."""
+    allowed = accessible_project_ids(db, user)
+    roles = None
+    if allowed is not None:
+        roles = dict(db.query(ProjectMember.project_id, ProjectMember.role)
+                     .filter(ProjectMember.user_id == user.id).all())
+    return svc.list_across_projects(
+        db, allowed, roles,
+        project_ids=_csv_ints(project_ids),
+        statuses=_csv(status),
+        types=_csv(type),
+        q=q,
+        date_from=date_from,
+        date_to=date_to,
+        page=page,
+        page_size=page_size,
+    )
 
 
 @router.get("/projects/{project_id}/hindrances")
