@@ -275,3 +275,75 @@ class QuarterlyPlanApi {
     return (res.bodyBytes, name);
   }
 }
+
+/// One achievement colour band: whole percentages from [min] to [max] (null = open-ended).
+class QpBand {
+  final String key; // blue | green | yellow | orange | red
+  final String label;
+  final int? min;
+  final int? max;
+  final bool editable;
+
+  const QpBand({required this.key, required this.label, this.min, this.max, this.editable = false});
+
+  factory QpBand.fromJson(Map<String, dynamic> j) => QpBand(
+        key: j['key'] as String,
+        label: j['label'] as String,
+        min: j['min'] as int?,
+        max: j['max'] as int?,
+        editable: j['editable'] as bool? ?? false,
+      );
+}
+
+/// The company-wide bands, top (Blue) to bottom (Red).
+class QpBandSet {
+  final List<QpBand> levels;
+  final bool isDefault;
+  final String? updatedBy;
+  final String? updatedAt;
+
+  const QpBandSet({required this.levels, this.isDefault = true, this.updatedBy, this.updatedAt});
+
+  factory QpBandSet.fromJson(Map<String, dynamic> j) => QpBandSet(
+        levels: (j['levels'] as List).map((e) => QpBand.fromJson(e as Map<String, dynamic>)).toList(),
+        isDefault: j['is_default'] as bool? ?? false,
+        updatedBy: j['updated_by'] as String?,
+        updatedAt: j['updated_at'] as String?,
+      );
+
+  /// Lower limits of the editable bands (Green, then Yellow, then Orange).
+  List<int> get editableMins => [for (final b in levels) if (b.editable) b.min!];
+}
+
+class QpBandsApi {
+  static const _keys = ['green', 'yellow', 'orange'];
+
+  static Future<QpBandSet> getBands() async {
+    final res = await http
+        .get(Uri.parse('${ApiService.baseUrl}/api/quarterly-plan/bands'), headers: AuthService.authHeaders)
+        .timeout(const Duration(seconds: 20));
+    if (res.statusCode != 200) QuarterlyPlanApi._fail(res, 'Could not load colour bands');
+    return QpBandSet.fromJson(jsonDecode(res.body) as Map<String, dynamic>);
+  }
+
+  /// [mins] are the lower limits of Green, Yellow, Orange (1 to 3 values).
+  static Future<QpBandSet> saveBands(List<int> mins) async {
+    final res = await http
+        .put(
+          Uri.parse('${ApiService.baseUrl}/api/quarterly-plan/bands'),
+          headers: {'Content-Type': 'application/json', ...AuthService.authHeaders},
+          body: jsonEncode({for (var i = 0; i < mins.length; i++) _keys[i]: mins[i]}),
+        )
+        .timeout(const Duration(seconds: 20));
+    if (res.statusCode != 200) QuarterlyPlanApi._fail(res, 'Could not save colour bands');
+    return QpBandSet.fromJson(jsonDecode(res.body) as Map<String, dynamic>);
+  }
+
+  static Future<QpBandSet> resetBands() async {
+    final res = await http
+        .delete(Uri.parse('${ApiService.baseUrl}/api/quarterly-plan/bands'), headers: AuthService.authHeaders)
+        .timeout(const Duration(seconds: 20));
+    if (res.statusCode != 200) QuarterlyPlanApi._fail(res, 'Could not reset colour bands');
+    return QpBandSet.fromJson(jsonDecode(res.body) as Map<String, dynamic>);
+  }
+}

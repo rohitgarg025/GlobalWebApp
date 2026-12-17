@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../services/quarterly_plan_api.dart';
+import 'qp_bands.dart';
 import 'qp_widgets.dart';
 
 /// Average achieved / planned over the items with a plan (derived items left out so bricks
@@ -48,7 +49,7 @@ class QpAnalysisView extends StatelessWidget {
 
   Widget _card({required String title, required String subtitle, required Widget child}) {
     return Container(
-      padding: const EdgeInsets.all(16),
+      padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
         color: Colors.white,
         borderRadius: BorderRadius.circular(10),
@@ -57,16 +58,9 @@ class QpAnalysisView extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(children: [
-            Expanded(
-              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                Text(title, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: kQpInk)),
-                const SizedBox(height: 2),
-                Text(subtitle, style: const TextStyle(fontSize: 12, color: kQpMuted)),
-              ]),
-            ),
-            const RatioLegend(),
-          ]),
+          Text(title, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: kQpInk)),
+          const SizedBox(height: 2),
+          Text(subtitle, style: const TextStyle(fontSize: 12, color: kQpMuted)),
           const SizedBox(height: 14),
           child,
         ],
@@ -88,7 +82,31 @@ class _ItemBars extends StatelessWidget {
     if (rows.isEmpty) {
       return const Text('No completed month in this selection yet.', style: TextStyle(color: kQpMuted));
     }
-    return Column(children: [
+    return LayoutBuilder(builder: (context, c) {
+      if (c.maxWidth < 560) {
+        return Column(children: [
+          for (final it in rows)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 6),
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Row(children: [
+                  Expanded(
+                    child: Text('${it.label}  ${it.unit}',
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: kQpInk)),
+                  ),
+                  RatioPill(totals.ratio(it.key)!, fontSize: 12),
+                ]),
+                const SizedBox(height: 4),
+                _Bar(ratio: totals.ratio(it.key)!),
+                const SizedBox(height: 2),
+                Text('${fmtQty(totals.dueAchieved[it.key] ?? 0)} / ${fmtQty(totals.duePlan[it.key])}',
+                    style: const TextStyle(fontSize: 11.5, color: kQpMuted)),
+              ]),
+            ),
+        ]);
+      }
+      return Column(children: [
       for (final it in rows)
         Padding(
           padding: const EdgeInsets.symmetric(vertical: 5),
@@ -117,7 +135,8 @@ class _ItemBars extends StatelessWidget {
             SizedBox(width: 52, child: Align(alignment: Alignment.centerRight, child: RatioPill(totals.ratio(it.key)!, fontSize: 12))),
           ]),
         ),
-    ]);
+      ]);
+    });
   }
 }
 
@@ -135,7 +154,7 @@ class _Bar extends StatelessWidget {
         Container(
           height: 14,
           width: w * ratio.clamp(0.0, 1.0),
-          decoration: BoxDecoration(color: ratioColor(ratio).withValues(alpha: 0.85), borderRadius: BorderRadius.circular(7)),
+          decoration: BoxDecoration(color: kBandSolid[bandOf(ratio).key], borderRadius: BorderRadius.circular(7)),
         ),
         // the 100% plan mark
         Positioned(left: w - 2, top: 0, bottom: 0, child: Container(width: 2, color: const Color(0xFF9AA3AF))),
@@ -150,7 +169,7 @@ class _Heatmap extends StatelessWidget {
 
   const _Heatmap({required this.data, required this.items});
 
-  static const double _wName = 200;
+  static const double _wNameWide = 200;
   static const double _wCell = 84;
   static const double _h = 34;
 
@@ -160,6 +179,7 @@ class _Heatmap extends StatelessWidget {
     if (cols.isEmpty) {
       return const Text('No completed month in this selection yet.', style: TextStyle(color: kQpMuted));
     }
+    final wName = MediaQuery.sizeOf(context).width < 600 ? 120.0 : _wNameWide;
     final ranked = [...data.projects]
       ..sort((a, b) => (averageRatio(a.totals, items) ?? 9).compareTo(averageRatio(b.totals, items) ?? 9));
 
@@ -217,7 +237,7 @@ class _Heatmap extends StatelessWidget {
         padding: const EdgeInsets.only(bottom: 12),
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           Row(children: [
-            head('Project', _wName, align: TextAlign.left),
+            head('Project', wName, align: TextAlign.left),
             head('Average', _wCell),
             for (final it in cols) head('${it.label}\n${it.unit}', _wCell),
           ]),
@@ -225,8 +245,9 @@ class _Heatmap extends StatelessWidget {
           for (final p in ranked)
             Row(children: [
               SizedBox(
-                width: _wName,
+                width: wName,
                 child: Text(p.name,
+                    maxLines: 2,
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: kQpInk)),
               ),
@@ -236,9 +257,9 @@ class _Heatmap extends StatelessWidget {
           if (data.projects.length > 1) ...[
             const Divider(height: 1),
             Row(children: [
-              const SizedBox(
-                width: _wName,
-                child: Text('All projects', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w800, color: kQpInk)),
+              SizedBox(
+                width: wName,
+                child: const Text('All projects', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w800, color: kQpInk)),
               ),
               avgCell(data.totals),
               for (final it in cols) cell(data.totals, it),

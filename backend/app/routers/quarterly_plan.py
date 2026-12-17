@@ -3,21 +3,50 @@ from datetime import date
 
 from fastapi import APIRouter, Depends, Query
 from fastapi.responses import Response
+from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from app.db.database import get_db
 from app.db.models import AuthUser
+from app.services import qp_bands
 from app.services import quarterly_plan_service as svc
 from app.services.auth_deps import require_module
-from app.services.modules import MODULE_QUARTERLY_PLAN
+from app.services.modules import MODULE_QUARTERLY_PLAN, MODULE_QUARTERLY_PLAN_BANDS
 
 router = APIRouter(prefix="/api/quarterly-plan", tags=["quarterly-plan"])
 _user = require_module(MODULE_QUARTERLY_PLAN)
+_band_editor = require_module(MODULE_QUARTERLY_PLAN_BANDS)
 
 
 @router.get("/items")
 def list_items(_: AuthUser = Depends(_user)):
     return svc.items()
+
+
+class BandsUpdate(BaseModel):
+    """Lower limits (whole %) of the editable bands; leave Orange (or Yellow and Orange) out for fewer levels."""
+    green: int
+    yellow: int | None = None
+    orange: int | None = None
+
+
+@router.get("/bands")
+def get_bands(db: Session = Depends(get_db), _: AuthUser = Depends(_user)):
+    """The company-wide achievement colour bands, top (Blue) to bottom (Red)."""
+    return qp_bands.get(db)
+
+
+@router.put("/bands")
+def save_bands(body: BandsUpdate, db: Session = Depends(get_db),
+               user: AuthUser = Depends(_band_editor), _: AuthUser = Depends(_user)):
+    return qp_bands.save(db, body.model_dump(), user.display_name or user.email)
+
+
+@router.delete("/bands")
+def reset_bands(db: Session = Depends(get_db),
+                _e: AuthUser = Depends(_band_editor), _: AuthUser = Depends(_user)):
+    """Back to the default bands (Blue >= 101, Green 75-100, Yellow 50-74, Red <= 49)."""
+    return qp_bands.reset(db)
 
 
 @router.get("/filters")
@@ -50,6 +79,7 @@ def export_summary(
     user: AuthUser = Depends(_user),
 ):
     data = _summary(db, user, project_ids, quarters, fy_years)
+    data["bands"] = qp_bands.current_mins(db)
     name = f"Quarterly_Plan_Summary_{date.today().isoformat()}.xlsx"
     return Response(
         content=svc.summary_xlsx(data),

@@ -9,13 +9,14 @@ class QuarterlyPlanScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final pad = MediaQuery.sizeOf(context).width < 600 ? 12.0 : 24.0;
     return DefaultTabController(
       length: 2,
       child: Column(
         children: [
           Container(
             color: Colors.white,
-            padding: const EdgeInsets.fromLTRB(24, 20, 24, 0),
+            padding: EdgeInsets.fromLTRB(pad, 16, pad, 0),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -30,14 +31,18 @@ class QuarterlyPlanScreen extends StatelessWidget {
                       child: const Icon(Icons.event_note, color: kQpBrand, size: 22),
                     ),
                     const SizedBox(width: 12),
-                    const Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text('Quarterly Plan',
-                            style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700, color: kQpInk)),
-                        Text('Head office · planned vs achieved quantities across projects',
-                            style: TextStyle(fontSize: 12, color: Colors.grey)),
-                      ],
+                    const Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text('Quarterly Plan',
+                              style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700, color: kQpInk)),
+                          Text('Head office · planned vs achieved quantities across projects',
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(fontSize: 12, color: Colors.grey)),
+                        ],
+                      ),
                     ),
                   ],
                 ),

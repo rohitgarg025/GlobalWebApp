@@ -78,6 +78,7 @@ _POST_BASELINE_TABLES = {
     "contract_jobs",  # 0011
     "project_members",  # 0012
     "qp_plans", "qp_plan_months", "qp_plan_values",  # 0013
+    "app_settings",  # 0014
 }
 
 

@@ -73,6 +73,7 @@ const Map<String, String> kModuleLabels = {
   'bbs': 'Bar Bending Schedule',
   'contract_extractor': 'Contract Management (AI)',
   'quarterly_plan': 'Quarterly Plan',
+  'quarterly_plan_bands': 'Quarterly Plan — change colour bands',
   'user_management': 'User Management',
 };
 

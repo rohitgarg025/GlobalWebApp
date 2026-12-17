@@ -6,13 +6,6 @@ import 'qp_widgets.dart';
 const double _rowH = 32;
 const double _headH = 58;
 const double _unitH = 24;
-const double _wSr = 40;
-const double _wProject = 160;
-const double _wType = 96;
-const double _wMonth = 84;
-const double _wItem = 108;
-const double _wRemarks = 240;
-const double _leftW = _wSr + _wProject + _wType + _wMonth;
 
 const Color _headFill = Color(0xFF8EA9DB);
 const Color _unitFill = Color(0xFF8EA9DB);
@@ -96,6 +89,29 @@ class _QpSheetViewState extends State<QpSheetView> {
     super.dispose();
   }
 
+  // Column widths: narrower on phones so the frozen columns leave room for the figures.
+  bool _compact = false;
+  // On phones the Sr / Project columns go away; the project name heads its block instead.
+  double get _wSr => _compact ? 0 : 40;
+  double get _wProject => _compact ? 0 : 160;
+  double get _wType => _compact ? 64 : 96;
+  double get _wMonth => _compact ? 66 : 84;
+  static const double _blockHeadH = 40;
+
+  String _typeText(_Row r) {
+    if (!_compact) return r.type;
+    return switch (r.kind) {
+      _Kind.plan => 'Plan',
+      _Kind.achieve => 'Achieve',
+      _Kind.qPlan => 'Plan tot.',
+      _Kind.qAchieve => 'Ach. tot.',
+      _Kind.qPct => 'Ach. %',
+    };
+  }
+  double get _wItem => _compact ? 92 : 108;
+  double get _wRemarks => _compact ? 180 : 240;
+  double get _leftW => _wSr + _wProject + _wType + _wMonth;
+
   double get _rightW => widget.items.length * _wItem + _wRemarks;
 
   List<_Row> _rowsOf(QpProjectSummary p) {
@@ -136,6 +152,7 @@ class _QpSheetViewState extends State<QpSheetView> {
 
   @override
   Widget build(BuildContext context) {
+    _compact = MediaQuery.sizeOf(context).width < 600;
     final blocks = [for (final p in widget.data.projects) (p, _rowsOf(p))];
     return Container(
       decoration: BoxDecoration(
@@ -187,8 +204,15 @@ class _QpSheetViewState extends State<QpSheetView> {
                           child: SizedBox(
                             width: _rightW,
                             child: Column(children: [
-                              for (final b in blocks)
+                              for (final b in blocks) ...[
+                                if (_compact)
+                                  Container(
+                                    height: _blockHeadH,
+                                    decoration: const BoxDecoration(
+                                        color: _projectFill, border: Border(bottom: BorderSide(color: _line))),
+                                  ),
                                 for (var r = 0; r < b.$2.length; r++) _rightRow(b.$2[r], last: r == b.$2.length - 1),
+                              ],
                               const SizedBox(height: 14), // room for the scrollbar
                             ]),
                           ),
@@ -226,7 +250,15 @@ class _QpSheetViewState extends State<QpSheetView> {
 
   Widget _leftHeader() => SizedBox(
         width: _leftW,
-        child: Column(children: [
+        child: _compact
+            ? Column(children: [
+                Row(children: [_hCell('Type', _wType), _hCell('Month', _wMonth)]),
+                Row(children: [
+                  _hCell('UNIT', _wType, h: _unitH, fill: _unitFill, fg: _unitText, size: 11),
+                  _hCell('', _wMonth, h: _unitH, fill: _unitFill),
+                ]),
+              ])
+            : Column(children: [
           Row(children: [
             _hCell('Sr. No.', _wSr),
             _hCell('Project Name', _wProject),
@@ -266,7 +298,37 @@ class _QpSheetViewState extends State<QpSheetView> {
         _ => _totalFill,
       };
 
+  Widget _typeMonthColumn(List<_Row> rows) => Column(children: [
+        for (var i = 0; i < rows.length; i++)
+          Row(children: [
+            _leftCell(_typeText(rows[i]), _wType, _isTotal(rows[i].kind) ? _totalFill : _typeFill,
+                bold: true, last: i == rows.length - 1),
+            _leftCell(rows[i].month, _wMonth, rows[i].monthFill,
+                bold: _isTotal(rows[i].kind), last: i == rows.length - 1),
+          ]),
+      ]);
+
   Widget _leftBlock(int sr, QpProjectSummary p, List<_Row> rows) {
+    if (_compact) {
+      return Column(children: [
+        Tooltip(
+          message: p.name,
+          child: Container(
+            width: _leftW,
+            height: _blockHeadH,
+            padding: const EdgeInsets.symmetric(horizontal: 6),
+            alignment: Alignment.centerLeft,
+            decoration: const BoxDecoration(
+                color: _projectFill, border: Border(right: BorderSide(color: _line), bottom: BorderSide(color: _line))),
+            child: Text('$sr. ${p.name}',
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 12, color: kQpInk, height: 1.15)),
+          ),
+        ),
+        _typeMonthColumn(rows),
+      ]);
+    }
     final h = rows.length * _rowH;
     const blockBorder = Border(right: BorderSide(color: _line), bottom: BorderSide(color: Color(0xFF7F8CA3), width: 1.2));
     return Row(
@@ -290,15 +352,7 @@ class _QpSheetViewState extends State<QpSheetView> {
               textAlign: TextAlign.center,
               style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13, color: kQpInk)),
         ),
-        Column(children: [
-          for (var i = 0; i < rows.length; i++)
-            Row(children: [
-              _leftCell(rows[i].type, _wType, _isTotal(rows[i].kind) ? _totalFill : _typeFill,
-                  bold: true, last: i == rows.length - 1),
-              _leftCell(rows[i].month, _wMonth, rows[i].monthFill,
-                  bold: _isTotal(rows[i].kind), last: i == rows.length - 1),
-            ]),
-        ]),
+        _typeMonthColumn(rows),
       ],
     );
   }

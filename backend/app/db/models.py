@@ -388,3 +388,12 @@ class QpPlanValue(Base):
     planned_qty = Column(Float)
     achieved_qty = Column(Float)
     __table_args__ = (UniqueConstraint("plan_month_id", "item_key"),)
+
+
+class AppSetting(Base):
+    """A company-wide setting, stored as JSON under a key (e.g. quarterly_plan.bands)."""
+    __tablename__ = "app_settings"
+    key = Column(String, primary_key=True)
+    value = Column(Json, nullable=False)
+    updated_by = Column(String)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)

@@ -1,5 +1,8 @@
 import 'package:flutter/material.dart';
 
+import 'qp_bands.dart';
+import '../../services/quarterly_plan_api.dart' show QpBand, QpBandSet;
+
 const Color kQpBrand = Color(0xFF0066CC);
 const Color kQpInk = Color(0xFF1A1A2E);
 const Color kQpMuted = Color(0xFF6B7280);
@@ -9,19 +12,13 @@ const Color kGood = Color(0xFF2E7D32);
 const Color kWarn = Color(0xFFB26A00);
 const Color kBad = Color(0xFFC62828);
 
-/// Achieved / planned at or above this is on track; below [kBehind] is behind.
-const double kOnTrack = 0.9;
-const double kBehind = 0.7;
+/// Text colour of the band an achievement ratio falls in (see qp_bands.dart).
+Color ratioColor(double r) => kBandText[bandOf(r).key]!;
 
-Color ratioColor(double r) => r >= kOnTrack ? kGood : (r >= kBehind ? kWarn : kBad);
+/// Fill colour of the band an achievement ratio falls in.
+Color ratioFill(double r) => kBandFill[bandOf(r).key]!;
 
-Color ratioFill(double r) {
-  if (r >= kOnTrack) return const Color(0xFFDCF1DE);
-  if (r >= kBehind) return const Color(0xFFFFF0CC);
-  return const Color(0xFFFBDADA);
-}
-
-String fmtPct(double r) => '${(r * 100).round()}%';
+String fmtPct(double r) => '${pctOf(r)}%';
 
 /// 6133 -> "6,133"; 13.25 -> "13.25"; 2.5 -> "2.5".
 String fmtQty(double? v) {
@@ -336,25 +333,47 @@ class RatioPill extends StatelessWidget {
   }
 }
 
-/// Legend explaining the achievement colours.
+/// Legend of the achievement colour bands. Tapping it shows the bands; people with the
+/// permission can change them there.
 class RatioLegend extends StatelessWidget {
   const RatioLegend({super.key});
 
   @override
   Widget build(BuildContext context) {
-    Widget dot(Color fill, Color fg, String text) => Row(mainAxisSize: MainAxisSize.min, children: [
-          Container(
-              width: 12,
-              height: 12,
-              decoration:
-                  BoxDecoration(color: fill, border: Border.all(color: fg), borderRadius: BorderRadius.circular(3))),
-          const SizedBox(width: 5),
-          Text(text, style: const TextStyle(fontSize: 12, color: kQpMuted)),
-        ]);
-    return Wrap(spacing: 14, runSpacing: 6, children: [
-      dot(ratioFill(1), kGood, 'On track ≥ ${(kOnTrack * 100).round()}%'),
-      dot(ratioFill(0.8), kWarn, '${(kBehind * 100).round()}–${(kOnTrack * 100).round()}%'),
-      dot(ratioFill(0.1), kBad, 'Behind < ${(kBehind * 100).round()}%'),
-    ]);
+    return ValueListenableBuilder<QpBandSet>(
+      valueListenable: qpBands,
+      builder: (context, bands, _) {
+        Widget item(QpBand b) => Row(mainAxisSize: MainAxisSize.min, children: [
+              Container(
+                  width: 12,
+                  height: 12,
+                  decoration: BoxDecoration(
+                      color: kBandFill[b.key],
+                      border: Border.all(color: kBandText[b.key]!),
+                      borderRadius: BorderRadius.circular(3))),
+              const SizedBox(width: 5),
+              Text(bandRange(b), style: const TextStyle(fontSize: 12, color: kQpMuted)),
+            ]);
+        return Tooltip(
+          message: canEditBands ? 'Change the colour bands' : 'What the colours mean',
+          child: InkWell(
+            onTap: () => showBandsEditor(context),
+            borderRadius: BorderRadius.circular(6),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 3),
+              child: Wrap(
+                spacing: 12,
+                runSpacing: 6,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  for (final b in bands.levels) item(b),
+                  Icon(canEditBands ? Icons.edit_outlined : Icons.info_outline, size: 15, color: kQpBrand),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
   }
 }

@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../../services/download_service.dart' show downloadFileOnWeb;
 import '../../services/quarterly_plan_api.dart';
 import 'qp_analysis_view.dart';
+import 'qp_bands.dart';
 import 'qp_sheet_view.dart';
 import 'qp_widgets.dart';
 
@@ -37,7 +38,19 @@ class _QpSummaryTabState extends State<QpSummaryTab> {
   @override
   void initState() {
     super.initState();
+    qpBands.addListener(_onBands);
+    loadBands();
     _init();
+  }
+
+  @override
+  void dispose() {
+    qpBands.removeListener(_onBands);
+    super.dispose();
+  }
+
+  void _onBands() {
+    if (mounted) setState(() {});
   }
 
   Future<void> _init() async {
@@ -201,12 +214,13 @@ class _QpSummaryTabState extends State<QpSummaryTab> {
     return LayoutBuilder(builder: (context, c) {
       // The page scrolls; the sheet / analysis panel gets nearly a full screen of its own.
       final panelH = (c.maxHeight - 60).clamp(420.0, 2000.0);
+      final pad = c.maxWidth < 600 ? 12.0 : 24.0;
       return SingleChildScrollView(
-        padding: const EdgeInsets.fromLTRB(24, 16, 24, 16),
+        padding: EdgeInsets.fromLTRB(pad, 16, pad, 16),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            _filterBar(),
+            _filterBar(c.maxWidth - 2 * pad),
             const SizedBox(height: 14),
             _body(panelH),
           ],
@@ -215,8 +229,13 @@ class _QpSummaryTabState extends State<QpSummaryTab> {
     });
   }
 
-  Widget _filterBar() {
+  Widget _filterBar(double width) {
     final f = _filters;
+    // On phones the fields take the full width (quarter and year side by side).
+    final inner = width - 32; // padding 14 + border 1, each side, plus rounding room
+    final phone = width < 600;
+    final wProject = phone ? inner : 260.0;
+    final wHalf = phone ? (inner - 12) / 2 : 170.0;
     return Container(
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
@@ -233,25 +252,26 @@ class _QpSummaryTabState extends State<QpSummaryTab> {
             label: 'PROJECT NAME',
             value: f == null ? '…' : _projectsText,
             icon: Icons.apartment_outlined,
-            width: 260,
+            width: wProject,
             onTap: f == null || f.projects.isEmpty ? null : _pickProjects,
           ),
           FilterField(
             label: 'QUARTER',
             value: f == null ? '…' : _quartersText,
             icon: Icons.date_range_outlined,
-            width: 170,
+            width: wHalf,
             onTap: f == null ? null : _pickQuarters,
           ),
           FilterField(
             label: 'FINANCIAL YEAR',
             value: f == null ? '…' : _yearsText,
             icon: Icons.calendar_today_outlined,
-            width: 170,
+            width: wHalf,
             onTap: f == null ? null : _pickYears,
           ),
           SizedBox(
             height: 40,
+            width: phone ? wHalf : null,
             child: FilledButton.icon(
               style: FilledButton.styleFrom(
                 backgroundColor: kQpBrand,
@@ -260,11 +280,12 @@ class _QpSummaryTabState extends State<QpSummaryTab> {
               ),
               onPressed: f == null || _loading ? null : _apply,
               icon: const Icon(Icons.search, size: 18),
-              label: Text(_dirty && _applied != null ? 'Apply changes' : 'Show summary'),
+              label: Text(_dirty && _applied != null ? (phone ? 'Apply' : 'Apply changes') : (phone ? 'Show' : 'Show summary')),
             ),
           ),
           SizedBox(
             height: 40,
+            width: phone ? wHalf : null,
             child: OutlinedButton.icon(
               style: OutlinedButton.styleFrom(
                 foregroundColor: kQpBrand,
@@ -275,7 +296,7 @@ class _QpSummaryTabState extends State<QpSummaryTab> {
               icon: _exporting
                   ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
                   : const Icon(Icons.download_outlined, size: 18),
-              label: const Text('Export Excel'),
+              label: Text(phone ? 'Excel' : 'Export Excel'),
             ),
           ),
         ],
@@ -415,56 +436,53 @@ class _QpSummaryTabState extends State<QpSummaryTab> {
     final reporting = d.projects.length;
     final total = reporting + d.missingProjects.length;
     final overall = averageRatio(d.totals, d.items);
-    var onTrack = 0, behind = 0, pairs = 0;
+    final levels = qpBands.value.levels;
+    final counts = {for (final b in levels) b.key: 0};
+    var pairs = 0;
     for (final p in d.projects) {
       for (final it in d.items) {
         if (it.derived) continue;
         final r = p.totals.ratio(it.key);
         if (r == null) continue;
         pairs++;
-        if (r >= kOnTrack) onTrack++;
-        if (r < kBehind) behind++;
+        counts[bandOf(r, levels).key] = counts[bandOf(r, levels).key]! + 1;
       }
     }
-    final cards = [
-      KpiCard(
-        label: 'Projects with a plan',
-        value: '$reporting / $total',
-        caption: d.missingProjects.isEmpty ? 'All selected projects' : '${d.missingProjects.length} missing',
-        icon: Icons.apartment,
-      ),
-      KpiCard(
-        label: 'Average achievement',
-        value: overall == null ? '–' : fmtPct(overall),
-        caption: 'Mean over work items',
-        icon: Icons.speed,
-        color: overall == null ? kQpBrand : ratioColor(overall),
-      ),
-      KpiCard(
-        label: 'On track (≥ ${(kOnTrack * 100).round()}%)',
-        value: '$onTrack',
-        caption: 'of $pairs project work items',
-        icon: Icons.check_circle_outline,
-        color: kGood,
-      ),
-      KpiCard(
-        label: 'Behind (< ${(kBehind * 100).round()}%)',
-        value: '$behind',
-        caption: 'of $pairs project work items',
-        icon: Icons.warning_amber_rounded,
-        color: kBad,
-      ),
-    ];
+    final projects = KpiCard(
+      label: 'Projects with a plan',
+      value: '$reporting / $total',
+      caption: d.missingProjects.isEmpty ? 'All selected projects' : '${d.missingProjects.length} missing',
+      icon: Icons.apartment,
+    );
+    final average = KpiCard(
+      label: 'Average achievement',
+      value: overall == null ? '–' : fmtPct(overall),
+      caption: 'Mean over work items',
+      icon: Icons.speed,
+      color: overall == null ? kQpBrand : ratioColor(overall),
+    );
+    final mix = _BandMix(levels: levels, counts: counts, total: pairs);
     return LayoutBuilder(builder: (context, c) {
-      if (c.maxWidth < 640) {
-        final w = c.maxWidth < 380 ? c.maxWidth : (c.maxWidth - 12) / 2;
-        return Wrap(spacing: 12, runSpacing: 12, children: [for (final k in cards) SizedBox(width: w, child: k)]);
+      final w = c.maxWidth;
+      if (w >= 980) {
+        return IntrinsicHeight(
+          child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            Expanded(flex: 2, child: projects),
+            const SizedBox(width: 12),
+            Expanded(flex: 2, child: average),
+            const SizedBox(width: 12),
+            Expanded(flex: 5, child: mix),
+          ]),
+        );
       }
-      return Row(children: [
-        for (var i = 0; i < cards.length; i++) ...[
-          if (i > 0) const SizedBox(width: 12),
-          Expanded(child: cards[i]),
-        ],
+      return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        Row(children: [
+          Expanded(child: projects),
+          const SizedBox(width: 12),
+          Expanded(child: average),
+        ]),
+        const SizedBox(height: 12),
+        mix,
       ]);
     });
   }
@@ -509,8 +527,69 @@ class _QpSummaryTabState extends State<QpSummaryTab> {
           toggle('Quarter totals', _showTotals, (v) => setState(() => _showTotals = v)),
           toggle('Achievement % on Achieve rows', _showPercent, (v) => setState(() => _showPercent = v)),
         ],
-        if (_view == _View.sheet) const RatioLegend(),
+        const RatioLegend(),
       ],
+    );
+  }
+}
+
+/// How many project work items fall in each colour band, as a stacked bar and counts.
+class _BandMix extends StatelessWidget {
+  final List<QpBand> levels;
+  final Map<String, int> counts;
+  final int total;
+
+  const _BandMix({required this.levels, required this.counts, required this.total});
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      onTap: () => showBandsEditor(context),
+      borderRadius: BorderRadius.circular(10),
+      child: Container(
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(color: kQpBorder),
+        ),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text('Work items by colour band ($total)', style: const TextStyle(fontSize: 12, color: kQpMuted)),
+          const SizedBox(height: 8),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(5),
+            child: SizedBox(
+              height: 10,
+              child: total == 0
+                  ? Container(color: const Color(0xFFEEF1F5))
+                  : Row(children: [
+                      for (final b in levels)
+                        if (counts[b.key]! > 0)
+                          Expanded(flex: counts[b.key]!, child: Container(color: kBandSolid[b.key])),
+                    ]),
+            ),
+          ),
+          const SizedBox(height: 10),
+          Wrap(spacing: 14, runSpacing: 8, children: [
+            for (final b in levels)
+              Tooltip(
+                message: '${b.label}: ${bandMeaning(b.key)}',
+                child: Row(mainAxisSize: MainAxisSize.min, children: [
+                  Container(
+                    width: 10,
+                    height: 10,
+                    decoration: BoxDecoration(color: kBandSolid[b.key], borderRadius: BorderRadius.circular(2)),
+                  ),
+                  const SizedBox(width: 5),
+                  Text(bandRange(b), style: const TextStyle(fontSize: 12, color: kQpMuted)),
+                  const SizedBox(width: 5),
+                  Text('${counts[b.key]}',
+                      style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800, color: kBandText[b.key])),
+                ]),
+              ),
+          ]),
+        ]),
+      ),
     );
   }
 }

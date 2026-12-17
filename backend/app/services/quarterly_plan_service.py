@@ -283,11 +283,30 @@ def summary(db: Session, user: AuthUser, project_ids: list[int] | None,
 
 # ─── Excel export ────────────────────────────────────────────────────────────────────────
 
+BAND_XLSX = {"blue": "DCEBFB", "green": "DCF1DE", "yellow": "FFF6C7", "orange": "FFE3CC", "red": "FBDADA"}
+BAND_XLSX_TEXT = {"blue": "1565C0", "green": "2E7D32", "yellow": "8A6D00", "orange": "B85600", "red": "C62828"}
+
+
+def band_range_text(level: dict) -> str:
+    """'≥ 101%', '≥ 75% to ≤ 100%', '≤ 49%' (whole percentages, ranges never overlap)."""
+    if level["max"] is None:
+        return f"≥ {level['min']}%"
+    if level["min"] is None:
+        return f"≤ {level['max']}%"
+    return f"≥ {level['min']}% to ≤ {level['max']}%"
+
+
 def summary_xlsx(data: dict) -> bytes:
     """The Summary Sheet as an Excel workbook laid out like the PQS sheet."""
     from openpyxl import Workbook
     from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
     from openpyxl.utils import get_column_letter
+
+    from app.services import qp_bands
+
+    bands = data.get("bands") or dict(qp_bands.DEFAULT)
+    band_fill = {k: PatternFill("solid", fgColor=c) for k, c in BAND_XLSX.items()}
+    band_font = {k: Font(bold=True, color=c) for k, c in BAND_XLSX_TEXT.items()}
 
     wb = Workbook()
     ws = wb.active
@@ -305,6 +324,12 @@ def summary_xlsx(data: dict) -> bytes:
     sel = data["selection"]
     ws.cell(row=1, column=1, value="Quarterly Plan — Summary Sheet").font = Font(bold=True, size=14)
     ws.cell(row=2, column=1, value=", ".join(p["label"] for p in sel["periods"]))
+    # legend of the colour bands, right of the title
+    col = 4
+    for lv in qp_bands.expand(bands):
+        cell = ws.cell(row=2, column=col, value=f"{lv['label']} {band_range_text(lv)}")
+        cell.fill, cell.font = band_fill[lv["key"]], band_font[lv["key"]]
+        col += 1
 
     fixed = ["Sr. No.", "Project Name", "Quarter", "Type", "Month"]
     head_row, unit_row = 4, 5
@@ -360,9 +385,14 @@ def summary_xlsx(data: dict) -> bytes:
             ws.cell(row=r, column=3, value=plan["label"])
             ws.cell(row=r, column=4, value="Achievement %").font = bold
             ws.cell(row=r, column=5, value="Closed months")
-            write_values(r, pct(plan["totals"]), total_fill, font=bold)
-            for j in range(len(its)):
-                ws.cell(row=r, column=len(fixed) + 1 + j).number_format = "0%"
+            ratios = pct(plan["totals"])
+            write_values(r, ratios, total_fill, font=bold)
+            for j, it in enumerate(its):
+                cell = ws.cell(row=r, column=len(fixed) + 1 + j)
+                cell.number_format = "0%"
+                if it["key"] in ratios:
+                    key = qp_bands.band_of(ratios[it["key"]], bands)
+                    cell.fill, cell.font = band_fill[key], band_font[key]
             r += 1
         ws.cell(row=start, column=1, value=sr).font = bold
         ws.cell(row=start, column=2, value=proj["name"]).font = bold
