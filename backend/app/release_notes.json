@@ -1,6 +1,32 @@
 [
   {
     "date": null,
+    "title": "Hindrance Register: all your projects at once, and works on phones",
+    "area": "Hindrance Register",
+    "summary": "The register now opens on every hindrance from every active project you are a member of, instead of an empty screen asking for a project. It also adapts to phone screens, so it can be used from an iPhone browser on site.",
+    "sections": [
+      {
+        "heading": "What changed",
+        "points": [
+          "The project picker is now a filter. It starts on All projects, and you can pick one or several projects. Each row shows its project.",
+          "Filter by type and by open or closed, with counts, and search by description, remarks, project or who raised it. Filters are remembered on each device; Reset to all clears them.",
+          "Open hindrances are listed first, newest first.",
+          "On wide screens the register is a table. On phones it is a list of cards, the Add button floats at the bottom, and Add and Edit open full screen.",
+          "When adding, you choose the project in the form. It is filled in when the filter has one project, or with the project you used last.",
+          "Edit, close and delete appear only on projects where you are an editor or higher. On projects where you are a viewer, rows open read-only."
+        ]
+      },
+      {
+        "heading": "For admins",
+        "points": [
+          "Global admins see hindrances from every active project. Archived projects are not shown.",
+          "No database change."
+        ]
+      }
+    ]
+  },
+  {
+    "date": null,
     "title": "BBS: drawings read in code first, with fewer Claude calls; DWG upload",
     "area": "Bar Bending Schedule",
     "summary": "Beam, slab, raft, footing and column sheets that follow a recognised layout are now read directly from the drawing instead of by Claude. Each row says where it came from, and anything the reader cannot settle is listed on Review Items. Results are not yet accurate enough to use without an engineer's check: against 17 site BBS, 2 are within 3 %.",
