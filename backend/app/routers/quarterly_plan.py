@@ -1,7 +1,7 @@
 """Quarterly Plan (head office): Summary Sheet across projects. Phase 2 adds Create PQS."""
 from datetime import date
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import Response
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
@@ -12,10 +12,18 @@ from app.services import qp_bands
 from app.services import quarterly_plan_service as svc
 from app.services.auth_deps import require_module
 from app.services.modules import MODULE_QUARTERLY_PLAN, MODULE_QUARTERLY_PLAN_BANDS
+from app.services.project_access import has_all_projects
 
 router = APIRouter(prefix="/api/quarterly-plan", tags=["quarterly-plan"])
 _user = require_module(MODULE_QUARTERLY_PLAN)
 _band_editor = require_module(MODULE_QUARTERLY_PLAN_BANDS)
+
+
+def _all_projects_user(user: AuthUser = Depends(_user), db: Session = Depends(get_db)) -> AuthUser:
+    """The Summary Sheet compares every project: only roles with all-project access see it."""
+    if not has_all_projects(db, user):
+        raise HTTPException(403, "The Summary Sheet needs all-project access. Ask an administrator.")
+    return user
 
 
 @router.get("/items")
@@ -50,7 +58,7 @@ def reset_bands(db: Session = Depends(get_db),
 
 
 @router.get("/filters")
-def filter_options(db: Session = Depends(get_db), user: AuthUser = Depends(_user)):
+def filter_options(db: Session = Depends(get_db), user: AuthUser = Depends(_all_projects_user)):
     return svc.filters(db, user)
 
 
@@ -64,7 +72,7 @@ def summary(
     quarters: list[int] = Query(default=[]),
     fy_years: list[int] = Query(default=[]),
     db: Session = Depends(get_db),
-    user: AuthUser = Depends(_user),
+    user: AuthUser = Depends(_all_projects_user),
 ):
     """Projects outside the user's access are silently left out."""
     return _summary(db, user, project_ids, quarters, fy_years)
@@ -76,7 +84,7 @@ def export_summary(
     quarters: list[int] = Query(default=[]),
     fy_years: list[int] = Query(default=[]),
     db: Session = Depends(get_db),
-    user: AuthUser = Depends(_user),
+    user: AuthUser = Depends(_all_projects_user),
 ):
     data = _summary(db, user, project_ids, quarters, fy_years)
     data["bands"] = qp_bands.current_mins(db)

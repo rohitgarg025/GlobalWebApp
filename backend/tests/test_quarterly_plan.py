@@ -106,6 +106,27 @@ class SummaryTests(unittest.TestCase):
         opts = svc.filters(self.db, self.member, today=self.TODAY)
         self.assertEqual([p["name"] for p in opts["projects"]], ["Alpha"])
 
+    def test_all_projects_role_sees_every_project_as_viewer(self):
+        import json
+        from app.services import project_access as pa
+        hq = AuthRole(name="head_office", modules=json.dumps(["quarterly_plan", "all_projects"]))
+        self.db.add(hq)
+        self.db.flush()
+        u = AuthUser(email="hq@x.test", role_id=hq.id)
+        self.db.add(u)
+        self.db.flush()
+        self.db.add(ProjectMember(project_id=self.p1.id, user_id=u.id, role="editor"))
+        self.db.commit()
+        self.assertTrue(pa.has_all_projects(self.db, u))
+        self.assertFalse(pa.has_all_projects(self.db, self.member))
+        self.assertIsNone(pa.accessible_project_ids(self.db, u))
+        self.assertEqual(pa.project_role(self.db, u, self.p1.id), "editor")  # own higher role kept
+        self.assertEqual(pa.project_role(self.db, u, self.p2.id), "viewer")
+        self.assertEqual({p["name"]: p["role"] for p in pa.user_projects(self.db, u)},
+                         {"Alpha": "editor", "Beta": "viewer"})
+        data = svc.summary(self.db, u, None, [2, 3], [2026], today=self.TODAY)
+        self.assertEqual(len(data["projects"]), 2)
+
     def test_future_years_are_disabled_and_ignored(self):
         opts = svc.filters(self.db, self.admin, today=self.TODAY)
         self.assertTrue(next(o for o in opts["fy_options"] if o["fy_year"] == 2027)["disabled"])
