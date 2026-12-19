@@ -276,6 +276,291 @@ class QuarterlyPlanApi {
   }
 }
 
+// ─── Create PQS (Planned Quantity Sheet) ────────────────────────────────────────────────
+
+class PqsItemOption {
+  final String key;
+  final String label;
+  final String unit;
+
+  const PqsItemOption({required this.key, required this.label, required this.unit});
+
+  factory PqsItemOption.fromJson(Map<String, dynamic> j) =>
+      PqsItemOption(key: j['key'] as String, label: j['label'] as String, unit: j['unit'] as String? ?? '');
+}
+
+class PqsOptions {
+  final List<QpProjectOption> projects;
+  final List<QpFyOption> fyOptions;
+  final int defaultFy;
+  final int defaultQuarter;
+
+  const PqsOptions(
+      {required this.projects, required this.fyOptions, required this.defaultFy, required this.defaultQuarter});
+
+  factory PqsOptions.fromJson(Map<String, dynamic> j) {
+    final def = j['default'] as Map<String, dynamic>;
+    return PqsOptions(
+      projects: (j['projects'] as List).map((e) => QpProjectOption.fromJson(e as Map<String, dynamic>)).toList(),
+      fyOptions: (j['fy_options'] as List).map((e) => QpFyOption.fromJson(e as Map<String, dynamic>)).toList(),
+      defaultFy: def['fy_year'] as int,
+      defaultQuarter: def['quarter'] as int,
+    );
+  }
+}
+
+double? _numOrNull(dynamic v) => v == null ? null : (v as num).toDouble();
+
+List<double?> _three(dynamic v) {
+  final l = (v as List? ?? []).map(_numOrNull).toList();
+  while (l.length < 3) {
+    l.add(null);
+  }
+  return l.sublist(0, 3);
+}
+
+DateTime? _dateOrNull(dynamic v) => v == null ? null : DateTime.tryParse(v as String);
+
+String? _isoDate(DateTime? d) => d == null
+    ? null
+    : '${d.year.toString().padLeft(4, '0')}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
+
+int _uidSeq = 0;
+
+/// A low-level row (typed by the project team). Mutable: the sheet editor changes it in place.
+class PqsRow {
+  final int uid = ++_uidSeq; // stable widget key, also for rows not saved yet
+  int? id;
+  String description;
+  double? estTotalQty;
+  double? executedQty;
+  List<double?> plan;
+  List<double?> achieved;
+  DateTime? startDate;
+  DateTime? finishDate;
+  String remarks;
+
+  PqsRow({
+    this.id,
+    this.description = '',
+    this.estTotalQty,
+    this.executedQty,
+    List<double?>? plan,
+    List<double?>? achieved,
+    this.startDate,
+    this.finishDate,
+    this.remarks = '',
+  })  : plan = plan ?? [null, null, null],
+        achieved = achieved ?? [null, null, null];
+
+  factory PqsRow.fromJson(Map<String, dynamic> j) => PqsRow(
+        id: j['id'] as int?,
+        description: j['description'] as String? ?? '',
+        estTotalQty: _numOrNull(j['est_total_qty']),
+        executedQty: _numOrNull(j['executed_qty']),
+        plan: _three(j['plan']),
+        achieved: _three(j['achieved']),
+        startDate: _dateOrNull(j['start_date']),
+        finishDate: _dateOrNull(j['finish_date']),
+        remarks: j['remarks'] as String? ?? '',
+      );
+
+  bool get isEmpty =>
+      description.trim().isEmpty &&
+      estTotalQty == null &&
+      executedQty == null &&
+      plan.every((v) => v == null) &&
+      achieved.every((v) => v == null) &&
+      startDate == null &&
+      finishDate == null &&
+      remarks.trim().isEmpty;
+
+  Map<String, dynamic> toJson() => {
+        if (id != null) 'id': id,
+        'description': description.trim(),
+        'est_total_qty': estTotalQty,
+        'executed_qty': executedQty,
+        'plan': plan,
+        'achieved': achieved,
+        'start_date': _isoDate(startDate),
+        'finish_date': _isoDate(finishDate),
+        'remarks': remarks.trim(),
+      };
+}
+
+/// A high-level work item (set by head office) with its low-level rows.
+class PqsBlock {
+  final int uid = ++_uidSeq;
+  int? id;
+  String? itemKey;
+  final List<PqsRow> rows;
+
+  PqsBlock({this.id, this.itemKey, List<PqsRow>? rows}) : rows = rows ?? [];
+
+  factory PqsBlock.fromJson(Map<String, dynamic> j) => PqsBlock(
+        id: j['id'] as int?,
+        itemKey: j['item_key'] as String?,
+        rows: (j['rows'] as List).map((e) => PqsRow.fromJson(e as Map<String, dynamic>)).toList(),
+      );
+
+  Map<String, dynamic> toJson() => {
+        if (id != null) 'id': id,
+        'item_key': itemKey,
+        'rows': rows.map((r) => r.toJson()).toList(),
+      };
+}
+
+class PqsMonth {
+  final String month; // YYYY-MM
+  final String name; // October
+  final int year;
+
+  const PqsMonth({required this.month, required this.name, required this.year});
+
+  factory PqsMonth.fromJson(Map<String, dynamic> j) =>
+      PqsMonth(month: j['month'] as String, name: j['name'] as String, year: j['year'] as int);
+}
+
+class PqsSheet {
+  final int projectId;
+  final String projectName;
+  final int fyYear;
+  final int quarter;
+  final String title; // Planned Quantity Sheet for Oct. Nov. & Dec.- 2026
+  final List<PqsMonth> months;
+  final String executedTill; // Sep 2026
+  double? totalArea;
+  final List<PqsBlock> blocks;
+  final List<PqsItemOption> items;
+  final bool editHigh; // head office: add / remove / choose work items
+  final bool editLow; // project team: rows, quantities, dates, remarks, area
+  final bool canDelete; // head office / admin: delete the quarter's planning data
+  final bool exists; // the quarter already has planning data
+  final String? version;
+  final String? updatedBy;
+  final DateTime? updatedAt;
+
+  PqsSheet({
+    required this.projectId,
+    required this.projectName,
+    required this.fyYear,
+    required this.quarter,
+    required this.title,
+    required this.months,
+    required this.executedTill,
+    required this.totalArea,
+    required this.blocks,
+    required this.items,
+    required this.editHigh,
+    required this.editLow,
+    required this.canDelete,
+    required this.exists,
+    this.version,
+    this.updatedBy,
+    this.updatedAt,
+  });
+
+  factory PqsSheet.fromJson(Map<String, dynamic> j) {
+    final p = j['period'] as Map<String, dynamic>;
+    final perms = j['permissions'] as Map<String, dynamic>;
+    final updated = j['updated_at'] as String?;
+    return PqsSheet(
+      projectId: (j['project'] as Map)['id'] as int,
+      projectName: (j['project'] as Map)['name'] as String,
+      fyYear: p['fy_year'] as int,
+      quarter: p['quarter'] as int,
+      title: p['title'] as String,
+      months: (p['months'] as List).map((e) => PqsMonth.fromJson(e as Map<String, dynamic>)).toList(),
+      executedTill: p['executed_till'] as String,
+      totalArea: _numOrNull(j['total_area']),
+      blocks: (j['blocks'] as List).map((e) => PqsBlock.fromJson(e as Map<String, dynamic>)).toList(),
+      items: (j['items'] as List).map((e) => PqsItemOption.fromJson(e as Map<String, dynamic>)).toList(),
+      editHigh: perms['edit_high'] as bool? ?? false,
+      editLow: perms['edit_low'] as bool? ?? false,
+      canDelete: perms['delete'] as bool? ?? false,
+      exists: j['exists'] as bool? ?? false,
+      version: j['version'] as String?,
+      updatedBy: j['updated_by'] as String?,
+      // stored in UTC without a zone
+      updatedAt: updated == null ? null : DateTime.tryParse('${updated}Z')?.toLocal(),
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'version': version,
+        'total_area': totalArea,
+        'blocks': blocks.map((b) => b.toJson()).toList(),
+      };
+}
+
+class PqsApi {
+  static String get _base => '${ApiService.baseUrl}/api/quarterly-plan/pqs';
+
+  static Uri _sheetUri(int projectId, int fyYear, int quarter) => Uri.parse(_base).replace(
+      queryParameters: {'project_id': '$projectId', 'fy_year': '$fyYear', 'quarter': '$quarter'});
+
+  static Future<PqsOptions> options() async {
+    final res = await http.get(Uri.parse('$_base/options'), headers: AuthService.authHeaders)
+        .timeout(const Duration(seconds: 20));
+    if (res.statusCode != 200) QuarterlyPlanApi._fail(res, 'Could not load projects');
+    return PqsOptions.fromJson(jsonDecode(res.body) as Map<String, dynamic>);
+  }
+
+  static Future<PqsSheet> get(int projectId, int fyYear, int quarter) async {
+    final res = await http.get(_sheetUri(projectId, fyYear, quarter), headers: AuthService.authHeaders)
+        .timeout(const Duration(seconds: 20));
+    if (res.statusCode != 200) QuarterlyPlanApi._fail(res, 'Could not load the sheet');
+    return PqsSheet.fromJson(jsonDecode(res.body) as Map<String, dynamic>);
+  }
+
+  /// Throws [PqsConflict] when someone else saved the sheet after it was loaded.
+  static Future<PqsSheet> save(PqsSheet sheet) async {
+    final res = await http
+        .put(
+          _sheetUri(sheet.projectId, sheet.fyYear, sheet.quarter),
+          headers: {'Content-Type': 'application/json', ...AuthService.authHeaders},
+          body: jsonEncode(sheet.toJson()),
+        )
+        .timeout(const Duration(seconds: 30));
+    if (res.statusCode == 409) {
+      String msg = 'This sheet was changed by someone else. Reload to see the latest.';
+      try {
+        msg = (jsonDecode(res.body) as Map)['detail'].toString();
+      } catch (_) {}
+      throw PqsConflict(msg);
+    }
+    if (res.statusCode != 200) QuarterlyPlanApi._fail(res, 'Could not save the sheet');
+    return PqsSheet.fromJson(jsonDecode(res.body) as Map<String, dynamic>);
+  }
+
+  static Future<PqsSheet> delete(PqsSheet sheet) async {
+    final uri = Uri.parse(_base).replace(queryParameters: {
+      'project_id': '${sheet.projectId}',
+      'fy_year': '${sheet.fyYear}',
+      'quarter': '${sheet.quarter}',
+      if (sheet.version != null) 'version': sheet.version!,
+    });
+    final res = await http.delete(uri, headers: AuthService.authHeaders).timeout(const Duration(seconds: 30));
+    if (res.statusCode == 409) {
+      String msg = 'This sheet was changed by someone else. Reload it before deleting.';
+      try {
+        msg = (jsonDecode(res.body) as Map)['detail'].toString();
+      } catch (_) {}
+      throw PqsConflict(msg);
+    }
+    if (res.statusCode != 200) QuarterlyPlanApi._fail(res, 'Could not delete the planning data');
+    return PqsSheet.fromJson(jsonDecode(res.body) as Map<String, dynamic>);
+  }
+}
+
+class PqsConflict implements Exception {
+  final String message;
+  const PqsConflict(this.message);
+
+  @override
+  String toString() => message;
+}
+
 /// One achievement colour band: whole percentages from [min] to [max] (null = open-ended).
 class QpBand {
   final String key; // blue | green | yellow | orange | red

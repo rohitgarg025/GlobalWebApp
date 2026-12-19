@@ -425,7 +425,7 @@ class _QpSummaryTabState extends State<QpSummaryTab> {
           Text('No quarterly plan for ${d.periodLabels.join(', ')}',
               style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: kQpInk)),
           const SizedBox(height: 4),
-          const Text('Plans are created in the Create PQS tab. Try another quarter or year.',
+          const Text('Plans are made in the Quantity Planning Sheet tab. Try another quarter or year.',
               style: TextStyle(color: kQpMuted)),
         ]),
       ),

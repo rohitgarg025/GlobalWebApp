@@ -94,8 +94,11 @@ class AuthService extends ChangeNotifier {
   /// The projects the user may open (global admins: every active project, as owner).
   List<ProjectAccess> get projects => _user?.projects ?? const [];
 
+  /// Sees every project: the admin role, or a role with the "All projects access" permission.
+  bool get hasAllProjects => isAdmin || modules.contains('all_projects');
+
   /// Signed in, but not yet added to any project (open signup lands here).
-  bool get hasNoProjects => !isAdmin && projects.isEmpty;
+  bool get hasNoProjects => !hasAllProjects && projects.isEmpty;
 
   /// Admin or owner of at least one project: may manage that project's members and floors.
   bool get managesAnyProject =>

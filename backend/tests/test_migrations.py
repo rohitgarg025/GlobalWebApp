@@ -49,7 +49,7 @@ class MigrationTests(unittest.TestCase):
         self.assertEqual(self._schema_diff(eng), [])
         with eng.connect() as c:
             roles = {r[0] for r in c.execute(text("SELECT name FROM auth_roles"))}
-        self.assertEqual(roles, {"admin", "guest"})
+        self.assertEqual(roles, {"admin", "guest", "Head office", "Project Manager"})
 
     def test_pre_alembic_database_is_stamped_and_keeps_data(self):
         eng = self._use("old.db")
@@ -78,7 +78,7 @@ class MigrationTests(unittest.TestCase):
         self.assertEqual(self._version(eng), database.head_revision())
         with eng.connect() as c:
             self.assertEqual(c.execute(text("SELECT count(*) FROM projects")).scalar_one(), 1)
-            self.assertEqual(c.execute(text("SELECT count(*) FROM auth_roles")).scalar_one(), 2)
+            self.assertEqual(c.execute(text("SELECT count(*) FROM auth_roles")).scalar_one(), 4)
 
     def test_bbs_revamp_drops_old_tables_and_is_reversible(self):
         from alembic import command
@@ -160,7 +160,7 @@ class PostgresMigrationTests(unittest.TestCase):
                              database.head_revision())
             self.assertEqual(compare_metadata(MigrationContext.configure(c), Base.metadata), [])
             roles = {r[0] for r in c.execute(text("SELECT name FROM auth_roles"))}
-        self.assertEqual(roles, {"admin", "guest"})
+        self.assertEqual(roles, {"admin", "guest", "Head office", "Project Manager"})
 
         from app.db.models import Project, QsFloor
         db = database.SessionLocal()

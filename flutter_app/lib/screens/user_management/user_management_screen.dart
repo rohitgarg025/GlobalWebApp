@@ -433,6 +433,7 @@ class _RolesTab extends StatelessWidget {
                       ...kModuleLabels.entries.map((e) => Padding(
                             padding: const EdgeInsets.symmetric(vertical: 2),
                             child: Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
                                 Icon(
                                   role.modules.contains(e.key)
@@ -444,12 +445,15 @@ class _RolesTab extends StatelessWidget {
                                       : Colors.grey.shade400,
                                 ),
                                 const SizedBox(width: 8),
-                                Text(e.value,
-                                    style: TextStyle(
-                                        fontSize: 13,
-                                        color: role.modules.contains(e.key)
-                                            ? Colors.black87
-                                            : Colors.grey.shade500)),
+                                Expanded(
+                                  child: Text(e.value,
+                                      softWrap: true,
+                                      style: TextStyle(
+                                          fontSize: 13,
+                                          color: role.modules.contains(e.key)
+                                              ? Colors.black87
+                                              : Colors.grey.shade500)),
+                                ),
                               ],
                             ),
                           )),
@@ -508,6 +512,8 @@ class _RoleDialogState extends State<_RoleDialog> {
     final isSystem = widget.existing?.isSystem ?? false;
     return AlertDialog(
       title: Text(widget.existing == null ? 'New Role' : 'Edit Role'),
+      // the module list grows with every new module: let it scroll above the buttons
+      scrollable: true,
       content: SizedBox(
         width: 360,
         child: Column(

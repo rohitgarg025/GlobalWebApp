@@ -1,7 +1,7 @@
 """Quarterly Plan (head office): Summary Sheet across projects. Phase 2 adds Create PQS."""
 from datetime import date
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from fastapi.responses import Response
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 from app.db.database import get_db
 from app.db.models import AuthUser
 from app.services import qp_bands
+from app.services import qp_pqs_service as pqs
 from app.services import quarterly_plan_service as svc
 from app.services.auth_deps import require_module
 from app.services.modules import MODULE_QUARTERLY_PLAN, MODULE_QUARTERLY_PLAN_BANDS
@@ -55,6 +56,34 @@ def reset_bands(db: Session = Depends(get_db),
                 _e: AuthUser = Depends(_band_editor), _: AuthUser = Depends(_user)):
     """Back to the default bands (Blue >= 101, Green 75-100, Yellow 50-74, Red <= 49)."""
     return qp_bands.reset(db)
+
+
+# ─── Create PQS ──────────────────────────────────────────────────────────────────────────
+
+@router.get("/pqs/options")
+def pqs_options(db: Session = Depends(get_db), user: AuthUser = Depends(_user)):
+    """Projects the user can open, period choices and the high-level work items."""
+    return pqs.options(db, user)
+
+
+@router.get("/pqs")
+def get_pqs(project_id: int, fy_year: int, quarter: int,
+            db: Session = Depends(get_db), user: AuthUser = Depends(_user)):
+    return pqs.get_sheet(db, user, project_id, fy_year, quarter)
+
+
+@router.put("/pqs")
+def save_pqs(project_id: int, fy_year: int, quarter: int, body: dict = Body(...),
+             db: Session = Depends(get_db), user: AuthUser = Depends(_user)):
+    """Head office sets the high-level work items; the project team the rows under them."""
+    return pqs.save_sheet(db, user, project_id, fy_year, quarter, body)
+
+
+@router.delete("/pqs")
+def delete_pqs(project_id: int, fy_year: int, quarter: int, version: str | None = None,
+               db: Session = Depends(get_db), user: AuthUser = Depends(_user)):
+    """Delete the quarter's planning data (sheet and Summary Sheet numbers). Head office / admin."""
+    return pqs.delete_sheet(db, user, project_id, fy_year, quarter, version)
 
 
 @router.get("/filters")

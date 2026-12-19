@@ -390,6 +390,40 @@ class QpPlanValue(Base):
     __table_args__ = (UniqueConstraint("plan_month_id", "item_key"),)
 
 
+class QpPqsSheet(Base):
+    """Header of a project's Planned Quantity Sheet (PQS) for one plan quarter."""
+    __tablename__ = "qp_pqs_sheets"
+    id = Column(Integer, primary_key=True)
+    plan_id = Column(Integer, ForeignKey("qp_plans.id", ondelete="CASCADE"), nullable=False, unique=True)
+    total_area = Column(Float)  # Sq.ft., filled by the project manager
+    updated_by = Column(String)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
+class QpPqsRow(Base):
+    """One PQS row. A high-level row (parent_id null) is a work item picked from
+    quarterly_plan_service.ITEMS by an all-project user; its low-level rows (parent_id set)
+    are typed by the project team and hold the quantities. m1..m3 are the quarter's months."""
+    __tablename__ = "qp_pqs_rows"
+    id = Column(Integer, primary_key=True)
+    plan_id = Column(Integer, ForeignKey("qp_plans.id", ondelete="CASCADE"), nullable=False, index=True)
+    parent_id = Column(Integer, ForeignKey("qp_pqs_rows.id", ondelete="CASCADE"), index=True)
+    position = Column(Integer, nullable=False, default=0)
+    item_key = Column(String)       # high level only
+    description = Column(Text)      # low level only
+    est_total_qty = Column(Float)   # total estimated qty for the project
+    executed_qty = Column(Float)    # best estimate executed before the quarter
+    plan_m1 = Column(Float)
+    plan_m2 = Column(Float)
+    plan_m3 = Column(Float)
+    ach_m1 = Column(Float)
+    ach_m2 = Column(Float)
+    ach_m3 = Column(Float)
+    start_date = Column(Date)
+    finish_date = Column(Date)
+    remarks = Column(Text)
+
+
 class AppSetting(Base):
     """A company-wide setting, stored as JSON under a key (e.g. quarterly_plan.bands)."""
     __tablename__ = "app_settings"

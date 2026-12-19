@@ -79,6 +79,7 @@ _POST_BASELINE_TABLES = {
     "project_members",  # 0012
     "qp_plans", "qp_plan_months", "qp_plan_values",  # 0013
     "app_settings",  # 0014
+    "qp_pqs_sheets", "qp_pqs_rows",  # 0015
 }
 
 
@@ -173,6 +174,16 @@ def _migrate_pm_activities() -> None:
         ))
 
 
+HEAD_OFFICE_ROLE = "Head office"
+PROJECT_MANAGER_ROLE = "Project Manager"
+# Head office sees every project and sets the PQS work items; a Project Manager sees the
+# projects an admin adds them to and fills the rows under each work item.
+DEFAULT_ROLES = {
+    HEAD_OFFICE_ROLE: ["quarterly_plan", "all_projects"],
+    PROJECT_MANAGER_ROLE: ["quarterly_plan"],
+}
+
+
 def _seed_roles() -> None:
     import json
     from app.db.models import AuthRole
@@ -188,6 +199,10 @@ def _seed_roles() -> None:
             db.add(AuthRole(name="admin", modules=json.dumps(ALL_MODULES), is_system=True))
         else:
             admin.modules = json.dumps(ALL_MODULES)
+        # Quarterly plan roles: made once; an admin may change their modules afterwards.
+        for name, modules in DEFAULT_ROLES.items():
+            if not db.query(AuthRole).filter(AuthRole.name == name).first():
+                db.add(AuthRole(name=name, modules=json.dumps(modules), is_system=True))
         db.commit()
     finally:
         db.close()
