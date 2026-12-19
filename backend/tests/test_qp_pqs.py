@@ -199,6 +199,19 @@ class SheetTests(unittest.TestCase):
         self.assertEqual((s["blocks"], s["exists"], s["version"]), ([], False, None))
         self.assertEqual(self.db.query(QpPlanValue).count(), 0)
 
+    def test_sheet_date_is_kept_on_later_saves(self):
+        from app.db.models import QpPqsSheet
+        s = self._setup_blocks()
+        self.assertEqual(s["sheet_date"], date.today().isoformat())
+        # pretend it was first saved on 25 Sep; a later save keeps that date
+        self.db.query(QpPqsSheet).update({"created_on": date(2026, 9, 25)})
+        self.db.commit()
+        s = pqs.get_sheet(self.db, self.pm, self.pid, 2026, 3)
+        s = self._save(self.pm, {"version": s["version"], "total_area": 731361})
+        self.assertEqual(s["sheet_date"], "2026-09-25")
+        # a quarter never saved shows today
+        self.assertEqual(pqs.get_sheet(self.db, self.pm, self.pid, 2026, 4)["sheet_date"], date.today().isoformat())
+
     def test_validation(self):
         with self.assertRaises(HTTPException):
             self._save(self.hq, {"version": None, "blocks": [{"item_key": "rcc"}, {"item_key": "rcc"}]})

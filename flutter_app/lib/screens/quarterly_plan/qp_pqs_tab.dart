@@ -46,7 +46,6 @@ class _QpPqsTabState extends State<QpPqsTab> {
   String? _error;
 
   final _hScroll = ScrollController();
-  final _vScroll = ScrollController();
 
   @override
   void initState() {
@@ -57,7 +56,6 @@ class _QpPqsTabState extends State<QpPqsTab> {
   @override
   void dispose() {
     _hScroll.dispose();
-    _vScroll.dispose();
     super.dispose();
   }
 
@@ -380,15 +378,24 @@ class _QpPqsTabState extends State<QpPqsTab> {
   Widget build(BuildContext context) {
     return LayoutBuilder(builder: (context, c) {
       final pad = c.maxWidth < 600 ? 12.0 : 24.0;
+      final s = _sheet;
+      // Scrolling the rows up first slides the filter bar away, leaving the sheet's own
+      // header pinned at the top; scrolling back, the rows reach their top before the
+      // filter bar comes back (NestedScrollView's default coordination).
       return Padding(
-        padding: EdgeInsets.fromLTRB(pad, 16, pad, 12),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            _filterBar(c.maxWidth - 2 * pad),
-            const SizedBox(height: 12),
-            Expanded(child: _body()),
+        padding: EdgeInsets.symmetric(horizontal: pad),
+        child: NestedScrollView(
+          headerSliverBuilder: (context, _) => [
+            SliverToBoxAdapter(
+              child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                const SizedBox(height: 16),
+                _filterBar(c.maxWidth - 2 * pad),
+                const SizedBox(height: 12),
+                if (s != null && s.exists && _error == null) _existingNotice(s),
+              ]),
+            ),
           ],
+          body: Padding(padding: const EdgeInsets.only(bottom: 12), child: _body()),
         ),
       );
     });
@@ -554,10 +561,7 @@ class _QpPqsTabState extends State<QpPqsTab> {
       ));
     }
     return Stack(children: [
-      Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        if (s.exists) _existingNotice(s),
-        Expanded(child: _panel(_table(s))),
-      ]),
+      Positioned.fill(child: _panel(_table(s))),
       if (_loadingSheet || _saving)
         const Positioned(top: 0, left: 0, right: 0, child: LinearProgressIndicator(minHeight: 2)),
     ]);
@@ -630,10 +634,10 @@ class _QpPqsTabState extends State<QpPqsTab> {
             _sheetHeader(s),
             _columnHeader(s),
             Expanded(
+              // no controller: the rows scroll with the page's NestedScrollView
               child: Scrollbar(
-                controller: _vScroll,
                 child: ListView(
-                  controller: _vScroll,
+                  primary: true,
                   padding: const EdgeInsets.only(bottom: 24),
                   children: rows,
                 ),
@@ -666,7 +670,6 @@ class _QpPqsTabState extends State<QpPqsTab> {
   Widget _sheetHeader(PqsSheet s) {
     const labelW = _wSno + _wDesc + _wUnit + _wEst;
     const dateW = _wRem + _wAct + _wDate;
-    final today = DateTime.now();
     return Column(children: [
       _cell(_tableW, Text(s.title, style: _bold.copyWith(fontSize: 15)), color: _cTitle, h: 32),
       Row(children: [
@@ -702,7 +705,7 @@ class _QpPqsTabState extends State<QpPqsTab> {
             ),
           ]),
         ]),
-        _cell(dateW, Text('Date :- ${_date(today)}', style: _bold.copyWith(fontSize: 14)),
+        _cell(dateW, Text('Date :- ${_date(s.sheetDate)}', style: _bold.copyWith(fontSize: 14)),
             color: _cHead, h: 68, align: Alignment.center),
       ]),
     ]);

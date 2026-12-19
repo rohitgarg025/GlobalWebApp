@@ -238,3 +238,28 @@ class ProjectRoleTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+    # an admin checks the projects a user (e.g. a project manager) is a member of ----------
+
+    def test_admin_sets_a_users_projects(self):
+        res = self.client.get("/api/users/2/projects", headers=self.h(1))
+        self.assertEqual(res.status_code, 200, res.text)
+        self.assertEqual([(p["name"], p["assigned"]) for p in res.json()["projects"]],
+                         [("Mall B", False), ("Tower A", False)])
+        res = self.client.put("/api/users/2/projects", json={"project_ids": [P1, P2]}, headers=self.h(1))
+        self.assertEqual(res.status_code, 200, res.text)
+        self.assertEqual({p["id"]: p["role"] for p in res.json()["projects"]}, {P1: "editor", P2: "editor"})
+        # unchecking removes; a project already held keeps its role
+        res = self.client.put("/api/users/4/projects", json={"project_ids": [P2]}, headers=self.h(1))
+        self.assertEqual({p["id"]: p["role"] for p in res.json()["projects"] if p["assigned"]}, {P2: "viewer"})
+        users = {u["id"]: u for u in self.client.get("/api/users", headers=self.h(1)).json()}
+        self.assertEqual([p["name"] for p in users[2]["projects"]], ["Mall B", "Tower A"])
+
+    def test_last_owner_cannot_be_unchecked(self):
+        res = self.client.put("/api/users/6/projects", json={"project_ids": []}, headers=self.h(1))
+        self.assertEqual(res.status_code, 422, res.text)
+        self.assertIn("only owner", res.json()["detail"])
+
+    def test_only_admin(self):
+        res = self.client.put("/api/users/2/projects", json={"project_ids": [P1]}, headers=self.h(5))
+        self.assertEqual(res.status_code, 403, res.text)

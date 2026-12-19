@@ -184,6 +184,8 @@ def get_sheet(db: Session, user: AuthUser, project_id: int, fy_year: int, quarte
         "exists": bool(blocks) or sheet is not None,
         "version": _version(sheet),
         "updated_by": sheet.updated_by if sheet else None,
+        # the date on the sheet: when it was first saved (today for a sheet not saved yet)
+        "sheet_date": (sheet.created_on if sheet and sheet.created_on else date.today()).isoformat(),
         "updated_at": _version(sheet),
     }
 
@@ -267,7 +269,7 @@ def save_sheet(db: Session, user: AuthUser, project_id: int, fy_year: int, quart
         by = f" by {sheet.updated_by}" if sheet and sheet.updated_by else ""
         raise HTTPException(409, f"This sheet was changed{by} after you opened it. Reload to see the latest, then make your change again.")
     if sheet is None:
-        sheet = QpPqsSheet(plan_id=plan.id)
+        sheet = QpPqsSheet(plan_id=plan.id, created_on=date.today())
         db.add(sheet)
 
     highs, _ = _blocks(db, plan.id)

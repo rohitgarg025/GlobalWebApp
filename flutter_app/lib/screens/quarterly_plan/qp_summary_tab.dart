@@ -527,7 +527,6 @@ class _QpSummaryTabState extends State<QpSummaryTab> {
           toggle('Quarter totals', _showTotals, (v) => setState(() => _showTotals = v)),
           toggle('Achievement % on Achieve rows', _showPercent, (v) => setState(() => _showPercent = v)),
         ],
-        const RatioLegend(),
       ],
     );
   }
@@ -543,7 +542,10 @@ class _BandMix extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return InkWell(
+    // the only colour legend on the page, so it also opens the band editor
+    return Tooltip(
+      message: canEditBands ? 'Change the colour bands' : 'What the colours mean',
+      child: InkWell(
       onTap: () => showBandsEditor(context),
       borderRadius: BorderRadius.circular(10),
       child: Container(
@@ -554,7 +556,13 @@ class _BandMix extends StatelessWidget {
           border: Border.all(color: kQpBorder),
         ),
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Text('Work items by colour band ($total)', style: const TextStyle(fontSize: 12, color: kQpMuted)),
+          Row(children: [
+            Expanded(
+              child: Text('Work items by colour band ($total)',
+                  style: const TextStyle(fontSize: 12, color: kQpMuted)),
+            ),
+            Icon(canEditBands ? Icons.edit_outlined : Icons.info_outline, size: 15, color: kQpBrand),
+          ]),
           const SizedBox(height: 8),
           ClipRRect(
             borderRadius: BorderRadius.circular(5),
@@ -589,6 +597,7 @@ class _BandMix extends StatelessWidget {
               ),
           ]),
         ]),
+      ),
       ),
     );
   }

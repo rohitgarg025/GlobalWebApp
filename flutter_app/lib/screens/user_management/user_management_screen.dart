@@ -125,6 +125,7 @@ class _UserManagementScreenState extends State<UserManagementScreen>
                           users: _users,
                           roles: _roles,
                           onAssign: _assignRole,
+                          onProjects: _editProjects,
                         ),
                         _RolesTab(
                           roles: _roles,
@@ -150,6 +151,20 @@ class _UserManagementScreenState extends State<UserManagementScreen>
       }
     } catch (e) {
       _snack(e.toString().replaceFirst('Exception: ', ''), isError: true);
+    }
+  }
+
+  Future<void> _editProjects(ManagedUser user) async {
+    final saved = await showDialog<bool>(
+      context: context,
+      builder: (_) => _UserProjectsDialog(user: user),
+    );
+    if (saved == true) {
+      _snack('Projects updated for ${user.email}');
+      await _load();
+      if (user.email == AuthService.instance.user?.email) {
+        await AuthService.instance.refreshProfile();
+      }
     }
   }
 
@@ -209,9 +224,13 @@ class _UsersTab extends StatelessWidget {
   final List<ManagedUser> users;
   final List<Role> roles;
   final Future<void> Function(ManagedUser, Role) onAssign;
+  final Future<void> Function(ManagedUser) onProjects;
 
   const _UsersTab(
-      {required this.users, required this.roles, required this.onAssign});
+      {required this.users,
+      required this.roles,
+      required this.onAssign,
+      required this.onProjects});
 
   String _formatLastLogin(String? iso) {
     if (iso == null) return '—';
@@ -219,6 +238,30 @@ class _UsersTab extends StatelessWidget {
     if (dt == null) return '—';
     return '${dt.year}-${dt.month.toString().padLeft(2, '0')}-${dt.day.toString().padLeft(2, '0')} '
         '${dt.hour.toString().padLeft(2, '0')}:${dt.minute.toString().padLeft(2, '0')}';
+  }
+
+  Widget _projectsCell(ManagedUser u) {
+    if (u.allProjects) {
+      return const Tooltip(
+        message: 'This role sees every project',
+        child: Text('All projects', style: TextStyle(fontSize: 12, color: Colors.grey)),
+      );
+    }
+    final n = u.projectNames.length;
+    return Row(mainAxisSize: MainAxisSize.min, children: [
+      Tooltip(
+        message: n == 0 ? 'No projects yet' : u.projectNames.join('\n'),
+        child: Text(n == 0 ? 'None' : '$n project${n == 1 ? '' : 's'}',
+            style: TextStyle(fontSize: 13, color: n == 0 ? Colors.grey : null)),
+      ),
+      IconButton(
+        tooltip: 'Choose projects',
+        iconSize: 18,
+        visualDensity: VisualDensity.compact,
+        icon: const Icon(Icons.edit_outlined, color: _kBrand),
+        onPressed: () => onProjects(u),
+      ),
+    ]);
   }
 
   @override
@@ -245,6 +288,7 @@ class _UsersTab extends StatelessWidget {
                   DataColumn(label: Text('User')),
                   DataColumn(label: Text('Email')),
                   DataColumn(label: Text('Role')),
+                  DataColumn(label: Text('Projects')),
                   DataColumn(label: Text('Modules')),
                   DataColumn(label: Text('Last Login (UTC)')),
                 ],
@@ -327,6 +371,7 @@ class _UsersTab extends StatelessWidget {
                         ),
                       ),
                     ),
+                    DataCell(_projectsCell(u)),
                     DataCell(Text(
                       u.modules
                           .map((m) => kModuleLabels[m] ?? m)
@@ -561,6 +606,156 @@ class _RoleDialogState extends State<_RoleDialog> {
             Navigator.pop(context, (name, _selected.toList()));
           },
           child: const Text('Save'),
+        ),
+      ],
+    );
+  }
+}
+
+// ─── a user's projects ───────────────────────────────────────────────────────
+
+/// Checkboxes of every active project; saving makes the user a member of the checked ones.
+class _UserProjectsDialog extends StatefulWidget {
+  final ManagedUser user;
+
+  const _UserProjectsDialog({required this.user});
+
+  @override
+  State<_UserProjectsDialog> createState() => _UserProjectsDialogState();
+}
+
+class _UserProjectsDialogState extends State<_UserProjectsDialog> {
+  List<UserProjectOption>? _projects;
+  final Set<int> _checked = {};
+  String _query = '';
+  bool _saving = false;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    try {
+      final p = await UsersApi.userProjects(widget.user.id);
+      if (!mounted) return;
+      setState(() {
+        _projects = p;
+        _checked
+          ..clear()
+          ..addAll(p.where((e) => e.assigned).map((e) => e.id));
+      });
+    } catch (e) {
+      if (mounted) setState(() => _error = e.toString().replaceFirst('Exception: ', ''));
+    }
+  }
+
+  Future<void> _save() async {
+    setState(() {
+      _saving = true;
+      _error = null;
+    });
+    try {
+      await UsersApi.setUserProjects(widget.user.id, _checked.toList());
+      if (mounted) Navigator.pop(context, true);
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _error = e.toString().replaceFirst('Exception: ', '');
+          _saving = false;
+        });
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final all = _projects;
+    final words = _query.toLowerCase().split(RegExp(r'\s+')).where((w) => w.isNotEmpty);
+    final shown = all
+        ?.where((p) => words.every('${p.name} ${p.code ?? ''}'.toLowerCase().contains))
+        .toList();
+    return AlertDialog(
+      title: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        const Text('Projects', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
+        Text(widget.user.name ?? widget.user.email,
+            style: const TextStyle(fontSize: 13, color: Colors.grey, fontWeight: FontWeight.normal)),
+      ]),
+      content: SizedBox(
+        width: 420,
+        child: all == null
+            ? (_error != null
+                ? Text(_error!, style: const TextStyle(color: Colors.red))
+                : const SizedBox(height: 120, child: Center(child: CircularProgressIndicator())))
+            : Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+                const Text(
+                  'Checked projects are the ones this user can open. A newly checked project '
+                  'makes them an editor there, so a project manager can fill its planning rows.',
+                  style: TextStyle(fontSize: 12, color: Colors.grey),
+                ),
+                const SizedBox(height: 10),
+                if (all.length > 6)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 6),
+                    child: TextField(
+                      decoration: InputDecoration(
+                        isDense: true,
+                        prefixIcon: const Icon(Icons.search, size: 18),
+                        hintText: 'Search projects',
+                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+                      ),
+                      onChanged: (v) => setState(() => _query = v),
+                    ),
+                  ),
+                Row(children: [
+                  TextButton(
+                    onPressed: () => setState(() => _checked.addAll(all.map((p) => p.id))),
+                    child: const Text('Select all'),
+                  ),
+                  TextButton(onPressed: () => setState(_checked.clear), child: const Text('Clear')),
+                  const Spacer(),
+                  Text('${_checked.length} of ${all.length} selected',
+                      style: const TextStyle(fontSize: 12, color: Colors.grey)),
+                ]),
+                Flexible(
+                  child: ListView(shrinkWrap: true, children: [
+                    for (final p in shown!)
+                      CheckboxListTile(
+                        dense: true,
+                        controlAffinity: ListTileControlAffinity.leading,
+                        activeColor: _kBrand,
+                        value: _checked.contains(p.id),
+                        title: Text(p.name),
+                        subtitle: p.code == null ? null : Text(p.code!),
+                        secondary: p.assigned && p.role != null
+                            ? Text(p.role!, style: const TextStyle(fontSize: 11, color: Colors.grey))
+                            : null,
+                        onChanged: (v) => setState(() => v == true ? _checked.add(p.id) : _checked.remove(p.id)),
+                      ),
+                    if (shown.isEmpty)
+                      const Padding(
+                        padding: EdgeInsets.all(12),
+                        child: Text('No match', style: TextStyle(color: Colors.grey)),
+                      ),
+                  ]),
+                ),
+                if (_error != null)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 8),
+                    child: Text(_error!, style: const TextStyle(color: Colors.red, fontSize: 12)),
+                  ),
+              ]),
+      ),
+      actions: [
+        TextButton(onPressed: _saving ? null : () => Navigator.pop(context, false), child: const Text('Cancel')),
+        FilledButton(
+          style: FilledButton.styleFrom(backgroundColor: _kBrand),
+          onPressed: all == null || _saving ? null : _save,
+          child: _saving
+              ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+              : const Text('Save'),
         ),
       ],
     );

@@ -396,6 +396,7 @@ class QpPqsSheet(Base):
     id = Column(Integer, primary_key=True)
     plan_id = Column(Integer, ForeignKey("qp_plans.id", ondelete="CASCADE"), nullable=False, unique=True)
     total_area = Column(Float)  # Sq.ft., filled by the project manager
+    created_on = Column(Date)  # the sheet's date: set when first saved, never changed after
     updated_by = Column(String)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 

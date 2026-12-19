@@ -439,6 +439,7 @@ class PqsSheet {
   final String? version;
   final String? updatedBy;
   final DateTime? updatedAt;
+  final DateTime sheetDate; // when the sheet was first saved; today until then
 
   PqsSheet({
     required this.projectId,
@@ -458,6 +459,7 @@ class PqsSheet {
     this.version,
     this.updatedBy,
     this.updatedAt,
+    required this.sheetDate,
   });
 
   factory PqsSheet.fromJson(Map<String, dynamic> j) {
@@ -483,6 +485,7 @@ class PqsSheet {
       updatedBy: j['updated_by'] as String?,
       // stored in UTC without a zone
       updatedAt: updated == null ? null : DateTime.tryParse('${updated}Z')?.toLocal(),
+      sheetDate: DateTime.tryParse(j['sheet_date'] as String? ?? '') ?? DateTime.now(),
     );
   }
 

@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 
 import 'qp_bands.dart';
-import '../../services/quarterly_plan_api.dart' show QpBand, QpBandSet;
 
 const Color kQpBrand = Color(0xFF0066CC);
 const Color kQpInk = Color(0xFF1A1A2E);
@@ -329,51 +328,6 @@ class RatioPill extends StatelessWidget {
       decoration: BoxDecoration(color: ratioFill(ratio), borderRadius: BorderRadius.circular(4)),
       child: Text(fmtPct(ratio),
           style: TextStyle(fontSize: fontSize, fontWeight: FontWeight.w700, color: ratioColor(ratio))),
-    );
-  }
-}
-
-/// Legend of the achievement colour bands. Tapping it shows the bands; people with the
-/// permission can change them there.
-class RatioLegend extends StatelessWidget {
-  const RatioLegend({super.key});
-
-  @override
-  Widget build(BuildContext context) {
-    return ValueListenableBuilder<QpBandSet>(
-      valueListenable: qpBands,
-      builder: (context, bands, _) {
-        Widget item(QpBand b) => Row(mainAxisSize: MainAxisSize.min, children: [
-              Container(
-                  width: 12,
-                  height: 12,
-                  decoration: BoxDecoration(
-                      color: kBandFill[b.key],
-                      border: Border.all(color: kBandText[b.key]!),
-                      borderRadius: BorderRadius.circular(3))),
-              const SizedBox(width: 5),
-              Text(bandRange(b), style: const TextStyle(fontSize: 12, color: kQpMuted)),
-            ]);
-        return Tooltip(
-          message: canEditBands ? 'Change the colour bands' : 'What the colours mean',
-          child: InkWell(
-            onTap: () => showBandsEditor(context),
-            borderRadius: BorderRadius.circular(6),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 3),
-              child: Wrap(
-                spacing: 12,
-                runSpacing: 6,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: [
-                  for (final b in bands.levels) item(b),
-                  Icon(canEditBands ? Icons.edit_outlined : Icons.info_outline, size: 15, color: kQpBrand),
-                ],
-              ),
-            ),
-          ),
-        );
-      },
     );
   }
 }
