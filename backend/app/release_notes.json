@@ -1,6 +1,39 @@
 [
   {
     "date": null,
+    "title": "Voice Assistant: boards for teams and projects, filled by speaking",
+    "area": "Voice Assistant",
+    "summary": "A new module for site managers who are away from a desk. Make a board for each team (Sales, Marketing, Site A) or project and add your people; only members see its tasks. Press Create and say what needs doing: you check the task, who does it, the deadline and which board it goes on, then press OK. My tasks shows everything given to you on any board; Assigned by me shows every task you gave out and where it stands. The person a task is given to can post updates by voice.",
+    "sections": [
+      {
+        "heading": "What you do",
+        "points": [
+          "Boards: make one per team or project (a project board can be linked to a Global OS project). You manage the boards you make: add people, make others managers, approve requests to join, or delete the board.",
+          "Hidden boards are known only to their members. Listed boards show their name to everyone, who can ask to join; their tasks stay private until a manager approves.",
+          "My tasks: every task assigned to you, on any board, plus direct tasks. Assigned by me: every task you gave out, with counts of to do, in progress, in review, done, overdue and blocked.",
+          "Like a WhatsApp group: give a task on a board, to someone outside it, or as a direct task on no board. The person it's given to always sees it.",
+          "Open a board to see its tasks. Drag a card to another column to change its status, or change it on the ticket.",
+          "Search tickets, people or a ticket number (T-12) from the bar at the top. The filter shows all tickets, yours, overdue, blocked or ones you created.",
+          "Create: tap it and talk (English or Hinglish), or type. A dialog then shows TASK, DESCRIPTION, ASSIGNEE, DEADLINE and PRIORITY for each ticket. Change anything, remove a ticket you don't want, and press OK.",
+          "If the owner or deadline wasn't said, the field is red and you're asked: answer by voice or text (\"Rahul, by Friday\", \"Diya ko de do, Monday tak\") or tap the field. Anyone can be assigned, including people without a login.",
+          "On a ticket: edit the title and description, change status, assignee, deadline, priority and progress, mark what is blocking it, add subtasks, and link work items (blocks, is blocked by, relates to, duplicates).",
+          "Say or type an update such as \"70% done, waiting for steel\", \"sent for approval\" or \"khatam\": progress, blocker, status and a new deadline are picked up from it, and every change is kept in the activity.",
+          "Download Excel gives every ticket, with subtasks under their parent, links, deadlines and who is on it."
+        ]
+      },
+      {
+        "heading": "Access and data",
+        "points": [
+          "Admins give access with the 'Voice Assistant (AI)' module in User Management.",
+          "Voice needs Chrome or Edge. Their speech recognition turns your voice into text (processed by Google or Microsoft). The text is then read by Claude on our server, or by the AI model in your browser.",
+          "On computers that can't run the AI model, basic mode is used: tasks are read with built-in rules and titles are taken from your words.",
+          "Each person sees only their own chats. The transcript and table are kept until the chat is deleted."
+        ]
+      }
+    ]
+  },
+  {
+    "date": null,
     "title": "Floors: delete works again, and each floor stores its height and built-up area",
     "area": "Project Master",
     "summary": "In Manage Floors, the delete button was hidden under a drag handle on computers, so floors could not be removed. That is fixed. Each floor can now also store its floor-to-floor height and built-up area.",

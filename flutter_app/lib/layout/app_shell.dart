@@ -14,6 +14,7 @@ import '../screens/quantity_takeoff/takeoff_screen.dart';
 import '../screens/bbs/bbs_screen.dart';
 import '../screens/contract_extractor/contract_extractor_screen.dart';
 import '../screens/version_history/version_history_screen.dart';
+import '../screens/voice_agent/voice_agent_screen.dart';
 import '../services/auth_service.dart';
 
 /// Breakpoint below which the sidebar collapses into a hamburger drawer.
@@ -65,6 +66,9 @@ class _AppShellState extends State<AppShell> {
       case 'contract_extractor':
         if (!_hasModule('contract_extractor')) break;
         return const ContractExtractorScreen();
+      case 'voice_agent':
+        if (!_hasModule('voice_agent')) break;
+        return const VoiceAgentScreen();
       case 'user_management':
         if (!_hasModule('user_management')) break;
         return const UserManagementScreen();

@@ -77,6 +77,8 @@ _POST_BASELINE_TABLES = {
     "mpr_reports",
     "contract_jobs",  # 0011
     "project_members",  # 0012
+    "voice_conversations", "voice_turns", "tickets", "ticket_updates", "ticket_links",  # 0014
+    "boards", "board_members", "board_access_requests",  # 0015
 }
 
 

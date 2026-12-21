@@ -72,6 +72,7 @@ const Map<String, String> kModuleLabels = {
   'quantity_takeoff': 'Quantity Takeoff (AI)',
   'bbs': 'Bar Bending Schedule',
   'contract_extractor': 'Contract Management (AI)',
+  'voice_agent': 'Voice Assistant (AI)',
   'user_management': 'User Management',
 };
 

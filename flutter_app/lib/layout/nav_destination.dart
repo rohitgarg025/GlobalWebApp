@@ -130,6 +130,14 @@ final List<NavSection> _allNavSections = [
         badge: 'AI',
         requiredModule: 'contract_extractor',
       ),
+      NavDestination(
+        id: 'voice_agent',
+        label: 'Voice Assistant',
+        icon: Icons.mic_none_outlined,
+        activeIcon: Icons.mic,
+        badge: 'AI',
+        requiredModule: 'voice_agent',
+      ),
     ],
   ),
   const NavSection(
