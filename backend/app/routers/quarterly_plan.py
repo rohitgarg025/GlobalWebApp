@@ -33,10 +33,10 @@ def list_items(_: AuthUser = Depends(_user)):
 
 
 class BandsUpdate(BaseModel):
-    """Lower limits (whole %) of the editable bands; leave Orange (or Yellow and Orange) out for fewer levels."""
-    green: int
-    yellow: int | None = None
-    orange: int | None = None
+    """Lower limits (%, up to 2 decimals) of the editable bands; leave Orange (or Yellow and Orange) out for fewer levels."""
+    green: float
+    yellow: float | None = None
+    orange: float | None = None
 
 
 @router.get("/bands")

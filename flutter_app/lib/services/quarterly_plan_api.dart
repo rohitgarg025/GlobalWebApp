@@ -574,19 +574,34 @@ class PqsConflict implements Exception {
 class QpBand {
   final String key; // blue | green | yellow | orange | red
   final String label;
-  final int? min;
-  final int? max;
+  final double? min; // percent; null = open
+  final double? max;
+  final bool minIncl; // >= (true) or > (false)
+  final bool maxIncl; // <= (true, only Green's 100%) or < (false)
   final bool editable;
 
-  const QpBand({required this.key, required this.label, this.min, this.max, this.editable = false});
+  const QpBand({
+    required this.key,
+    required this.label,
+    this.min,
+    this.max,
+    this.minIncl = true,
+    this.maxIncl = false,
+    this.editable = false,
+  });
 
   factory QpBand.fromJson(Map<String, dynamic> j) => QpBand(
         key: j['key'] as String,
         label: j['label'] as String,
-        min: j['min'] as int?,
-        max: j['max'] as int?,
+        min: (j['min'] as num?)?.toDouble(),
+        max: (j['max'] as num?)?.toDouble(),
+        minIncl: j['min_incl'] as bool? ?? true,
+        maxIncl: j['max_incl'] as bool? ?? false,
         editable: j['editable'] as bool? ?? false,
       );
+
+  bool contains(double pct) =>
+      (min == null || (minIncl ? pct >= min! : pct > min!)) && (max == null || (maxIncl ? pct <= max! : pct < max!));
 }
 
 /// The company-wide bands, top (Blue) to bottom (Red).
@@ -606,7 +621,7 @@ class QpBandSet {
       );
 
   /// Lower limits of the editable bands (Green, then Yellow, then Orange).
-  List<int> get editableMins => [for (final b in levels) if (b.editable) b.min!];
+  List<double> get editableMins => [for (final b in levels) if (b.editable) b.min!];
 }
 
 class QpBandsApi {
@@ -620,8 +635,8 @@ class QpBandsApi {
     return QpBandSet.fromJson(jsonDecode(res.body) as Map<String, dynamic>);
   }
 
-  /// [mins] are the lower limits of Green, Yellow, Orange (1 to 3 values).
-  static Future<QpBandSet> saveBands(List<int> mins) async {
+  /// [mins] are the lower limits of Green, Yellow, Orange (1 to 3 values, up to 2 decimals).
+  static Future<QpBandSet> saveBands(List<double> mins) async {
     final res = await http
         .put(
           Uri.parse('${ApiService.baseUrl}/api/quarterly-plan/bands'),

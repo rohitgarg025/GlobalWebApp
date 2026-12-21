@@ -9,13 +9,13 @@ const String kBandsPermission = 'quarterly_plan_bands';
 
 bool get canEditBands => AuthService.instance.modules.contains(kBandsPermission);
 
-const int kBlueMin = 101;
-const int kGreenMax = 100;
+const double kGreenMax = 100;
+const int kDecimals = 2;
 const int kMinLevels = 3;
 const int kMaxLevels = 5;
 const List<String> _editableKeys = ['green', 'yellow', 'orange'];
 const List<String> _editableLabels = ['Green', 'Yellow', 'Orange'];
-const List<int> kDefaultMins = [75, 50];
+const List<double> kDefaultMins = [75, 50];
 
 /// Text and fill colour of each band.
 const Map<String, Color> kBandText = {
@@ -40,14 +40,18 @@ const Map<String, Color> kBandSolid = {
   'red': Color(0xFFE53935),
 };
 
-/// Bands built from the lower limits of Green / Yellow / Orange: every band's upper limit is
-/// one below the lower limit of the band above it, so the ranges never overlap.
-List<QpBand> bandsFromMins(List<int> mins) {
-  final out = <QpBand>[const QpBand(key: 'blue', label: 'Blue', min: kBlueMin)];
+/// Bands built from the lower limits of Green / Yellow / Orange. Each band runs from its lower
+/// limit up to, but not including, the lower limit of the band above it (Green up to and
+/// including 100%), so every percentage falls in exactly one band: no gaps, no overlaps.
+List<QpBand> bandsFromMins(List<double> mins) {
+  final out = <QpBand>[const QpBand(key: 'blue', label: 'Blue', min: kGreenMax, minIncl: false)];
   var upper = kGreenMax;
+  var incl = true;
   for (var i = 0; i < mins.length; i++) {
-    out.add(QpBand(key: _editableKeys[i], label: _editableLabels[i], min: mins[i], max: upper, editable: true));
-    upper = mins[i] - 1;
+    out.add(QpBand(
+        key: _editableKeys[i], label: _editableLabels[i], min: mins[i], max: upper, maxIncl: incl, editable: true));
+    upper = mins[i];
+    incl = false;
   }
   out.add(QpBand(key: 'red', label: 'Red', max: upper));
   return out;
@@ -64,23 +68,32 @@ Future<void> loadBands() async {
   }
 }
 
-/// The whole percentage shown on screen for a ratio (half rounds up).
-int pctOf(double ratio) => (ratio * 100).round();
+/// The percentage shown on screen for a ratio: 2 decimals, half rounds up (as the server).
+double pctOf(double ratio) => (ratio * 100 * 100 + 0.5).floorToDouble() / 100;
+
+/// 75 -> '75', 14.5 -> '14.5', 33.333 -> '33.33'.
+String fmtPctNum(double v) {
+  final s = v.toStringAsFixed(kDecimals);
+  return s.contains('.') ? s.replaceFirst(RegExp(r'\.?0+$'), '') : s;
+}
 
 QpBand bandOf(double ratio, [List<QpBand>? levels]) {
   final p = pctOf(ratio);
   final ls = levels ?? qpBands.value.levels;
   for (final b in ls) {
-    if ((b.min == null || p >= b.min!) && (b.max == null || p <= b.max!)) return b;
+    if (b.contains(p)) return b;
   }
   return ls.last;
 }
 
-/// '≥ 101%', '≥ 75% to ≤ 100%', '≤ 49%'.
+String _lo(QpBand b) => '${b.minIncl ? '≥' : '>'} ${fmtPctNum(b.min!)}%';
+String _hi(QpBand b) => '${b.maxIncl ? '≤' : '<'} ${fmtPctNum(b.max!)}%';
+
+/// '> 100%', '≥ 75% to ≤ 100%', '≥ 50% to < 75%', '< 50%'.
 String bandRange(QpBand b) {
-  if (b.max == null) return '≥ ${b.min}%';
-  if (b.min == null) return '≤ ${b.max}%';
-  return '≥ ${b.min}% to ≤ ${b.max}%';
+  if (b.max == null) return _lo(b);
+  if (b.min == null) return _hi(b);
+  return '${_lo(b)} to ${_hi(b)}';
 }
 
 String bandMeaning(String key) => switch (key) {
@@ -110,8 +123,10 @@ class _BandsEditor extends StatefulWidget {
 }
 
 class _BandsEditorState extends State<_BandsEditor> {
-  late List<int?> _mins = [...widget.initial.editableMins];
-  late List<TextEditingController> _ctrls = [for (final m in _mins) TextEditingController(text: '$m')];
+  late List<double?> _mins = [...widget.initial.editableMins];
+  late List<TextEditingController> _ctrls = [
+    for (final m in _mins) TextEditingController(text: fmtPctNum(m!))
+  ];
   bool _saving = false;
   String? _serverError;
 
@@ -123,30 +138,25 @@ class _BandsEditorState extends State<_BandsEditor> {
     super.dispose();
   }
 
-  void _setMins(List<int> mins) {
+  void _setMins(List<double> mins) {
     for (final c in _ctrls) {
       c.dispose();
     }
     setState(() {
       _mins = [...mins];
-      _ctrls = [for (final m in mins) TextEditingController(text: '$m')];
+      _ctrls = [for (final m in mins) TextEditingController(text: fmtPctNum(m))];
       _serverError = null;
     });
   }
 
-  /// Highest lower limit allowed for level i: one below the level above it.
-  int _ceiling(int i) {
-    if (i == 0) return kGreenMax;
-    final above = _mins[i - 1];
-    return above == null ? kGreenMax : above - 1;
-  }
-
+  /// Green's lower limit can be up to 100%; any other must be below the level above it.
   String? _error(int i) {
     final v = _mins[i];
-    if (v == null) return 'Enter a whole number';
-    if (v > _ceiling(i)) return 'Must be ≤ ${_ceiling(i)}%';
-    if (i == _mins.length - 1 && v < 1) return 'Must be ≥ 1% so Red keeps a range';
-    if (i < _mins.length - 1 && v < 2) return 'Leave room for the levels below';
+    if (v == null) return 'Enter a number (up to $kDecimals decimals)';
+    if (i == 0 && v > kGreenMax) return 'Must be ≤ ${fmtPctNum(kGreenMax)}%';
+    final above = i == 0 ? null : _mins[i - 1];
+    if (above != null && v >= above) return 'Must be below ${fmtPctNum(above)}%';
+    if (v <= 0) return i == _mins.length - 1 ? 'Must be above 0% so Red keeps a range' : 'Must be above 0%';
     return null;
   }
 
@@ -155,9 +165,9 @@ class _BandsEditorState extends State<_BandsEditor> {
   int get _levelCount => _mins.length + 2;
 
   void _addLevel() {
-    final last = _mins.last ?? 2;
-    if (last < 2) return;
-    final next = (last / 2).floor().clamp(1, last - 1);
+    final last = _mins.last ?? 0;
+    if (last < 0.02) return;
+    final next = (last * 50).floorToDouble() / 100; // half of it, 2 decimals
     _setMins([..._mins.map((e) => e ?? 1), next]);
   }
 
@@ -169,7 +179,7 @@ class _BandsEditorState extends State<_BandsEditor> {
       _serverError = null;
     });
     try {
-      qpBands.value = await QpBandsApi.saveBands(_mins.cast<int>());
+      qpBands.value = await QpBandsApi.saveBands(_mins.cast<double>());
       if (mounted) Navigator.pop(context);
     } catch (e) {
       if (mounted) setState(() => _serverError = e.toString().replaceFirst('Exception: ', ''));
@@ -196,7 +206,7 @@ class _BandsEditorState extends State<_BandsEditor> {
   @override
   Widget build(BuildContext context) {
     final narrow = MediaQuery.sizeOf(context).width < 520;
-    final preview = bandsFromMins([for (var i = 0; i < _mins.length; i++) _mins[i] ?? _ceiling(i)]);
+    final preview = bandsFromMins([for (var i = 0; i < _mins.length; i++) _mins[i] ?? (i == 0 ? kGreenMax : 0)]);
     final upd = widget.initial;
     return Dialog(
       insetPadding: EdgeInsets.symmetric(horizontal: narrow ? 12 : 40, vertical: 24),
@@ -223,9 +233,10 @@ class _BandsEditorState extends State<_BandsEditor> {
               ]),
               Text(
                 widget.editable
-                    ? 'Applies to everyone. Change a lower limit and the band below adjusts itself. '
+                    ? 'Applies to everyone. Change a lower limit and the band below adjusts itself: it runs up to '
+                        'just under that limit, so no value is left out. Decimals are allowed. '
                         'Blue, Green and Red are always present; you can add Yellow and Orange ($kMinLevels–$kMaxLevels levels).'
-                    : 'Set by an administrator for everyone. Achievement is achieved ÷ planned, as a whole percentage.',
+                    : 'Set by an administrator for everyone. Achievement is achieved ÷ planned, as a percentage.',
                 style: const TextStyle(fontSize: 12.5, color: Color(0xFF6B7280)),
               ),
               const SizedBox(height: 14),
@@ -259,7 +270,7 @@ class _BandsEditorState extends State<_BandsEditor> {
                   children: [
                     Wrap(spacing: 4, children: [
                       TextButton.icon(
-                        onPressed: _saving || _levelCount >= kMaxLevels || (_mins.last ?? 0) < 2 ? null : _addLevel,
+                        onPressed: _saving || _levelCount >= kMaxLevels || (_mins.last ?? 0) < 0.02 ? null : _addLevel,
                         icon: const Icon(Icons.add, size: 18),
                         label: Text(_levelCount >= kMaxLevels
                             ? 'Max $kMaxLevels levels'
@@ -341,7 +352,7 @@ class _BandsEditorState extends State<_BandsEditor> {
           SizedBox(
             width: 34,
             child: Tooltip(
-              message: locked ? 'Fixed: anything above 100% of plan' : 'Adjusts to the level above it',
+              message: locked ? 'Fixed: anything above 100% of plan' : 'Everything below the lowest limit above it',
               child: Icon(locked ? Icons.lock_outline : Icons.auto_fix_high_outlined,
                   size: 16, color: const Color(0xFF9AA3AF)),
             ),
@@ -353,13 +364,16 @@ class _BandsEditorState extends State<_BandsEditor> {
     final err = widget.editable ? _error(i) : null;
     final removable = widget.editable && i > 0 && i == _mins.length - 1 && _levelCount > kMinLevels;
     final field = SizedBox(
-      width: 74,
+      width: 86,
       child: TextField(
         controller: _ctrls[i],
         enabled: widget.editable && !_saving,
         textAlign: TextAlign.right,
-        keyboardType: TextInputType.number,
-        inputFormatters: [FilteringTextInputFormatter.digitsOnly, LengthLimitingTextInputFormatter(3)],
+        keyboardType: const TextInputType.numberWithOptions(decimal: true),
+        inputFormatters: [
+          // up to 3 digits, then up to 2 decimals
+          FilteringTextInputFormatter.allow(RegExp(r'^\d{0,3}(\.\d{0,2})?')),
+        ],
         decoration: InputDecoration(
           isDense: true,
           suffixText: '%',
@@ -374,7 +388,7 @@ class _BandsEditorState extends State<_BandsEditor> {
               borderSide: BorderSide(color: err == null ? const Color(0xFFCFD5DD) : const Color(0xFFC62828))),
         ),
         onChanged: (v) => setState(() {
-          _mins[i] = int.tryParse(v);
+          _mins[i] = double.tryParse(v);
           _serverError = null;
         }),
       ),
@@ -382,7 +396,7 @@ class _BandsEditorState extends State<_BandsEditor> {
     final range = Row(mainAxisSize: MainAxisSize.min, children: [
       const Text('≥ ', style: TextStyle(fontWeight: FontWeight.w700)),
       field,
-      Text('  to  ≤ ${b.max}%', style: TextStyle(fontWeight: FontWeight.w700, color: kBandText[b.key])),
+      Text('  to  ${b.maxIncl ? '≤' : '<'} ${fmtPctNum(b.max!)}%', style: TextStyle(fontWeight: FontWeight.w700, color: kBandText[b.key])),
       SizedBox(
         width: 34,
         child: removable

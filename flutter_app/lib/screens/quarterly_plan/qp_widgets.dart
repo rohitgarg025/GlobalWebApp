@@ -17,7 +17,7 @@ Color ratioColor(double r) => kBandText[bandOf(r).key]!;
 /// Fill colour of the band an achievement ratio falls in.
 Color ratioFill(double r) => kBandFill[bandOf(r).key]!;
 
-String fmtPct(double r) => '${pctOf(r)}%';
+String fmtPct(double r) => '${fmtPctNum(pctOf(r))}%';
 
 /// 6133 -> "6,133"; 13.25 -> "13.25"; 2.5 -> "2.5".
 String fmtQty(double? v) {

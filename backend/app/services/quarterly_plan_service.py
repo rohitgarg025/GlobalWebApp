@@ -288,12 +288,17 @@ BAND_XLSX_TEXT = {"blue": "1565C0", "green": "2E7D32", "yellow": "8A6D00", "oran
 
 
 def band_range_text(level: dict) -> str:
-    """'≥ 101%', '≥ 75% to ≤ 100%', '≤ 49%' (whole percentages, ranges never overlap)."""
+    """'> 100%', '≥ 75% to ≤ 100%', '≥ 50% to < 75%', '< 50%' (no gaps, no overlaps)."""
+    def lo():
+        return f"{'≥' if level['min_incl'] else '>'} {level['min']}%"
+
+    def hi():
+        return f"{'≤' if level['max_incl'] else '<'} {level['max']}%"
     if level["max"] is None:
-        return f"≥ {level['min']}%"
+        return lo()
     if level["min"] is None:
-        return f"≤ {level['max']}%"
-    return f"≥ {level['min']}% to ≤ {level['max']}%"
+        return hi()
+    return f"{lo()} to {hi()}"
 
 
 def summary_xlsx(data: dict) -> bytes:
@@ -389,7 +394,7 @@ def summary_xlsx(data: dict) -> bytes:
             write_values(r, ratios, total_fill, font=bold)
             for j, it in enumerate(its):
                 cell = ws.cell(row=r, column=len(fixed) + 1 + j)
-                cell.number_format = "0%"
+                cell.number_format = "0.00%"
                 if it["key"] in ratios:
                     key = qp_bands.band_of(ratios[it["key"]], bands)
                     cell.fill, cell.font = band_fill[key], band_font[key]

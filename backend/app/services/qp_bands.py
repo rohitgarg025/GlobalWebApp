@@ -1,16 +1,16 @@
 """Quarterly Plan achievement colour bands: one company-wide setting.
 
-Achievement is a whole-number percentage (achieved / planned, rounded). Bands are ranges of
-whole percentages that never overlap, from top to bottom:
+Achievement is achieved / planned as a percentage with up to 2 decimals (the figure shown on
+screen). Bands cover every percentage with no gaps and no overlaps, from top to bottom:
 
-  Blue    >= 101%        fixed; above plan, needs attention
-  Green   min .. 100%    required; upper limit fixed at 100%
-  Yellow  min .. (Green min - 1)       optional (4th level)
-  Orange  min .. (Yellow min - 1)      optional (5th level, only with Yellow)
-  Red     <= (lowest min - 1)          required
+  Blue    > 100%                     fixed; above plan, needs attention
+  Green   >= min  to <= 100%         required; upper limit fixed at 100%
+  Yellow  >= min  to <  Green min    optional (4th level)
+  Orange  >= min  to <  Yellow min   optional (5th level, only with Yellow)
+  Red     <  lowest min              required
 
-Only the lower limits of Green / Yellow / Orange are stored; each band's upper limit is one
-below the lower limit of the band above it, so changing one limit adjusts its neighbour.
+Only the lower limits of Green / Yellow / Orange are stored (up to 2 decimals). Each band ends
+just below the lower limit of the band above it, so 14.5% with Orange from 15% is Red.
 """
 from __future__ import annotations
 
@@ -23,16 +23,21 @@ from sqlalchemy.orm import Session
 from app.db.models import AppSetting
 
 SETTING_KEY = "quarterly_plan.bands"
-BLUE_MIN = 101
 GREEN_MAX = 100
 MIDDLE = ("green", "yellow", "orange")  # order of the editable bands, top to bottom
 DEFAULT = {"green": 75, "yellow": 50}
 LABELS = {"blue": "Blue", "green": "Green", "yellow": "Yellow", "orange": "Orange", "red": "Red"}
+DECIMALS = 2
 
 
-def validate(mins: dict) -> dict[str, int]:
-    """Check and normalise {"green": 75, "yellow": 50, "orange": None}; raise 422 when invalid."""
-    out: dict[str, int] = {}
+def _num(v: float) -> int | float:
+    """75.0 -> 75, 14.5 -> 14.5 (keeps the stored setting and the API tidy)."""
+    return int(v) if float(v).is_integer() else float(v)
+
+
+def validate(mins: dict) -> dict[str, int | float]:
+    """Check and normalise {"green": 75, "yellow": 50.5, "orange": None}; raise 422 when invalid."""
+    out: dict[str, int | float] = {}
     for key in MIDDLE:
         v = mins.get(key)
         if v is None:
@@ -41,32 +46,39 @@ def validate(mins: dict) -> dict[str, int]:
                 if mins.get(lower) is not None:
                     raise HTTPException(422, f"{LABELS[lower]} needs {LABELS[key]}.")
             break
-        if isinstance(v, bool) or not isinstance(v, (int, float)) or v != int(v):
-            raise HTTPException(422, f"{LABELS[key]}: the lower limit must be a whole number.")
-        out[key] = int(v)
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
+            raise HTTPException(422, f"{LABELS[key]}: the lower limit must be a number.")
+        if round(v, DECIMALS) != v:
+            raise HTTPException(422, f"{LABELS[key]}: use at most {DECIMALS} decimals.")
+        out[key] = _num(v)
     if "green" not in out:
         raise HTTPException(422, "Green is required.")
-    top = GREEN_MAX
+    top, top_label = GREEN_MAX, None
     for key, v in out.items():
-        if v > top:
+        if top_label is None and v > top:
             raise HTTPException(422, f"{LABELS[key]}: the lower limit must be {top}% or less.")
-        top = v - 1
-    last = list(out.values())[-1]
-    if last < 1:
-        raise HTTPException(422, f"{LABELS[list(out)[-1]]}: the lower limit must be at least 1% so Red keeps a range.")
+        if top_label is not None and v >= top:
+            raise HTTPException(422, f"{LABELS[key]}: the lower limit must be below {top_label}'s ({_num(top)}%).")
+        top, top_label = v, LABELS[key]
+    if list(out.values())[-1] <= 0:
+        raise HTTPException(422, f"{LABELS[list(out)[-1]]}: the lower limit must be above 0% so Red keeps a range.")
     return out
 
 
-def expand(mins: dict[str, int]) -> list[dict]:
-    """The full band list, top to bottom, with both limits of every band (None = open)."""
-    levels = [{"key": "blue", "label": "Blue", "min": BLUE_MIN, "max": None, "editable": False}]
-    upper = GREEN_MAX
+def expand(mins: dict) -> list[dict]:
+    """The full band list, top to bottom. min is always inclusive (>=) and max inclusive only
+    for Green's 100% (<=); every other max is exclusive (<). None = open."""
+    levels = [{"key": "blue", "label": "Blue", "min": GREEN_MAX, "min_incl": False,
+               "max": None, "max_incl": False, "editable": False}]
+    upper, incl = GREEN_MAX, True
     for key in MIDDLE:
         if key not in mins:
             break
-        levels.append({"key": key, "label": LABELS[key], "min": mins[key], "max": upper, "editable": True})
-        upper = mins[key] - 1
-    levels.append({"key": "red", "label": "Red", "min": None, "max": upper, "editable": False})
+        levels.append({"key": key, "label": LABELS[key], "min": mins[key], "min_incl": True,
+                       "max": upper, "max_incl": incl, "editable": True})
+        upper, incl = mins[key], False
+    levels.append({"key": "red", "label": "Red", "min": None, "min_incl": True,
+                   "max": upper, "max_incl": False, "editable": False})
     return levels
 
 
@@ -119,14 +131,14 @@ def reset(db: Session) -> dict:
     return get(db)
 
 
-def percent(ratio: float) -> int:
-    """Achieved / planned as the whole percentage shown on screen (half rounds up)."""
-    return int(math.floor(ratio * 100 + 0.5))
+def percent(ratio: float) -> float:
+    """Achieved / planned as the percentage shown on screen: 2 decimals, half rounds up."""
+    return math.floor(ratio * 100 * 10**DECIMALS + 0.5) / 10**DECIMALS
 
 
-def band_of(ratio: float, mins: dict[str, int]) -> str:
+def band_of(ratio: float, mins: dict) -> str:
     p = percent(ratio)
-    if p >= BLUE_MIN:
+    if p > GREEN_MAX:
         return "blue"
     for key in MIDDLE:
         if key in mins and p >= mins[key]:
