@@ -26,11 +26,11 @@ const _cLine = Color(0xFFB0B7C3);
 const _cReadOnly = Color(0xFFF7F8FA);
 
 // column widths
-const double _wSno = 48, _wDesc = 320, _wUnit = 64, _wEst = 120, _wExec = 150;
+const double _wSno = 48, _wDesc = 320, _wUnit = 64;
 const double _wMonth = 100, _wTot = 110, _wDate = 124, _wRem = 240, _wAct = 44;
 const double _rowH = 38, _headH = 28;
 const double _tableW =
-    _wSno + _wDesc + _wUnit + _wEst + _wExec + 3 * _wMonth + _wTot + 3 * _wMonth + _wTot + 2 * _wDate + _wRem + _wAct;
+    _wSno + _wDesc + _wUnit + 3 * _wMonth + _wTot + 3 * _wMonth + _wTot + 2 * _wDate + _wRem + _wAct;
 
 class _QpPqsTabState extends State<QpPqsTab> {
   PqsOptions? _options;
@@ -110,7 +110,8 @@ class _QpPqsTabState extends State<QpPqsTab> {
   }
 
   bool get _dirty => _sheet != null && jsonEncode(_sheet!.toJson()) != _saved;
-  bool get _canEdit => _sheet != null && (_sheet!.editHigh || _sheet!.editLow);
+  bool get _canEdit =>
+      _sheet != null && (_sheet!.editHigh || _sheet!.editLow || _sheet!.setSubmission);
 
   Future<bool> _confirm(String title, String body, {String ok = 'Discard'}) async {
     final r = await showDialog<bool>(
@@ -392,6 +393,7 @@ class _QpPqsTabState extends State<QpPqsTab> {
                 _filterBar(c.maxWidth - 2 * pad),
                 const SizedBox(height: 12),
                 if (s != null && s.exists && _error == null) _existingNotice(s),
+                if (s != null && s.planLocked && _error == null) _lockNotice(s),
               ]),
             ),
           ],
@@ -503,12 +505,15 @@ class _QpPqsTabState extends State<QpPqsTab> {
   }
 
   Widget _statusLine(PqsSheet s) {
-    final role = s.editHigh && s.editLow
-        ? 'Admin: you set the work items and the rows under them'
-        : s.editHigh
-            ? 'Head office: you set the work items (green rows); the project manager fills the rows under them'
+    final role = s.setSubmission && s.editLow
+        ? 'Admin: you set the work items, the rows under them and the submission date'
+        : s.setSubmission
+            ? 'Head office: you set the work items (green rows) and the submission date; '
+                'the project manager fills the rows under them'
             : s.editLow
-                ? 'Project manager: you add, change and delete the rows under each work item'
+                ? (s.editPlan
+                    ? 'Project manager: you add, change and delete the rows under each work item'
+                    : 'Project manager: planning is locked; you fill achieved quantities, dates and remarks')
                 : 'View only';
     final saved = s.updatedAt == null
         ? 'Not saved yet'
@@ -535,8 +540,12 @@ class _QpPqsTabState extends State<QpPqsTab> {
     if (_loadingOptions || (_loadingSheet && _sheet == null)) {
       return const Center(child: CircularProgressIndicator());
     }
+    // The space under the filter bar can be very short on a small window, so the
+    // messages below scroll rather than overflow.
     if (_error != null) {
       return Center(
+        child: SingleChildScrollView(
+        padding: const EdgeInsets.all(12),
         child: Column(mainAxisSize: MainAxisSize.min, children: [
           const Icon(Icons.error_outline, color: kBad, size: 36),
           const SizedBox(height: 8),
@@ -544,11 +553,14 @@ class _QpPqsTabState extends State<QpPqsTab> {
           const SizedBox(height: 12),
           OutlinedButton(onPressed: _options == null ? _loadOptions : _loadSheet, child: const Text('Try again')),
         ]),
+        ),
       );
     }
     final s = _sheet;
     if (s == null || _projectId == null) {
       return _panel(Center(
+        child: SingleChildScrollView(
+        padding: const EdgeInsets.all(12),
         child: Column(mainAxisSize: MainAxisSize.min, children: [
           Icon(Icons.apartment_outlined, size: 48, color: Colors.grey.shade400),
           const SizedBox(height: 12),
@@ -556,8 +568,9 @@ class _QpPqsTabState extends State<QpPqsTab> {
               style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: kQpInk)),
           const SizedBox(height: 4),
           const Text('Its Quantity Planning Sheet for the chosen quarter opens here.',
-              style: TextStyle(color: kQpMuted)),
+              textAlign: TextAlign.center, style: TextStyle(color: kQpMuted)),
         ]),
+        ),
       ));
     }
     return Stack(children: [
@@ -573,7 +586,9 @@ class _QpPqsTabState extends State<QpPqsTab> {
         : s.editHigh
             ? 'Change the work items below and save, or delete the sheet.'
             : s.editLow
-                ? 'Change the rows below and save.'
+                ? (s.editPlan
+                    ? 'Change the rows below and save.'
+                    : 'Fill achieved quantities, schedule dates and remarks below and save.')
                 : 'You can view it.';
     return Container(
       margin: const EdgeInsets.only(bottom: 10),
@@ -591,6 +606,34 @@ class _QpPqsTabState extends State<QpPqsTab> {
             'Planning data for ${fyLabel(s.fyYear)} Q${s.quarter} already exists for ${s.projectName}. $what',
             style: const TextStyle(fontSize: 13, color: kQpInk),
           ),
+        ),
+      ]),
+    );
+  }
+
+  Widget _lockNotice(PqsSheet s) {
+    final admin = s.setSubmission && s.editLow;
+    final rest = admin
+        ? 'As an admin you can still change the plan.'
+        : s.editLow
+            ? 'Work items, rows and planned quantities can no longer change; '
+                'you can still fill achieved quantities, schedule dates and remarks.'
+            : 'Work items, rows and planned quantities can no longer change.'
+                '${s.setSubmission ? ' You can still change the submission date.' : ''}';
+    return Container(
+      margin: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      decoration: BoxDecoration(
+        color: kWarn.withValues(alpha: 0.07),
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: kWarn.withValues(alpha: 0.35)),
+      ),
+      child: Row(children: [
+        const Icon(Icons.lock_outline, size: 16, color: kWarn),
+        const SizedBox(width: 8),
+        Expanded(
+          child: Text('Planning is locked because ${s.lockReason ?? 'its deadline has passed'}. $rest',
+              style: const TextStyle(fontSize: 13, color: kQpInk)),
         ),
       ]),
     );
@@ -616,7 +659,7 @@ class _QpPqsTabState extends State<QpPqsTab> {
       for (var j = 0; j < b.rows.length; j++) {
         rows.add(_lowRow(s, b, b.rows[j], j));
       }
-      if (s.editLow && b.itemKey != null) rows.add(_rowButtons(b));
+      if (s.editPlan && b.itemKey != null) rows.add(_rowButtons(b));
       rows.add(_totalRow(b));
     }
     if (s.blocks.isEmpty) rows.add(_noBlocks(s));
@@ -630,20 +673,35 @@ class _QpPqsTabState extends State<QpPqsTab> {
         scrollDirection: Axis.horizontal,
         child: SizedBox(
           width: _tableW,
-          child: Column(children: [
-            _sheetHeader(s),
-            _columnHeader(s),
-            Expanded(
-              // no controller: the rows scroll with the page's NestedScrollView
-              child: Scrollbar(
+          child: LayoutBuilder(builder: (context, c) {
+            // The sheet header and column headings stay put above the rows when there is
+            // room for them and a few rows; on a short window they scroll with the rows
+            // instead, so nothing gets cut off.
+            const fixedH = 32 + 64 + 3 * _headH;
+            if (c.maxHeight < fixedH + 3 * _rowH) {
+              return Scrollbar(
                 child: ListView(
                   primary: true,
                   padding: const EdgeInsets.only(bottom: 24),
-                  children: rows,
+                  children: [_sheetHeader(s), _columnHeader(s), ...rows],
+                ),
+              );
+            }
+            return Column(children: [
+              _sheetHeader(s),
+              _columnHeader(s),
+              Expanded(
+                // no controller: the rows scroll with the page's NestedScrollView
+                child: Scrollbar(
+                  child: ListView(
+                    primary: true,
+                    padding: const EdgeInsets.only(bottom: 24),
+                    children: rows,
+                  ),
                 ),
               ),
-            ),
-          ]),
+            ]);
+          }),
         ),
       ),
     );
@@ -668,45 +726,48 @@ class _QpPqsTabState extends State<QpPqsTab> {
   static const _plain = TextStyle(fontSize: 13, color: kQpInk);
 
   Widget _sheetHeader(PqsSheet s) {
-    const labelW = _wSno + _wDesc + _wUnit + _wEst;
+    const labelW = _wSno + _wDesc + _wUnit;
     const dateW = _wRem + _wAct + _wDate;
     return Column(children: [
       _cell(_tableW, Text(s.title, style: _bold.copyWith(fontSize: 15)), color: _cTitle, h: 32),
       Row(children: [
+        _cell(labelW, const Text('Project Name', style: _bold), color: _cHead, h: 64),
+        _cell(_tableW - labelW - dateW, Text(s.projectName, style: _bold), color: _cHead, h: 64),
         Column(children: [
-          Row(children: [
-            _cell(labelW, const Text('Project Name', style: _bold), color: _cHead, h: 32),
-            _cell(_tableW - labelW - dateW, Text(s.projectName, style: _bold), color: _cHead, h: 32),
-          ]),
-          Row(children: [
-            _cell(labelW, const Text('Total Project Area', style: _bold), color: _cHead, h: 36),
-            _cell(
-              _tableW - labelW - dateW,
-              Row(children: [
+          _cell(dateW, Text('Issue Date :- ${_date(s.sheetDate)}', style: _bold.copyWith(fontSize: 14)),
+              color: _cHead, h: 32, align: Alignment.center),
+          _cell(
+            dateW,
+            Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+              Text('Submission Date :- ', style: _bold.copyWith(fontSize: 14)),
+              if (s.setSubmission)
                 SizedBox(
-                  width: 160,
-                  child: s.editLow
-                      ? _NumField(
-                          key: ValueKey('area-${s.projectId}-${s.fyYear}-${s.quarter}-${s.version}'),
-                          value: s.totalArea,
-                          bold: true,
-                          onChanged: (v) {
-                            s.totalArea = v;
-                            _changed();
-                          },
-                        )
-                      : Text(fmtQty(s.totalArea), style: _bold),
-                ),
-                const SizedBox(width: 6),
-                const Text('Sq.ft.', style: _bold),
-              ]),
-              color: _cHead,
-              h: 36,
-            ),
-          ]),
+                  width: 150,
+                  child: Tooltip(
+                    message: 'Planned quantities lock on this date, or when the quarter starts if that is earlier',
+                    child: _DateField(
+                      value: s.submissionDate,
+                      enabled: true,
+                      format: _date,
+                      initial: s.quarterStart,
+                      bold: true,
+                      onChanged: (d) {
+                        s.submissionDate = d;
+                        _changed();
+                      },
+                    ),
+                  ),
+                )
+              else
+                Text(s.submissionDate == null ? 'Not set' : _date(s.submissionDate!),
+                    style: s.submissionDate == null
+                        ? const TextStyle(fontSize: 14, color: kQpMuted)
+                        : _bold.copyWith(fontSize: 14)),
+            ]),
+            color: _cHead,
+            h: 32,
+          ),
         ]),
-        _cell(dateW, Text('Date :- ${_date(s.sheetDate)}', style: _bold.copyWith(fontSize: 14)),
-            color: _cHead, h: 68, align: Alignment.center),
       ]),
     ]);
   }
@@ -728,8 +789,6 @@ class _QpPqsTabState extends State<QpPqsTab> {
       tall(_wSno, 'S.No'),
       tall(_wDesc, 'Work Description'),
       tall(_wUnit, 'Unit'),
-      tall(_wEst, 'Total Estimated Qty for Project'),
-      tall(_wExec, 'Indicate your best estimate of Qty Executed till ${s.executedTill}'),
       monthGroup('Quantity Planned'),
       tall(_wTot, 'Total Planned'),
       monthGroup('Quantity Achieved'),
@@ -779,7 +838,7 @@ class _QpPqsTabState extends State<QpPqsTab> {
             ),
           )
         : Text(_itemLabel(b), style: _bold, overflow: TextOverflow.ellipsis);
-    const rest = _wEst + _wExec + 3 * _wMonth + _wTot + 3 * _wMonth + _wTot + 2 * _wDate + _wRem;
+    const rest = 3 * _wMonth + _wTot + 3 * _wMonth + _wTot + 2 * _wDate + _wRem;
     return Row(children: [
       _cell(_wSno, Text('${i + 1}', style: _bold), color: _cHigh, align: Alignment.center),
       _cell(_wDesc, desc, color: _cHigh),
@@ -805,18 +864,20 @@ class _QpPqsTabState extends State<QpPqsTab> {
 
   Widget _lowRow(PqsSheet s, PqsBlock b, PqsRow r, int j) {
     final edit = s.editLow;
+    final plan = s.editPlan;
     final bg = edit ? Colors.white : _cReadOnly;
+    final planBg = plan ? Colors.white : _cReadOnly;
     String k(String f) => '${r.uid}-$f';
 
-    Widget numCell(double w, double? v, ValueChanged<double?> set, String f) => _cell(
+    Widget numCell(double w, double? v, ValueChanged<double?> set, String f, {bool on = true}) => _cell(
           w,
-          edit
+          edit && on
               ? _NumField(key: ValueKey(k(f)), value: v, onChanged: (x) {
                   set(x);
                   _changed();
                 })
               : Text(fmtQty(v), style: _plain),
-          color: bg,
+          color: edit && on ? Colors.white : _cReadOnly,
           align: Alignment.centerRight,
         );
 
@@ -826,7 +887,7 @@ class _QpPqsTabState extends State<QpPqsTab> {
             value: v,
             enabled: edit,
             format: _date,
-            initial: s.months.first,
+            initial: DateTime.parse('${s.months.first.month}-01'),
             onChanged: (d) {
               set(d);
               _changed();
@@ -842,7 +903,7 @@ class _QpPqsTabState extends State<QpPqsTab> {
       _cell(_wSno, Text(_rowNo(j), style: _plain), color: bg, align: Alignment.center),
       _cell(
         _wDesc,
-        edit
+        plan
             ? _TextCell(
                 key: ValueKey(k('desc')),
                 value: r.description,
@@ -853,12 +914,10 @@ class _QpPqsTabState extends State<QpPqsTab> {
                 },
               )
             : Text(r.description, style: _plain, overflow: TextOverflow.ellipsis),
-        color: bg,
+        color: planBg,
       ),
       _cell(_wUnit, Text(_unit(b), style: _plain), color: bg, align: Alignment.center),
-      numCell(_wEst, r.estTotalQty, (v) => r.estTotalQty = v, 'est'),
-      numCell(_wExec, r.executedQty, (v) => r.executedQty = v, 'exec'),
-      for (var m = 0; m < 3; m++) numCell(_wMonth, r.plan[m], (v) => r.plan[m] = v, 'p$m'),
+      for (var m = 0; m < 3; m++) numCell(_wMonth, r.plan[m], (v) => r.plan[m] = v, 'p$m', on: plan),
       _cell(_wTot, Text(fmtQty(totPlan), style: _bold), color: _cReadOnly, align: Alignment.centerRight),
       for (var m = 0; m < 3; m++) numCell(_wMonth, r.achieved[m], (v) => r.achieved[m] = v, 'a$m'),
       _cell(_wTot, Text(fmtQty(totAch), style: _bold), color: _cReadOnly, align: Alignment.centerRight),
@@ -880,7 +939,7 @@ class _QpPqsTabState extends State<QpPqsTab> {
       ),
       _cell(
         _wAct,
-        edit
+        plan
             ? IconButton(
                 tooltip: 'Delete row ${_rowNo(j)}',
                 iconSize: 18,
@@ -975,8 +1034,6 @@ class _QpPqsTabState extends State<QpPqsTab> {
       _cell(_wSno, null, color: _cTotal),
       _cell(_wDesc, const Text('Total', style: _bold), color: _cTotal),
       _cell(_wUnit, null, color: _cTotal),
-      n(_wEst, col((r) => r.estTotalQty)),
-      n(_wExec, col((r) => r.executedQty)),
       for (var m = 0; m < 3; m++) n(_wMonth, col((r) => r.plan[m])),
       n(_wTot, col((r) => _sum(r.plan)), always: true),
       for (var m = 0; m < 3; m++) n(_wMonth, col((r) => r.achieved[m])),
@@ -997,9 +1054,8 @@ const _inputDecoration = InputDecoration(
 class _NumField extends StatefulWidget {
   final double? value;
   final ValueChanged<double?> onChanged;
-  final bool bold;
 
-  const _NumField({super.key, required this.value, required this.onChanged, this.bold = false});
+  const _NumField({super.key, required this.value, required this.onChanged});
 
   @override
   State<_NumField> createState() => _NumFieldState();
@@ -1028,7 +1084,7 @@ class _NumFieldState extends State<_NumField> {
       textAlign: TextAlign.right,
       keyboardType: const TextInputType.numberWithOptions(decimal: true),
       inputFormatters: [FilteringTextInputFormatter.allow(RegExp(r'^\d*\.?\d{0,3}'))],
-      style: TextStyle(fontSize: 13, color: kQpInk, fontWeight: widget.bold ? FontWeight.w700 : FontWeight.normal),
+      style: TextStyle(fontSize: 13, color: kQpInk, fontWeight: FontWeight.normal),
       decoration: _inputDecoration.copyWith(hintText: '–', hintStyle: const TextStyle(color: Color(0xFFC4C9D2))),
       onChanged: (t) => widget.onChanged(t.isEmpty ? null : double.tryParse(t)),
     );
@@ -1073,8 +1129,9 @@ class _DateField extends StatelessWidget {
   final DateTime? value;
   final bool enabled;
   final String Function(DateTime) format;
-  final PqsMonth initial;
+  final DateTime initial; // where the picker opens when no date is set
   final ValueChanged<DateTime?> onChanged;
+  final bool bold;
 
   const _DateField({
     required this.value,
@@ -1082,10 +1139,11 @@ class _DateField extends StatelessWidget {
     required this.format,
     required this.initial,
     required this.onChanged,
+    this.bold = false,
   });
 
   Future<void> _pick(BuildContext context) async {
-    final first = DateTime.parse('${initial.month}-01');
+    final first = initial;
     final d = await showDatePicker(
       context: context,
       initialDate: value ?? first,
@@ -1098,7 +1156,10 @@ class _DateField extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final text = Text(value == null ? (enabled ? 'Set date' : '') : format(value!),
-        style: TextStyle(fontSize: 13, color: value == null ? const Color(0xFFB0B7C3) : kQpInk));
+        style: TextStyle(
+            fontSize: bold ? 14 : 13,
+            fontWeight: bold && value != null ? FontWeight.w700 : FontWeight.normal,
+            color: value == null ? const Color(0xFFB0B7C3) : kQpInk));
     if (!enabled) return text;
     return Row(children: [
       Expanded(

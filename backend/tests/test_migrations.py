@@ -124,6 +124,29 @@ class MigrationTests(unittest.TestCase):
         with eng.connect() as c:
             self.assertEqual(c.execute(text("SELECT count(*) FROM drawing_revisions")).scalar_one(), 1)
 
+    def test_pqs_column_drop_keeps_rows_under_work_items(self):
+        """0018 once rebuilt qp_pqs_rows, and the self-referencing cascade deleted every row
+        under a work item. The rows and their values must survive the upgrade."""
+        from alembic import command
+
+        eng = self._use("pqs.db")
+        database.init_db()
+        command.downgrade(database._alembic_config(), "0017")
+        with eng.begin() as c:
+            c.execute(text("INSERT INTO projects (id, name, status) VALUES (1, 'P1', 'active')"))
+            c.execute(text("INSERT INTO qp_plans (id, project_id, fy_year, quarter) VALUES (1, 1, 2026, 4)"))
+            c.execute(text("INSERT INTO qp_pqs_rows (id, plan_id, parent_id, position, item_key) "
+                           "VALUES (1, 1, NULL, 0, 'rcc')"))
+            c.execute(text("INSERT INTO qp_pqs_rows (id, plan_id, parent_id, position, description, plan_m1, "
+                           "est_total_qty, remarks) VALUES (2, 1, 1, 0, 'Tower A', 12.5, 99, 'ok')"))
+        database.init_db()
+        self.assertEqual(self._version(eng), "0018")
+        self.assertEqual(self._schema_diff(eng), [])
+        with eng.connect() as c:
+            self.assertEqual(c.execute(text("SELECT id, parent_id, description, plan_m1, remarks FROM qp_pqs_rows "
+                                            "ORDER BY id")).all(),
+                             [(1, None, None, None, None), (2, 1, "Tower A", 12.5, "ok")])
+
     def test_sqlite_foreign_keys_enforced(self):
         eng = self._use("fk.db")
         database.init_db()

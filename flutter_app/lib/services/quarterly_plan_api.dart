@@ -332,8 +332,6 @@ class PqsRow {
   final int uid = ++_uidSeq; // stable widget key, also for rows not saved yet
   int? id;
   String description;
-  double? estTotalQty;
-  double? executedQty;
   List<double?> plan;
   List<double?> achieved;
   DateTime? startDate;
@@ -343,8 +341,6 @@ class PqsRow {
   PqsRow({
     this.id,
     this.description = '',
-    this.estTotalQty,
-    this.executedQty,
     List<double?>? plan,
     List<double?>? achieved,
     this.startDate,
@@ -356,8 +352,6 @@ class PqsRow {
   factory PqsRow.fromJson(Map<String, dynamic> j) => PqsRow(
         id: j['id'] as int?,
         description: j['description'] as String? ?? '',
-        estTotalQty: _numOrNull(j['est_total_qty']),
-        executedQty: _numOrNull(j['executed_qty']),
         plan: _three(j['plan']),
         achieved: _three(j['achieved']),
         startDate: _dateOrNull(j['start_date']),
@@ -367,8 +361,6 @@ class PqsRow {
 
   bool get isEmpty =>
       description.trim().isEmpty &&
-      estTotalQty == null &&
-      executedQty == null &&
       plan.every((v) => v == null) &&
       achieved.every((v) => v == null) &&
       startDate == null &&
@@ -378,8 +370,6 @@ class PqsRow {
   Map<String, dynamic> toJson() => {
         if (id != null) 'id': id,
         'description': description.trim(),
-        'est_total_qty': estTotalQty,
-        'executed_qty': executedQty,
         'plan': plan,
         'achieved': achieved,
         'start_date': _isoDate(startDate),
@@ -428,18 +418,23 @@ class PqsSheet {
   final int quarter;
   final String title; // Planned Quantity Sheet for Oct. Nov. & Dec.- 2026
   final List<PqsMonth> months;
-  final String executedTill; // Sep 2026
   double? totalArea;
   final List<PqsBlock> blocks;
   final List<PqsItemOption> items;
-  final bool editHigh; // head office: add / remove / choose work items
-  final bool editLow; // project team: rows, quantities, dates, remarks, area
+  final bool editHigh; // head office: add / remove / choose work items (until the lock)
+  final bool editLow; // project team: achieved quantities, schedule dates, remarks
+  final bool editPlan; // project team: rows, descriptions, planned quantities (until the lock)
+  final bool setSubmission; // head office / admin: set the submission date
   final bool canDelete; // head office / admin: delete the quarter's planning data
   final bool exists; // the quarter already has planning data
   final String? version;
   final String? updatedBy;
   final DateTime? updatedAt;
-  final DateTime sheetDate; // when the sheet was first saved; today until then
+  final DateTime sheetDate; // issue date: when the sheet was first saved; today until then
+  DateTime? submissionDate; // planned quantities lock on it (or on the quarter start, if earlier)
+  final DateTime quarterStart;
+  final bool planLocked;
+  final String? lockReason; // e.g. "the quarter started on 01/10/2026"
 
   PqsSheet({
     required this.projectId,
@@ -448,18 +443,23 @@ class PqsSheet {
     required this.quarter,
     required this.title,
     required this.months,
-    required this.executedTill,
     required this.totalArea,
     required this.blocks,
     required this.items,
     required this.editHigh,
     required this.editLow,
+    required this.editPlan,
+    required this.setSubmission,
     required this.canDelete,
     required this.exists,
     this.version,
     this.updatedBy,
     this.updatedAt,
     required this.sheetDate,
+    this.submissionDate,
+    required this.quarterStart,
+    this.planLocked = false,
+    this.lockReason,
   });
 
   factory PqsSheet.fromJson(Map<String, dynamic> j) {
@@ -473,12 +473,13 @@ class PqsSheet {
       quarter: p['quarter'] as int,
       title: p['title'] as String,
       months: (p['months'] as List).map((e) => PqsMonth.fromJson(e as Map<String, dynamic>)).toList(),
-      executedTill: p['executed_till'] as String,
       totalArea: _numOrNull(j['total_area']),
       blocks: (j['blocks'] as List).map((e) => PqsBlock.fromJson(e as Map<String, dynamic>)).toList(),
       items: (j['items'] as List).map((e) => PqsItemOption.fromJson(e as Map<String, dynamic>)).toList(),
       editHigh: perms['edit_high'] as bool? ?? false,
       editLow: perms['edit_low'] as bool? ?? false,
+      editPlan: perms['edit_plan'] as bool? ?? false,
+      setSubmission: perms['set_submission'] as bool? ?? false,
       canDelete: perms['delete'] as bool? ?? false,
       exists: j['exists'] as bool? ?? false,
       version: j['version'] as String?,
@@ -486,12 +487,17 @@ class PqsSheet {
       // stored in UTC without a zone
       updatedAt: updated == null ? null : DateTime.tryParse('${updated}Z')?.toLocal(),
       sheetDate: DateTime.tryParse(j['sheet_date'] as String? ?? '') ?? DateTime.now(),
+      submissionDate: DateTime.tryParse(j['submission_date'] as String? ?? ''),
+      quarterStart: DateTime.parse(j['quarter_start'] as String),
+      planLocked: j['plan_locked'] as bool? ?? false,
+      lockReason: j['lock_reason'] as String?,
     );
   }
 
   Map<String, dynamic> toJson() => {
         'version': version,
         'total_area': totalArea,
+        if (setSubmission) 'submission_date': _isoDate(submissionDate),
         'blocks': blocks.map((b) => b.toJson()).toList(),
       };
 }

@@ -397,6 +397,7 @@ class QpPqsSheet(Base):
     plan_id = Column(Integer, ForeignKey("qp_plans.id", ondelete="CASCADE"), nullable=False, unique=True)
     total_area = Column(Float)  # Sq.ft., filled by the project manager
     created_on = Column(Date)  # the sheet's date: set when first saved, never changed after
+    submission_date = Column(Date)  # set by head office / admin; planned quantities lock on it
     updated_by = Column(String)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
@@ -412,8 +413,6 @@ class QpPqsRow(Base):
     position = Column(Integer, nullable=False, default=0)
     item_key = Column(String)       # high level only
     description = Column(Text)      # low level only
-    est_total_qty = Column(Float)   # total estimated qty for the project
-    executed_qty = Column(Float)    # best estimate executed before the quarter
     plan_m1 = Column(Float)
     plan_m2 = Column(Float)
     plan_m3 = Column(Float)
