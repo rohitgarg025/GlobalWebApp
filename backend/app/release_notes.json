@@ -1,8 +1,8 @@
 [
   {
     "date": null,
-    "title": "Voice Assistant: boards for teams and projects, filled by speaking",
-    "area": "Voice Assistant",
+    "title": "Task Management: boards for teams and projects, filled by speaking",
+    "area": "Task Management",
     "summary": "A new module for site managers who are away from a desk. Make a board for each team (Sales, Marketing, Site A) or project and add your people; only members see its tasks. Press Create and say what needs doing: you check the task, who does it, the deadline and which board it goes on, then press OK. My tasks shows everything given to you on any board; Assigned by me shows every task you gave out and where it stands. The person a task is given to can post updates by voice.",
     "sections": [
       {
@@ -24,7 +24,7 @@
       {
         "heading": "Access and data",
         "points": [
-          "Admins give access with the 'Voice Assistant (AI)' module in User Management.",
+          "Admins give access with the 'Task Management (AI)' module in User Management.",
           "Voice needs Chrome or Edge. Their speech recognition turns your voice into text (processed by Google or Microsoft). The text is then read by Claude on our server, or by the AI model in your browser.",
           "On computers that can't run the AI model, basic mode is used: tasks are read with built-in rules and titles are taken from your words.",
           "Each person sees only their own chats. The transcript and table are kept until the chat is deleted."

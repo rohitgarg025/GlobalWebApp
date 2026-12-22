@@ -9,7 +9,8 @@ import 'voice_common.dart';
 const double _kSidebar = 900; // at least this wide: a sidebar like Jira's; below: tabs at the bottom
 const _kRed = Color(0xFFB42318);
 
-/// Voice Assistant: tasks spoken into tickets, on boards for teams and projects.
+/// Task Management (internally the voice agent): tasks spoken into tickets, on boards for teams
+/// and projects.
 ///  - My tasks: everything assigned to me, on any board, and direct tasks.
 ///  - Assigned by me: every task I gave out, and where it stands.
 ///  - Boards: boards I'm on, and listed ones I can ask to join. A board is like a WhatsApp group
@@ -249,7 +250,7 @@ class _VoiceAgentScreenState extends State<VoiceAgentScreen> {
               child: const Icon(Icons.mic_rounded, color: kBrand, size: 20),
             ),
             const SizedBox(width: 10),
-            const Text('Voice Assistant', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700, color: kInk)),
+            const Text('Task Management', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700, color: kInk)),
           ]),
         ),
         item('My tasks', Icons.inbox_outlined, _page == 'mine', () => _go('mine')),

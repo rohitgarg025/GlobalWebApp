@@ -132,9 +132,9 @@ final List<NavSection> _allNavSections = [
       ),
       NavDestination(
         id: 'voice_agent',
-        label: 'Voice Assistant',
-        icon: Icons.mic_none_outlined,
-        activeIcon: Icons.mic,
+        label: 'Task Management',
+        icon: Icons.task_alt_outlined,
+        activeIcon: Icons.task_alt,
         badge: 'AI',
         requiredModule: 'voice_agent',
       ),
