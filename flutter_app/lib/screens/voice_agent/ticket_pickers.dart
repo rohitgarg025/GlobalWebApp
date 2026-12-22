@@ -3,8 +3,8 @@ import 'package:flutter/material.dart';
 import '../../services/voice_agent_api.dart';
 import 'voice_common.dart';
 
-/// Pick who does a task: someone from the team, or any name typed in. Returns the name, '' to
-/// clear, or null if cancelled.
+/// Pick who does a task: someone from the team, or any name typed in. Returns the name (or the
+/// email, when two people share that name), '' to clear, or null if cancelled.
 Future<String?> pickAssignee(BuildContext context, List<TeamMember> team, {String? current}) {
   return showModalBottomSheet<String>(
     context: context,
@@ -42,8 +42,16 @@ class _AssigneeSheetState extends State<_AssigneeSheet> {
   @override
   Widget build(BuildContext context) {
     final q = _q.text.trim().toLowerCase();
-    final hits = widget.team.where((m) => q.isEmpty || m.name.toLowerCase().contains(q)).toList();
-    final exact = widget.team.any((m) => m.name.toLowerCase() == q);
+    final hits = widget.team
+        .where((m) => q.isEmpty || m.name.toLowerCase().contains(q) || (m.email ?? '').toLowerCase().contains(q))
+        .toList();
+    final exact = widget.team.any((m) => m.name.toLowerCase() == q || (m.email ?? '').toLowerCase() == q);
+    // two people with one name (two Rahuls): pick them by email, so the right one gets the task
+    final seen = <String, int>{};
+    for (final m in widget.team) {
+      seen[m.name.toLowerCase()] = (seen[m.name.toLowerCase()] ?? 0) + 1;
+    }
+    String pickOf(TeamMember m) => (seen[m.name.toLowerCase()] ?? 0) > 1 && m.email != null ? m.email! : m.name;
     return Padding(
       padding: EdgeInsets.only(bottom: MediaQuery.of(context).viewInsets.bottom),
       child: SizedBox(
@@ -84,8 +92,9 @@ class _AssigneeSheetState extends State<_AssigneeSheet> {
                 ListTile(
                   leading: Avatar(m.name, size: 32),
                   title: Text(m.name),
+                  subtitle: m.email == null ? null : Text(m.email!, style: const TextStyle(fontSize: 12.5)),
                   trailing: m.name == widget.current ? const Icon(Icons.check, color: kBrand) : null,
-                  onTap: () => Navigator.pop(context, m.name),
+                  onTap: () => Navigator.pop(context, pickOf(m)),
                 ),
               if (widget.current != null && widget.current != 'Unassigned')
                 ListTile(

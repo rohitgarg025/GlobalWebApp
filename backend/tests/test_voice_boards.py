@@ -294,6 +294,19 @@ class BoardTests(unittest.TestCase):
         r = self.client.post(f"{A}/tickets/{mine['id']}/links", json={"ticket": theirs["key"], "kind": "relates to"})
         self.assertEqual(r.status_code, 404)
 
+    def test_two_people_with_one_name_are_told_apart_by_email(self):
+        with self.Session() as s:
+            s.add_all([AuthUser(id=21, email="a.dev@local", display_name="Dev User", role_id=3),
+                       AuthUser(id=22, email="b.dev@local", display_name="Dev User", role_id=3)])
+            s.commit()
+        t = self.client.post(f"{A}/tickets", json={"title": "Check shuttering", "assignee": "Dev User"}).json()
+        self.assertIsNone(t["assignee_user_id"])            # two of them: not guessed
+        t = self.client.post(f"{A}/tickets", json={"title": "Check shuttering", "assignee": "b.dev@local"}).json()
+        self.assertEqual((t["assignee"], t["assignee_user_id"]), ("Dev User", 22))
+        self.users[22] = AuthUser(id=22, email="b.dev@local", display_name="Dev User", role_id=3)
+        self.as_(22)
+        self.assertIn(t["id"], [x["id"] for x in self.client.get(f"{A}/tickets", params={"scope": "mine"}).json()["tickets"]])
+
     def test_admin_sees_every_board(self):
         h = self.board("Board only Neha knows")
         self.as_(ADMIN)
