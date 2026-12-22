@@ -5,6 +5,7 @@ Run: python -m unittest discover -s tests
 """
 import shutil
 import tempfile
+from pathlib import Path
 import unittest
 from datetime import date
 from unittest import mock
@@ -308,6 +309,63 @@ class BoardTests(unittest.TestCase):
         self.as_(NEHA)                           # assignee, not the creator
         self.assertFalse(self.client.get(f"{A}/tickets/{t['id']}").json()["can_move"])
         self.assertEqual(self.client.patch(f"{A}/tickets/{t['id']}", json={"board_id": theirs["id"]}).status_code, 409)
+
+    # ── attachments ────────────────────────────────────────────────────────
+
+    def _files(self, *files):
+        return [("files", (name, data, "application/octet-stream")) for name, data in files]
+
+    def test_attach_open_and_remove_files(self):
+        from app.services.voice import attachments as att
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(att.settings, "files_dir", d):
+            b = self.board("Docs", members=[PRIYA])
+            t = self.ticket(b["id"])
+            r = self.client.post(f"{A}/tickets/{t['id']}/attachments",
+                                 files=self._files(("BOQ rev2.xlsx", b"xlsx-bytes"), ("site photo.JPG", b"jpg")))
+            self.assertEqual(r.status_code, 201, r.text)
+            files = r.json()["attachments"]
+            self.assertEqual([f["name"] for f in files], ["BOQ rev2.xlsx", "site photo.JPG"])
+            self.assertEqual(r.json()["updates"][-1]["summary"], "Attached BOQ rev2.xlsx, site photo.JPG.")
+            # a board member opens it; the card shows the count
+            self.as_(PRIYA)
+            got = self.client.get(f"{A}/tickets/{t['id']}/attachments/{files[0]['id']}")
+            self.assertEqual((got.status_code, got.content), (200, b"xlsx-bytes"))
+            self.assertIn("attachment", got.headers["content-disposition"])
+            photo = self.client.get(f"{A}/tickets/{t['id']}/attachments/{files[1]['id']}?inline=true")
+            self.assertEqual(photo.headers["content-type"], "image/jpeg")
+            self.assertIn("inline", photo.headers["content-disposition"])
+            listed = self.client.get(f"{A}/tickets?scope=board&board_id={b['id']}").json()["tickets"]
+            self.assertEqual(listed[0]["attachments_count"], 2)
+            # Priya didn't attach it and can't delete the ticket: she can't remove it
+            self.assertFalse(self.client.get(f"{A}/tickets/{t['id']}").json()["attachments"][0]["can_remove"])
+            self.assertEqual(self.client.delete(f"{A}/tickets/{t['id']}/attachments/{files[0]['id']}").status_code, 403)
+            # someone who can't see the ticket can't open its files
+            self.as_(DIYA)
+            self.assertEqual(self.client.get(f"{A}/tickets/{t['id']}/attachments/{files[0]['id']}").status_code, 404)
+            # the uploader removes one; deleting the ticket removes the rest from disk
+            self.as_(NEHA)
+            left = self.client.delete(f"{A}/tickets/{t['id']}/attachments/{files[0]['id']}").json()["attachments"]
+            self.assertEqual([f["name"] for f in left], ["site photo.JPG"])
+            self.assertTrue((Path(d) / str(t["id"])).exists())
+            self.assertEqual(self.client.delete(f"{A}/tickets/{t['id']}").status_code, 204)
+            self.assertFalse((Path(d) / str(t["id"])).exists())
+
+    def test_only_office_pdf_and_photo_files_under_the_size_limit(self):
+        from app.services.voice import attachments as att
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(att.settings, "files_dir", d), \
+                mock.patch.object(att.settings, "max_file_mb", 1):
+            t = self.ticket(None)
+            url = f"{A}/tickets/{t['id']}/attachments"
+            bad = self.client.post(url, files=self._files(("ok.pdf", b"%PDF"), ("run.exe", b"MZ")))
+            self.assertEqual(bad.status_code, 422)
+            self.assertIn("Excel, Word, PDF or a photo", bad.json()["detail"])
+            big = self.client.post(url, files=self._files(("huge.pdf", b"x" * (1024 * 1024 + 1))))
+            self.assertIn("bigger than 1 MB", big.json()["detail"])
+            # nothing was saved from the refused uploads
+            self.assertEqual(self.client.get(f"{A}/tickets/{t['id']}").json()["attachments"], [])
+            sneaky = self.client.post(url, files=self._files(("../../etc/notes.docx", b"doc")))
+            self.assertEqual(sneaky.json()["attachments"][0]["name"], "notes.docx")
+            self.assertEqual([p.parent for p in Path(d).rglob("*.docx")], [Path(d) / str(t["id"])])
 
     def test_board_manager_can_delete_members_ticket(self):
         b = self.board("Plumbing", members=[RAHUL])

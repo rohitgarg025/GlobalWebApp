@@ -5,7 +5,8 @@ Speech is turned into text in the browser, so turns arrive as text (`spoken` mar
 import json
 import re
 
-from fastapi import APIRouter, BackgroundTasks, Depends, Form, HTTPException, Query, Response
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Query, Response, UploadFile
+from fastapi.responses import FileResponse
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
@@ -13,6 +14,7 @@ from app.db.database import get_db
 from app.db.models import AuthUser
 from app.services.auth_deps import require_module
 from app.services.modules import MODULE_VOICE_AGENT
+from app.services.voice import attachments as att
 from app.services.voice import boards as bd
 from app.services.voice import export
 from app.services.voice import service as svc
@@ -419,6 +421,54 @@ def delete_ticket(ticket_id: int, db: Session = Depends(get_db), user: AuthUser 
     except tk.Conflict as e:
         raise HTTPException(status_code=403, detail=str(e))
     return Response(status_code=204)
+
+
+# ─── Attachments ─────────────────────────────────────────────────────────────
+
+@router.post("/tickets/{ticket_id}/attachments", status_code=201)
+async def add_attachments(ticket_id: int, files: list[UploadFile] = File(...), db: Session = Depends(get_db),
+                          user: AuthUser = Depends(_user)):
+    """Attaches Excel, Word, PDF or photo files (up to 10 at a time, VOICE_MAX_FILE_MB each)."""
+    t = _ticket(db, ticket_id, user)
+    limit = settings.max_file_mb * 1024 * 1024
+    read: list[tuple[str, bytes]] = []
+    for f in files[:att.MAX_FILES_PER_UPLOAD + 1]:
+        data = await f.read(limit + 1)   # one byte over the limit is enough to say it's too big
+        read.append((f.filename or "file", data))
+    try:
+        att.add(db, t, user, read)
+    except att.Rejected as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    return tk.ticket_with_history(db, ticket_id, svc.today(), user)
+
+
+@router.get("/tickets/{ticket_id}/attachments/{attachment_id}")
+def get_attachment(ticket_id: int, attachment_id: int, inline: bool = False, db: Session = Depends(get_db),
+                   user: AuthUser = Depends(_user)):
+    """The file itself; inline=true to open it in the browser (PDF, photos) rather than download."""
+    t = _ticket(db, ticket_id, user)
+    try:
+        a = att.get(db, t, attachment_id)
+    except att.Rejected as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    path = att.path_of(a)
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="That file is missing. Attach it again.")
+    return FileResponse(path, media_type=a.content_type or "application/octet-stream", filename=a.filename,
+                        content_disposition_type="inline" if inline else "attachment")
+
+
+@router.delete("/tickets/{ticket_id}/attachments/{attachment_id}")
+def remove_attachment(ticket_id: int, attachment_id: int, db: Session = Depends(get_db),
+                      user: AuthUser = Depends(_user)):
+    t = _ticket(db, ticket_id, user)
+    try:
+        att.remove(db, t, user, att.get(db, t, attachment_id))
+    except att.Rejected as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except PermissionError as e:
+        raise HTTPException(status_code=403, detail=str(e))
+    return tk.ticket_with_history(db, ticket_id, svc.today(), user)
 
 
 # ─── Boards ──────────────────────────────────────────────────────────────────

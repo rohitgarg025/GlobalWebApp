@@ -79,6 +79,7 @@ _POST_BASELINE_TABLES = {
     "project_members",  # 0012
     "voice_conversations", "voice_turns", "tickets", "ticket_updates", "ticket_links",  # 0014
     "boards", "board_members", "board_access_requests",  # 0015
+    "ticket_attachments",  # 0016
 }
 
 

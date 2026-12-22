@@ -272,6 +272,8 @@ class Ticket {
   final String? boardName;
   final bool canDelete;
   final bool canMove; // may put it on a board or take it off (sent with one ticket only)
+  final int attachmentsCount; // files attached, for the paperclip on cards
+  final List<TicketFile> attachments; // only when the ticket is opened
 
   const Ticket({
     required this.id,
@@ -304,6 +306,8 @@ class Ticket {
     this.boardName,
     this.canDelete = false,
     this.canMove = false,
+    this.attachmentsCount = 0,
+    this.attachments = const [],
   });
 
   bool get isDone => status == 'done';
@@ -341,6 +345,46 @@ class Ticket {
         boardName: j['board_name'] as String?,
         canDelete: j['can_delete'] == true,
         canMove: j['can_move'] == true,
+        attachmentsCount: (j['attachments_count'] as num?)?.toInt() ?? 0,
+        attachments: ((j['attachments'] as List?) ?? const []).map((e) => TicketFile.fromJson(_map(e))).toList(),
+      );
+}
+
+/// Files that can be attached to a ticket: Excel, Word, PDF and photos.
+const kAttachmentExtensions = ['pdf', 'doc', 'docx', 'xls', 'xlsx', 'csv', 'jpg', 'jpeg', 'png'];
+const kMaxAttachmentMb = 20;
+
+/// A file attached to a ticket.
+class TicketFile {
+  final int id;
+  final String name;
+  final int size;
+  final String? contentType;
+  final String? uploadedBy;
+  final DateTime? createdAt;
+  final bool canRemove;
+  const TicketFile({
+    required this.id,
+    required this.name,
+    required this.size,
+    this.contentType,
+    this.uploadedBy,
+    this.createdAt,
+    this.canRemove = false,
+  });
+
+  String get ext => name.contains('.') ? name.split('.').last.toLowerCase() : '';
+  bool get isImage => const ['jpg', 'jpeg', 'png'].contains(ext);
+  bool get isPdf => ext == 'pdf';
+
+  factory TicketFile.fromJson(Json j) => TicketFile(
+        id: j['id'] as int,
+        name: j['name'] as String? ?? 'file',
+        size: (j['size'] as num?)?.toInt() ?? 0,
+        contentType: j['content_type'] as String?,
+        uploadedBy: j['uploaded_by'] as String?,
+        createdAt: _time(j['created_at']),
+        canRemove: j['can_remove'] == true,
       );
 }
 
@@ -650,6 +694,30 @@ class VoiceAgentApi {
   static Future<Ticket> postUpdate(int id, String text, {bool spoken = false}) async =>
       Ticket.fromJson(_map(await _send('POST', '/tickets/$id/updates',
           body: {'text': text, 'spoken': spoken}, fail: 'Could not post the update')));
+
+  /// Attaches files (name, bytes) to a ticket; returns the ticket with its files.
+  static Future<Ticket> attachFiles(int ticketId, List<(String, Uint8List)> files) => _guard(() async {
+        final req = http.MultipartRequest('POST', Uri.parse('$_base/tickets/$ticketId/attachments'))
+          ..headers.addAll(_auth);
+        for (final (name, bytes) in files) {
+          req.files.add(http.MultipartFile.fromBytes('files', bytes, filename: name));
+        }
+        final res = await http.Response.fromStream(await req.send().timeout(const Duration(minutes: 3)));
+        if (res.statusCode != 201) _fail(res, 'Could not attach the files');
+        return Ticket.fromJson(_map(jsonDecode(res.body)));
+      });
+
+  /// An attached file's bytes, to download or open in a new tab.
+  static Future<Uint8List> fileBytes(int ticketId, int fileId) => _guard(() async {
+        final res = await http
+            .get(Uri.parse('$_base/tickets/$ticketId/attachments/$fileId'), headers: _auth)
+            .timeout(const Duration(minutes: 2));
+        if (res.statusCode != 200) _fail(res, 'Could not open the file');
+        return res.bodyBytes;
+      });
+
+  static Future<Ticket> removeFile(int ticketId, int fileId) async =>
+      Ticket.fromJson(_map(await _send('DELETE', '/tickets/$ticketId/attachments/$fileId', fail: 'Could not remove the file')));
 
   static Future<void> deleteTicket(int id) => _send('DELETE', '/tickets/$id', fail: 'Could not delete the ticket');
 

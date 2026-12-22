@@ -1,6 +1,8 @@
 """Voice Assistant settings, read from environment variables (prefix VOICE_)."""
 from __future__ import annotations
 
+from pathlib import Path
+
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -19,6 +21,11 @@ class Settings(BaseSettings):
     # dev@local is the local dev login, which acts as a manager for now.
     board_creator_roles: str = ""
     board_creator_emails: str = "dev@local"
+
+    # Files attached to tickets: kept on disk here (VOICE_FILES_DIR; on the server, a folder on
+    # the data volume), at most this size each (VOICE_MAX_FILE_MB).
+    files_dir: Path = Path(__file__).resolve().parents[3] / "temp" / "voice" / "attachments"
+    max_file_mb: int = 20
 
     # Claude, when extractor=claude. ANTHROPIC_API_KEY is read by the SDK itself.
     model: str = "claude-sonnet-5-5"

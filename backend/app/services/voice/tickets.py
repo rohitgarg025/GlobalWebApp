@@ -23,6 +23,7 @@ from sqlalchemy.orm import Session
 
 from app.db.models import AuthUser, Ticket, TicketLink, TicketUpdate, VoiceConversation, VoiceTurn
 
+from . import attachments as att
 from . import boards as bd
 from . import extract as ex
 from .config import settings
@@ -508,7 +509,11 @@ def list_tickets(db: Session, user: AuthUser, view: str, q: str | None, today: d
     rows = rows[:1000]
     subs = _subtask_counts(db, [t.id for t in rows])
     names = bd.board_names(db, [t.board_id for t in rows])
-    return {"tickets": [ticket_dict(t, today, subtasks=subs.get(t.id, (0, 0)), boards=names) for t in rows],
+    files = att.counts(db, [t.id for t in rows])
+    out = [ticket_dict(t, today, subtasks=subs.get(t.id, (0, 0)), boards=names) for t in rows]
+    for d in out:
+        d["attachments_count"] = files.get(d["id"], 0)
+    return {"tickets": out,
             "counts": counts}
 
 
@@ -560,6 +565,8 @@ def ticket_with_history(db: Session, ticket_id: int, today: date, user: AuthUser
     if user is not None:
         d["can_delete"] = bd.can_delete(db, user, t)
         d["can_move"] = can_move(db, user, t)
+    d["attachments"] = att.for_ticket(db, t, user)
+    d["attachments_count"] = len(d["attachments"])
     return d
 
 
@@ -761,11 +768,13 @@ def delete_ticket(db: Session, t: Ticket, user: AuthUser) -> None:
     db.query(TicketLink).filter(or_(TicketLink.from_ticket_id.in_(ids), TicketLink.to_ticket_id.in_(ids))) \
         .delete(synchronize_session=False)
     db.query(TicketUpdate).filter(TicketUpdate.ticket_id.in_(ids)).delete(synchronize_session=False)
+    att.drop_all(db, ids)
     db.query(Ticket).filter(Ticket.parent_id == t.id).delete(synchronize_session=False)
     if t.parent_id:
         _note(db, db.get(Ticket, t.parent_id), user, f"Subtask {ticket_key(t)} deleted: {t.title}.")
     db.delete(t)
     db.commit()
+    att.remove_folders(ids)
 
 
 # ─── Excel ─────────────────────────────────────────────────────────────────────

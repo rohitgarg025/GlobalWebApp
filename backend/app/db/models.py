@@ -462,6 +462,21 @@ class BoardAccessRequest(Base):
     decided_at = Column(DateTime)
 
 
+class TicketAttachment(Base):
+    """A file attached to a ticket (Excel, Word, PDF, a photo). The bytes are kept on disk under
+    VOICE_FILES_DIR/<ticket_id>/<stored_name>; the name people see is [filename]."""
+    __tablename__ = "ticket_attachments"
+    id = Column(Integer, primary_key=True)
+    ticket_id = Column(Integer, ForeignKey("tickets.id", ondelete="CASCADE"), nullable=False, index=True)
+    filename = Column(String, nullable=False)
+    content_type = Column(String)
+    size_bytes = Column(Integer, nullable=False)
+    stored_name = Column(String, nullable=False)
+    uploaded_by_user_id = Column(Integer, ForeignKey("auth_users.id"))
+    uploaded_by_name = Column(String)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+
 class TicketLink(Base):
     """A linked work item: from_ticket "blocks" / "relates to" / "duplicates" to_ticket."""
     __tablename__ = "ticket_links"

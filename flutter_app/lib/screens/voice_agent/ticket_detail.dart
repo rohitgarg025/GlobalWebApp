@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import '../../services/speech_dictation.dart';
 import '../../services/voice_agent_api.dart';
+import 'ticket_files.dart';
 import 'ticket_pickers.dart';
 import 'voice_common.dart';
 import 'voice_composer.dart';
@@ -198,6 +199,18 @@ class _TicketDetailPageState extends State<TicketDetailPage> {
         Text('From the voice update: “${t.sourceQuote}”',
             style: TextStyle(fontSize: 12, fontStyle: FontStyle.italic, color: Colors.grey.shade600)),
       ],
+      const SizedBox(height: 26),
+      TicketAttachments(
+        ticket: t,
+        busy: _saving,
+        onAdd: (files) async {
+          if (await _do(() => VoiceAgentApi.attachFiles(t.id, files))) {
+            _toast(files.length == 1 ? 'File attached.' : '${files.length} files attached.');
+          }
+        },
+        onRemove: (f) => _do(() => VoiceAgentApi.removeFile(t.id, f.id)),
+        onError: _toast,
+      ),
       if (!t.isSubtask) ...[
         const SizedBox(height: 26),
         _Subtasks(

@@ -286,6 +286,7 @@ class _TicketsViewState extends State<TicketsView> {
         subtasksTotal: t.subtasksTotal,
         boardId: t.boardId,
         boardName: t.boardName,
+        attachmentsCount: t.attachmentsCount,
       );
 
   Future<void> _exportExcel() async {
@@ -801,6 +802,11 @@ class _TicketsViewState extends State<TicketsView> {
                       const SizedBox(width: 8),
                       Text('${t.subtasksDone}/${t.subtasksTotal}', style: TextStyle(fontSize: 12.5, color: Colors.grey.shade600)),
                     ],
+                    if (t.attachmentsCount > 0) ...[
+                      const SizedBox(width: 8),
+                      Icon(Icons.attach_file_rounded, size: 15, color: Colors.grey.shade600),
+                      Text('${t.attachmentsCount}', style: TextStyle(fontSize: 12.5, color: Colors.grey.shade600)),
+                    ],
                   ]), flex: 5),
                   if (!_onBoard) cell(Align(alignment: Alignment.centerLeft, child: BoardTag(t.boardName)), width: 170),
                   cell(Align(alignment: Alignment.centerLeft, child: _StatusButton(ticket: t, onMove: a.move)), width: 150),
@@ -1138,6 +1144,16 @@ class TicketCard extends StatelessWidget {
                         size: 18, color: t.isSubtask ? kBrand : const Color(0xFF4C9A2A)),
                     const SizedBox(width: 4),
                     Text(t.key, style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: Colors.grey.shade700)),
+                    if (t.attachmentsCount > 0) ...[
+                      const SizedBox(width: 10),
+                      Tooltip(
+                        message: t.attachmentsCount == 1 ? '1 file attached' : '${t.attachmentsCount} files attached',
+                        child: Row(mainAxisSize: MainAxisSize.min, children: [
+                          Icon(Icons.attach_file_rounded, size: 16, color: Colors.grey.shade600),
+                          Text('${t.attachmentsCount}', style: TextStyle(fontSize: 13, color: Colors.grey.shade600)),
+                        ]),
+                      ),
+                    ],
                     const Spacer(),
                     if (t.isDone) ...[
                       const Icon(Icons.check_rounded, size: 20, color: Color(0xFF1E7B34)),

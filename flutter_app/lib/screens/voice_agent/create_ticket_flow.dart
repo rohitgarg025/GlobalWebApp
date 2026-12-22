@@ -6,6 +6,7 @@ import '../../services/auth_service.dart';
 import '../../services/speech_dictation.dart';
 import '../../services/voice_agent_api.dart';
 import '../../services/voice_ai.dart';
+import 'ticket_files.dart';
 import 'ticket_pickers.dart';
 import 'voice_common.dart';
 import 'voice_composer.dart';
@@ -292,6 +293,8 @@ class _ReviewDialogState extends State<_ReviewDialog> {
   // what the user typed into TASK / DESCRIPTION, by task index
   final Map<int, TextEditingController> _titles = {};
   final Map<int, TextEditingController> _details = {};
+  // files to attach to each task's ticket once it's made, by task index
+  final Map<int, List<PickedFile>> _files = {};
 
   @override
   void initState() {
@@ -429,6 +432,22 @@ class _ReviewDialogState extends State<_ReviewDialog> {
         if (changes.isNotEmpty) await VoiceAgentApi.editDraft(t.id, i, changes);
       }
       final (_, made) = await VoiceAgentApi.createTickets(t.id, boardId: _boardId);
+      // the tickets come back in task order, leaving out removed ones and ones made earlier
+      final order = [for (var i = 0; i < tasks.length; i++) if (!tasks[i].skip && !tasks[i].isTicket) i];
+      var failedFiles = 0;
+      for (var k = 0; k < made.length && k < order.length; k++) {
+        final files = _files[order[k]] ?? const [];
+        if (files.isEmpty) continue;
+        try {
+          await VoiceAgentApi.attachFiles(made[k].id, files);
+        } catch (_) {
+          failedFiles += files.length;
+        }
+      }
+      if (failedFiles > 0) {
+        _toast('Tickets made, but $failedFiles file${failedFiles == 1 ? '' : 's'} didn\'t attach. '
+            'Open the ticket to attach ${failedFiles == 1 ? 'it' : 'them'} again.');
+      }
       if (mounted) Navigator.pop(context, made);
     } catch (e) {
       _toast(_msg(e));
@@ -516,6 +535,12 @@ class _ReviewDialogState extends State<_ReviewDialog> {
             },
             onPriority: (p) => _edit(i, {'priority': p}),
             onSkip: () => _edit(i, {'skip': !tasks[i].skip}),
+            files: _files[i] ?? const [],
+            onAddFiles: () async {
+              final picked = await pickTicketFiles(context);
+              if (picked != null) setState(() => _files[i] = [...?_files[i], ...picked]);
+            },
+            onRemoveFile: (k) => setState(() => _files[i] = [...?_files[i]]..removeAt(k)),
           ),
         if (missing.isNotEmpty)
           Container(
@@ -589,6 +614,9 @@ class _DraftForm extends StatelessWidget {
   final VoidCallback onPickDeadline;
   final ValueChanged<String?> onPriority;
   final VoidCallback onSkip;
+  final List<PickedFile> files;
+  final VoidCallback onAddFiles;
+  final ValueChanged<int> onRemoveFile;
 
   const _DraftForm({
     required this.number,
@@ -601,6 +629,9 @@ class _DraftForm extends StatelessWidget {
     required this.onPickDeadline,
     required this.onPriority,
     required this.onSkip,
+    required this.files,
+    required this.onAddFiles,
+    required this.onRemoveFile,
   });
 
   @override
@@ -680,6 +711,7 @@ class _DraftForm extends StatelessWidget {
                 Expanded(flex: 3, child: priority),
               ]);
             }),
+            _Labeled('ATTACHMENTS', PendingFiles(files: files, busy: busy, onAdd: onAddFiles, onRemove: onRemoveFile)),
           ],
         ]),
       ),
