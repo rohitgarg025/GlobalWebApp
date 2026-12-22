@@ -3,15 +3,15 @@
 New tables only: qp_pqs_sheets (one per plan, project area) and qp_pqs_rows
 (high-level work items and the low-level rows under them).
 
-Revision ID: 0015
-Revises: 0014
+Revision ID: 0016
+Revises: 0015
 Create Date: 2026-12-18 12:00:00
 """
 import sqlalchemy as sa
 from alembic import op
 
-revision = '0015'
-down_revision = '0014'
+revision = '0016'
+down_revision = '0015'
 branch_labels = None
 depends_on = None
 
