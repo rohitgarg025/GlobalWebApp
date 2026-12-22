@@ -276,6 +276,8 @@ class _ReviewDialogState extends State<_ReviewDialog> {
   bool _saving = false;
   Timer? _poll;
   late int? _boardId = widget.boardId;
+  // whether the update being read was spoken or typed, for the waiting message
+  late bool _spokeLast = widget.spoken.dictation != null;
 
   /// People to assign: the chosen board's members first.
   List<TeamMember> get _team {
@@ -386,7 +388,10 @@ class _ReviewDialogState extends State<_ReviewDialog> {
   Future<void> _answer(String text, bool spoken) async {
     final t = _turn;
     if (t == null) return;
-    setState(() => _saving = true);
+    setState(() {
+      _saving = true;
+      _spokeLast = spoken;
+    });
     try {
       _setTurn(await VoiceAgentApi.answer(t.id, text, spoken: spoken));
     } finally {
@@ -451,7 +456,8 @@ class _ReviewDialogState extends State<_ReviewDialog> {
         child: Column(mainAxisSize: MainAxisSize.min, children: [
           const CircularProgressIndicator(),
           const SizedBox(height: 16),
-          const Text('Reading what you said…', style: TextStyle(fontWeight: FontWeight.w600, color: kInk)),
+          Text(_spokeLast ? 'Reading what you said…' : 'Understanding your task…',
+              style: const TextStyle(fontWeight: FontWeight.w600, color: kInk)),
           const SizedBox(height: 10),
           Text('“${widget.spoken.text}”',
               textAlign: TextAlign.center,

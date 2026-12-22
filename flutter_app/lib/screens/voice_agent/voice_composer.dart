@@ -180,7 +180,7 @@ class _VoiceComposerState extends State<VoiceComposer> {
                   isDense: true,
                   border: InputBorder.none,
                   hintText: widget.busy
-                      ? (widget.hint == null ? 'Reading your last update…' : 'Working on it…')
+                      ? (widget.hint == null ? 'Working on your last update…' : 'Working on it…')
                       : (widget.hint ?? 'Tap the mic and talk, or type your update'),
                   hintStyle: TextStyle(fontSize: 14, color: Colors.grey.shade500),
                 ),
