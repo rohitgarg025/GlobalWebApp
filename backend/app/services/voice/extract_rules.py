@@ -412,7 +412,8 @@ def extract_rules(transcript: str, known_names: set[str] | None = None) -> RawEx
             d = re.sub(r"^(?:so\s+|and\s+)?", "", clause, flags=re.I).strip(" ,.")
             decisions.append(d[:1].upper() + d[1:])
             if last_options is not None:  # the decision settles the options just discussed
-                last_options.tradeoffs.append(f"Decided: {re.sub(r'^(?:we\s+)?(?:have\s+)?(?:decided|agreed)\s+(?:to\s+)?', '', d, flags=re.I)}")
+                decided = re.sub(r'^(?:we\s+)?(?:have\s+)?(?:decided|agreed)\s+(?:to\s+)?', '', d, flags=re.I)
+                last_options.tradeoffs.append(f"Decided: {decided}")  # no backslash inside the f-string: Python 3.11
                 last_options = None
             continue
         if _is_tradeoff(clause):
