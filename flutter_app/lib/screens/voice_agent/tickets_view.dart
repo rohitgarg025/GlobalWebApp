@@ -215,6 +215,16 @@ class _TicketsViewState extends State<TicketsView> {
     await _quickEdit(t, {'deadline': isoDate(d)}, '${t.key} is due ${fmtDeadline(d)}.');
   }
 
+  /// Puts a task on one of my boards, or takes it off (a direct task). Subtasks go with it.
+  Future<void> _moveToBoard(Ticket t) async {
+    final id = await pickBoard(context, widget.myBoards, current: t.boardId);
+    if (id == null || id == (t.boardId ?? -1)) return;
+    final name = id == -1 ? null : widget.myBoards.firstWhere((b) => b.id == id).name;
+    await _quickEdit(t, {'board_id': id == -1 ? null : id},
+        name == null ? '${t.key} is now a direct task.' : '${t.key} moved to $name.');
+    widget.onChanged?.call();
+  }
+
   Future<void> _quickEdit(Ticket t, Map<String, dynamic> changes, String done) async {
     try {
       await VoiceAgentApi.editTicket(t.id, changes);
@@ -230,6 +240,7 @@ class _TicketsViewState extends State<TicketsView> {
         move: _move,
         assign: _assign,
         deadline: _setDeadline,
+        board: _moveToBoard,
         showBoard: !_onBoard,
       );
 
@@ -1216,9 +1227,15 @@ class _CardActions {
   final void Function(Ticket, String) move;
   final ValueChanged<Ticket> assign;
   final ValueChanged<Ticket> deadline;
+  final ValueChanged<Ticket> board; // move to another board, or off boards
   final bool showBoard; // My tasks / Assigned by me: say which board each ticket is on
   const _CardActions(
-      {required this.open, required this.move, required this.assign, required this.deadline, this.showBoard = false});
+      {required this.open,
+      required this.move,
+      required this.assign,
+      required this.deadline,
+      required this.board,
+      this.showBoard = false});
 }
 
 /// ⋯ on a card: open it, move it, assign it or set its deadline, without dragging.
@@ -1247,6 +1264,8 @@ class _CardMenu extends StatelessWidget {
             actions.assign(t);
           case 'deadline':
             actions.deadline(t);
+          case 'board':
+            actions.board(t);
           default:
             actions.move(t, v);
         }
@@ -1255,6 +1274,7 @@ class _CardMenu extends StatelessWidget {
         PopupMenuItem<String>(value: 'open', child: row(Icons.open_in_new_rounded, 'Open')),
         PopupMenuItem<String>(value: 'assign', child: row(Icons.person_outline, 'Assign…')),
         PopupMenuItem<String>(value: 'deadline', child: row(Icons.event_outlined, 'Set deadline…')),
+        if (!t.isSubtask) PopupMenuItem<String>(value: 'board', child: row(Icons.view_kanban_outlined, 'Move to board…')),
         const PopupMenuDivider(),
         PopupMenuItem<String>(
           enabled: false,

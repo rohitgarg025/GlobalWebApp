@@ -277,6 +277,38 @@ class BoardTests(unittest.TestCase):
         s = self.client.post(f"{A}/tickets", json={"title": "Sleeve the beams", "parent_id": p["id"]}).json()
         self.assertEqual(s["board_id"], b["id"])
 
+    def test_direct_task_moved_onto_a_board_with_its_subtasks(self):
+        b = self.board("Finishing", members=[PRIYA])
+        t = self.ticket(None)
+        sub = self.client.post(f"{A}/tickets", json={"title": "Order tiles", "parent_id": t["id"]}).json()
+        self.assertTrue(self.client.get(f"{A}/tickets/{t['id']}").json()["can_move"])
+        r = self.client.patch(f"{A}/tickets/{t['id']}", json={"board_id": b["id"]})
+        self.assertEqual(r.status_code, 200, r.text)
+        moved = r.json()
+        self.assertEqual((moved["board_id"], moved["board_name"]), (b["id"], "Finishing"))
+        self.assertEqual(moved["subtasks"][0]["board_id"], b["id"])
+        self.assertEqual(moved["updates"][-1]["changes"], [{"field": "board", "from": None, "to": "Finishing"}])
+        # now the board's members see it
+        self.as_(PRIYA)
+        self.assertEqual(self.client.get(f"{A}/tickets/{t['id']}").status_code, 200)
+        self.assertIn(t["id"], [x["id"] for x in self.client.get(f"{A}/tickets?scope=board&board_id={b['id']}").json()["tickets"]])
+        # a subtask can't be moved on its own
+        self.as_(NEHA)
+        self.assertEqual(self.client.patch(f"{A}/tickets/{sub['id']}", json={"board_id": None}).status_code, 409)
+        # taken off the board again: a direct task
+        back = self.client.patch(f"{A}/tickets/{t['id']}", json={"board_id": None}).json()
+        self.assertIsNone(back["board_id"])
+
+    def test_cannot_move_to_a_board_you_are_not_on_or_a_task_you_did_not_create(self):
+        theirs = self.board("Not mine")          # Neha's board
+        self.as_(DIYA)
+        t = self.ticket(None, assignee="Neha Sharma")
+        r = self.client.patch(f"{A}/tickets/{t['id']}", json={"board_id": theirs["id"]})
+        self.assertEqual(r.status_code, 404)    # hidden board: Diya can't see it
+        self.as_(NEHA)                           # assignee, not the creator
+        self.assertFalse(self.client.get(f"{A}/tickets/{t['id']}").json()["can_move"])
+        self.assertEqual(self.client.patch(f"{A}/tickets/{t['id']}", json={"board_id": theirs["id"]}).status_code, 409)
+
     def test_board_manager_can_delete_members_ticket(self):
         b = self.board("Plumbing", members=[RAHUL])
         self.as_(RAHUL)

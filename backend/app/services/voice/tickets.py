@@ -523,6 +523,30 @@ def _links(db: Session, t: Ticket, today: date, user: AuthUser | None = None) ->
     return out
 
 
+def can_move(db: Session, user: AuthUser, t: Ticket) -> bool:
+    """Who may put a task on a board or take it off: whoever created it, a manager of the board
+    it's on, or an admin. Subtasks follow their parent."""
+    return t.parent_id is None and bd.can_delete(db, user, t)
+
+
+def _move_board(db: Session, t: Ticket, user: AuthUser, board_id: int | None, changes: list) -> None:
+    """Puts the task, with its subtasks, on [board_id] (one the user is on), or makes it a direct
+    task when that's None."""
+    if board_id == t.board_id:
+        return
+    if t.parent_id is not None:
+        raise Conflict("A subtask stays on its parent's board. Move the parent task instead.")
+    if not bd.can_delete(db, user, t):
+        raise Conflict("Only the person who created this task, a manager of its board or an admin can move it.")
+    if board_id is not None:
+        _board_ok(db, user, board_id)
+    names = bd.board_names(db, [t.board_id, board_id])
+    changes.append({"field": "board", "from": names.get(t.board_id), "to": names.get(board_id)})
+    t.board_id = board_id
+    for s in db.query(Ticket).filter(Ticket.parent_id == t.id):
+        s.board_id = board_id
+
+
 def ticket_with_history(db: Session, ticket_id: int, today: date, user: AuthUser | None = None) -> dict:
     t = get_ticket(db, ticket_id)
     ups = db.query(TicketUpdate).filter(TicketUpdate.ticket_id == t.id).order_by(TicketUpdate.id).all()
@@ -535,6 +559,7 @@ def ticket_with_history(db: Session, ticket_id: int, today: date, user: AuthUser
     d["parent"] = ticket_dict(parent, today, boards=names) if parent else None
     if user is not None:
         d["can_delete"] = bd.can_delete(db, user, t)
+        d["can_move"] = can_move(db, user, t)
     return d
 
 
@@ -628,6 +653,8 @@ def edit_ticket(db: Session, t: Ticket, user: AuthUser, body: dict) -> Ticket:
         _set(t, "progress_pct", None if p is None else max(0, min(100, int(p))), changes)
     if "blockers" in body:
         _set(t, "blockers", (body["blockers"] or "").strip() or None, changes)
+    if "board_id" in body:
+        _move_board(db, t, user, body["board_id"], changes)
     if changes:
         db.add(TicketUpdate(ticket_id=t.id, author_user_id=user.id, author_name=user.display_name or user.email,
                             via="text", changes=[c for c in changes if c["field"] != "assignee_user_id"]))

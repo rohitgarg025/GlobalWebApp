@@ -281,6 +281,7 @@ class TicketEdit(BaseModel):
     priority: str | None = None
     progress_pct: int | None = None
     blockers: str | None = None
+    board_id: int | None = None      # sent as null: take it off its board (a direct task)
 
 
 class TicketCreate(BaseModel):
@@ -368,6 +369,8 @@ def edit_ticket(ticket_id: int, body: TicketEdit, db: Session = Depends(get_db),
     t = _ticket(db, ticket_id, user)
     try:
         tk.edit_ticket(db, t, user, body.model_dump(exclude_unset=True))
+    except tk.NotFound as e:
+        raise HTTPException(status_code=404, detail=str(e))
     except tk.Conflict as e:
         raise HTTPException(status_code=409, detail=str(e))
     return tk.ticket_with_history(db, ticket_id, svc.today(), user)

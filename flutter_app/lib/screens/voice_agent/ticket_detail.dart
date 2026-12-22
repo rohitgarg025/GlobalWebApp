@@ -278,6 +278,13 @@ class _TicketDetailPageState extends State<TicketDetailPage> {
           child: Text('Details', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: Colors.grey.shade800)),
         ),
         _FieldRow(
+          label: 'Board',
+          value: t.boardName ?? 'No board (direct task)',
+          valueColor: t.boardName == null ? Colors.grey.shade600 : null,
+          note: t.isSubtask ? 'Same as its parent task' : null,
+          onTap: t.canMove ? () => _pickBoard(t) : null,
+        ),
+        _FieldRow(
           label: 'Assignee',
           value: t.assignee ?? 'Unassigned',
           leading: Avatar(t.assignee, size: 22),
@@ -316,6 +323,20 @@ class _TicketDetailPageState extends State<TicketDetailPage> {
         _FieldRow(label: 'Updated', value: fmtWhen(t.updatedAt), last: true),
       ]),
     );
+  }
+
+  Future<void> _pickBoard(Ticket t) async {
+    List<Board> boards;
+    try {
+      boards = await VoiceAgentApi.boards();
+    } catch (e) {
+      _toast(_msg(e));
+      return;
+    }
+    if (!mounted) return;
+    final id = await pickBoard(context, boards, current: t.boardId);
+    if (id == null || id == (t.boardId ?? -1)) return;
+    await _edit({'board_id': id == -1 ? null : id});
   }
 
   Future<void> _pickProgress(Ticket t) async {
@@ -960,12 +981,13 @@ class _Entry extends StatelessWidget {
     'deadline': 'Deadline',
     'assignee_name': 'Assignee',
     'priority': 'Priority',
+    'board': 'Board',
     'title': 'Title',
     'details': 'Description',
   };
 
   String _show(String field, Object? v) {
-    if (v == null || v == '') return 'none';
+    if (v == null || v == '') return field == 'board' ? 'no board' : 'none';
     if (field == 'status') return ticketStatusStyle('$v').label;
     if (field == 'progress_pct') return '$v%';
     if (field == 'priority') return priorityStyle('$v')?.label ?? '$v';

@@ -176,3 +176,52 @@ Future<DateTime?> pickDeadline(BuildContext context, {DateTime? current, VoidCal
   }
   return null;
 }
+
+/// Which board a task should be on: one of [boards] (the boards I'm on), or none (a direct task).
+/// Returns the board's id, -1 for no board, or null if closed.
+Future<int?> pickBoard(BuildContext context, List<Board> boards, {int? current}) {
+  final mine = [for (final b in boards) if (b.isMember) b];
+  return showModalBottomSheet<int>(
+    context: context,
+    showDragHandle: true,
+    isScrollControlled: true,
+    backgroundColor: Colors.white,
+    builder: (ctx) => SafeArea(
+      child: ConstrainedBox(
+        constraints: BoxConstraints(maxHeight: MediaQuery.of(ctx).size.height * 0.7),
+        child: ListView(shrinkWrap: true, children: [
+          const Padding(
+            padding: EdgeInsets.fromLTRB(20, 0, 20, 8),
+            child: Text('Move to board', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700, color: kInk)),
+          ),
+          ListTile(
+            leading: Container(
+              width: 32,
+              height: 32,
+              decoration: BoxDecoration(color: Colors.grey.shade100, borderRadius: BorderRadius.circular(8)),
+              child: Icon(Icons.person_outline, size: 19, color: Colors.grey.shade700),
+            ),
+            title: const Text('No board'),
+            subtitle: const Text('A direct task: only the assignee and you see it'),
+            trailing: current == null ? const Icon(Icons.check, color: kBrand) : null,
+            onTap: () => Navigator.pop(ctx, -1),
+          ),
+          if (mine.isEmpty)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 8, 20, 16),
+              child: Text('You\'re not on any board yet.', style: TextStyle(color: Colors.grey.shade600)),
+            ),
+          for (final b in mine)
+            ListTile(
+              leading: BoardIcon(project: b.kind == 'project', size: 32),
+              title: Text(b.name),
+              subtitle: Text(b.kind == 'project' ? 'Project board' : 'Team board'),
+              trailing: current == b.id ? const Icon(Icons.check, color: kBrand) : null,
+              onTap: () => Navigator.pop(ctx, b.id),
+            ),
+          const SizedBox(height: 8),
+        ]),
+      ),
+    ),
+  );
+}

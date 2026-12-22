@@ -271,6 +271,7 @@ class Ticket {
   final int? boardId; // null = a direct task
   final String? boardName;
   final bool canDelete;
+  final bool canMove; // may put it on a board or take it off (sent with one ticket only)
 
   const Ticket({
     required this.id,
@@ -302,6 +303,7 @@ class Ticket {
     this.boardId,
     this.boardName,
     this.canDelete = false,
+    this.canMove = false,
   });
 
   bool get isDone => status == 'done';
@@ -338,6 +340,7 @@ class Ticket {
         boardId: (j['board_id'] as num?)?.toInt(),
         boardName: j['board_name'] as String?,
         canDelete: j['can_delete'] == true,
+        canMove: j['can_move'] == true,
       );
 }
 
