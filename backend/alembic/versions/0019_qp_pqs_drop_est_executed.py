@@ -3,15 +3,15 @@
 Removes qp_pqs_rows.est_total_qty ("Total Estimated Qty for Project") and
 qp_pqs_rows.executed_qty ("Qty Executed till ..."). Their values are deleted.
 
-Revision ID: 0018
-Revises: 0017
+Revision ID: 0019
+Revises: 0018
 Create Date: 2026-12-21 18:00:00
 """
 import sqlalchemy as sa
 from alembic import op
 
-revision = '0018'
-down_revision = '0017'
+revision = '0019'
+down_revision = '0018'
 branch_labels = None
 depends_on = None
 

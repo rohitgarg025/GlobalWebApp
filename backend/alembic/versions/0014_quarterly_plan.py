@@ -3,15 +3,15 @@
 New tables only: qp_plans (project + FY quarter), qp_plan_months (3 per plan, with remarks)
 and qp_plan_values (planned / achieved quantity per work item per month).
 
-Revision ID: 0013
-Revises: 0012
+Revision ID: 0014
+Revises: 0013
 Create Date: 2026-12-17 12:00:00
 """
 from alembic import op
 import sqlalchemy as sa
 
-revision = '0013'
-down_revision = '0012'
+revision = '0014'
+down_revision = '0013'
 branch_labels = None
 depends_on = None
 

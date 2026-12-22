@@ -3,15 +3,15 @@
 Adds qp_pqs_sheets.ach_deadline_m1..m3 (empty = the 7th of the next month). Plain ADD COLUMN:
 the table is never rebuilt, so no row is touched.
 
-Revision ID: 0019
-Revises: 0018
+Revision ID: 0020
+Revises: 0019
 Create Date: 2026-12-21 20:00:00
 """
 import sqlalchemy as sa
 from alembic import op
 
-revision = '0019'
-down_revision = '0018'
+revision = '0020'
+down_revision = '0019'
 branch_labels = None
 depends_on = None
 
