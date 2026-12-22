@@ -12,10 +12,11 @@ each with the quote and page it was taken from, as an Excel file.
 Runs are not tied to a project; each user sees their own. The engines are `app.services.contracts`.
 Every route needs the `contract_extractor` module.
 """
+import tempfile
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile
-from fastapi.responses import FileResponse
+from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
@@ -48,18 +49,19 @@ async def _save(job_id: str, f: UploadFile) -> str:
     name = Path(f.filename or "").name
     if Path(name).suffix.lower() not in EXTENSIONS:
         raise HTTPException(400, f"{name or 'file'}: use a PDF, Word (.docx) or photo (JPG, PNG, HEIC)")
-    d = jobs.input_dir(job_id)
-    d.mkdir(parents=True, exist_ok=True)
     limit = settings.max_upload_mb * 1024 * 1024
     size = 0
-    with open(d / name, "wb") as out:
-        while chunk := await f.read(1 << 20):
-            size += len(chunk)
-            if size > limit:
-                raise HTTPException(413, f"{name} is larger than {settings.max_upload_mb} MB")
-            out.write(chunk)
-    if size == 0:
-        raise HTTPException(400, f"{name} is empty")
+    with tempfile.TemporaryDirectory(prefix="contract-upload-") as tmp:
+        path = Path(tmp) / "upload"
+        with open(path, "wb") as out:
+            while chunk := await f.read(1 << 20):
+                size += len(chunk)
+                if size > limit:
+                    raise HTTPException(413, f"{name} is larger than {settings.max_upload_mb} MB")
+                out.write(chunk)
+        if size == 0:
+            raise HTTPException(400, f"{name} is empty")
+        await run_in_threadpool(jobs.store.put_file, jobs.input_key(job_id, name), path)
     return name
 
 
@@ -71,11 +73,7 @@ async def start_job(file: UploadFile = File(...), engine: str = Form("claude"),
     if not jobs.engines_status()[engine]["available"]:
         raise HTTPException(503, f"{jobs.ENGINE_NAMES[engine]} is not available on this server right now")
     jid = jobs.new_id()
-    try:
-        name = await _save(jid, file)
-    except BaseException:
-        jobs.delete_files(jid)
-        raise
+    name = await _save(jid, file)     # stored only once it is complete and accepted
     j = ContractJob(id=jid, engine=engine, file_name=name, status="queued", progress=0.0, message="queued",
                     created_by=user.email)
     db.add(j)
@@ -120,11 +118,12 @@ def get_excel(job_id: str, db: Session = Depends(get_db), user: AuthUser = Depen
     j = _job(db, job_id, user)
     if j.status != "done":
         raise HTTPException(409, "The Excel file is not ready yet")
-    p = jobs.job_dir(job_id) / jobs.EXCEL
-    if not p.exists():
+    try:
+        return jobs.store.response(
+            jobs.file_key(job_id, jobs.EXCEL), XLSX,
+            headers={"Content-Disposition": f'attachment; filename="{jobs.excel_name(j.file_name)}"'})
+    except FileNotFoundError:
         raise HTTPException(404, "Excel file not found")
-    return FileResponse(p, media_type=XLSX,
-                        headers={"Content-Disposition": f'attachment; filename="{jobs.excel_name(j.file_name)}"'})
 
 
 @router.delete("/jobs/{job_id}", status_code=204)

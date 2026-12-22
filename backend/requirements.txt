@@ -14,6 +14,7 @@ google-auth==2.35.0
 requests==2.32.3
 PyJWT==2.9.0
 anthropic==1.8.0
+boto3==1.45.6          # file storage on S3 (app/services/storage.py)
 ezdxf==1.4.4
 matplotlib==3.11.2
 shapely==2.1.2

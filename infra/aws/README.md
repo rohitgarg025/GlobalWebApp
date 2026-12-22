@@ -34,6 +34,8 @@ Browser ─HTTPS─► CloudFront https://<id>.cloudfront.net
 ```
 Both modes: EC2 (t3.small + 2 GB swap), with an EBS volume at `/data` holding uploaded files (`drawings/`, `takeoff/`, `bbs/`) and `caddy/`, snapshotted daily (7 kept).
 
+**Files on S3:** uploads and generated files are moving from `/data` to a private bucket (stack output `FilesBucketName`), one module at a time. So far: Contract Management (`contracts/`). The stack passes the bucket to the app through `/gbe/S3_BUCKET` and `/gbe/S3_REGION`; without them the app uses local folders. Run `scripts/deploy.sh infra` first, then deploy the backend. Deleted or replaced files can be recovered for 30 days (bucket versioning), and the bucket is kept if the stack is deleted.
+
 **Database:** Amazon RDS PostgreSQL `gbe-db` (stack parameter `UseRds=true`, since Nov 2026). It runs PostgreSQL 17 on `db.t4g.micro` with 20 GB that grows automatically, in private subnets, and only the server can reach it on port 5432. The app finds it through `/gbe/DATABASE_URL` (SSM SecureString). Without that parameter the app falls back to SQLite at `/data/app.db`. See "Database (RDS)" below.
 
 - The app and API share one address in both modes, so there's no CORS setup and no domain is needed. `sslip.io` is a free DNS service: `13-201-5-9.sslip.io` resolves to `13.201.5.9`.

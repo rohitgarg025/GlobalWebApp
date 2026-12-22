@@ -1,6 +1,29 @@
 [
   {
     "date": null,
+    "title": "Contract files are now kept in Amazon S3",
+    "area": "Contract Management",
+    "summary": "Uploaded contracts and their Excel files used to be kept inside the app itself and could be lost when the app was updated. They are now kept in private cloud storage (Amazon S3).",
+    "sections": [
+      {
+        "heading": "What changed",
+        "points": [
+          "New runs keep their document and Excel file when the app is updated. Nothing changes on the screen.",
+          "Runs from before this change may show as done but have no Excel file. Please run those documents again."
+        ]
+      },
+      {
+        "heading": "For admins",
+        "points": [
+          "The storage is private: files can only be downloaded through the app, by the person who made the run.",
+          "Deleted files can be recovered from S3 for 30 days.",
+          "The other modules still keep their files on the server's disk and will move later."
+        ]
+      }
+    ]
+  },
+  {
+    "date": null,
     "title": "Floors: delete works again, and each floor stores its height and built-up area",
     "area": "Project Master",
     "summary": "In Manage Floors, the delete button was hidden under a drag handle on computers, so floors could not be removed. That is fixed. Each floor can now also store its floor-to-floor height and built-up area.",

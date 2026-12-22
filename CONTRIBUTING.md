@@ -52,7 +52,7 @@ On the sign-in page, **Skip — Enter as Dev / Admin** logs you in locally.
 
 ## Before you open a pull request
 
-1. **Backend tests:** run `.venv/bin/python3 -m unittest discover -s tests` from `backend/`.
+1. **Backend tests:** run `.venv/bin/python3 -m unittest discover -s tests` from `backend/`. The file storage tests use a pretend S3 and are skipped unless you install `requirements-dev.txt`.
 2. **Web app:** `flutter analyze` from `flutter_app/` shows no new warnings, and `flutter test --platform chrome` passes (the app is web-only, so tests run in Chrome). The app is web-only, so check it in the browser, at desktop width and at phone width (375 px).
 3. **Database changes:** if you changed a model in `backend/app/db/models.py`, add a migration:
    ```bash

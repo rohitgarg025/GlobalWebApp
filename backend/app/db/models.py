@@ -338,7 +338,7 @@ class BbsJob(Base):
 
 class ContractJob(Base):
     """One contract extraction: a document uploaded by a user and read by Claude or the private AI
-    (`engine` = claude | rag). Not tied to a project. Files live in CONTRACTS_DIR/jobs/<id>/."""
+    (`engine` = claude | rag). Not tied to a project. Files: contracts/jobs/<id>/ on S3, or CONTRACTS_DIR/jobs/<id>/."""
     __tablename__ = "contract_jobs"
     id = Column(String, primary_key=True)
     engine = Column(String, nullable=False)                      # claude | rag

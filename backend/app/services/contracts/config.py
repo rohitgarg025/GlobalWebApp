@@ -21,7 +21,7 @@ class Settings(BaseSettings):
     rag_url: str = ""
     rag_timeout_s: int = 1800
 
-    # Storage: jobs live in <data_dir>/jobs/<job_id>/ (input file, results, Excel files)
+    # Local storage, used when S3_BUCKET is not set: <data_dir>/jobs/<job_id>/ (input file, results, Excel files)
     data_dir: Path = Field(Path(__file__).resolve().parents[3] / "temp" / "contracts",
                            validation_alias=AliasChoices("CONTRACTS_DIR", "CONTRACTS_DATA_DIR"))
     max_upload_mb: int = 150

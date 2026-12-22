@@ -109,6 +109,8 @@ class ContractsApiTests(unittest.TestCase):
         d.save(buf)
         cls.docx = buf.getvalue()
 
+        cls.no_s3 = mock.patch.dict("os.environ", {"S3_BUCKET": ""})     # local disk, whatever the shell has set
+        cls.no_s3.start()
         cls.saved = (database.SessionLocal, jobs.EAGER, jobs.claude_client, dict(jobs.run_engine), settings.data_dir)
         database.SessionLocal = cls.Session
         jobs.EAGER = True
@@ -121,6 +123,7 @@ class ContractsApiTests(unittest.TestCase):
         app.dependency_overrides.clear()
         (database.SessionLocal, jobs.EAGER, jobs.claude_client, run_engine, settings.data_dir) = cls.saved
         jobs.run_engine.update(run_engine)
+        cls.no_s3.stop()
         shutil.rmtree(cls.tmp, ignore_errors=True)
 
     def setUp(self):
@@ -145,7 +148,7 @@ class ContractsApiTests(unittest.TestCase):
         self.assertEqual(r.status_code, 201, r.text)
         job = self.client.get(f"/api/contracts/jobs/{r.json()['id']}").json()
         self.assertEqual(job["status"], "done", job.get("error"))
-        res = json.loads((jobs.job_dir(job["id"]) / "result.json").read_text(encoding="utf-8"))
+        res = json.loads((settings.data_dir / "jobs" / job["id"] / "result.json").read_text(encoding="utf-8"))
         by = {f["field_name"]: f for f in res["fields"]}
         self.assertEqual(len(res["fields"]), len(FIELDS))
         self.assertTrue(by["completion_period"]["quote_verified"])
@@ -171,7 +174,7 @@ class ContractsApiTests(unittest.TestCase):
 
         self.assertEqual(self.client.delete(f"/api/contracts/jobs/{job['id']}").status_code, 204)
         self.assertEqual(self.client.get(f"/api/contracts/jobs/{job['id']}").status_code, 404)
-        self.assertFalse(jobs.job_dir(job["id"]).exists())
+        self.assertFalse((settings.data_dir / "jobs" / job["id"]).exists())
 
     def test_digital_pdf(self):
         import pymupdf

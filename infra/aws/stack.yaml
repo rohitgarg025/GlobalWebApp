@@ -201,6 +201,33 @@ Resources:
       BucketEncryption:
         ServerSideEncryptionConfiguration:
           - ServerSideEncryptionByDefault: { SSEAlgorithm: AES256 }
+
+  # Uploads and generated files (app/services/storage.py). Separate from SiteBucket on purpose: every
+  # deploy runs `s3 sync --delete` on that one, and its contents are public.
+  FilesBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain            # deleting the stack keeps the files
+    UpdateReplacePolicy: Retain
+    Properties:
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault: { SSEAlgorithm: AES256 }
+      VersioningConfiguration: { Status: Enabled }    # the backup: deleted or replaced files stay 30 days
+      LifecycleConfiguration:
+        Rules:
+          - Id: expire-old-versions
+            Status: Enabled
+            NoncurrentVersionExpiration: { NoncurrentDays: 30 }
+            ExpiredObjectDeleteMarker: true
+          - Id: drop-unfinished-uploads
+            Status: Enabled
+            AbortIncompleteMultipartUpload: { DaysAfterInitiation: 7 }
+
   SiteBucketPolicy:
     Type: AWS::S3::BucketPolicy
     Condition: CF
@@ -314,6 +341,12 @@ Resources:
               - Effect: Allow
                 Action: s3:GetObject
                 Resource: !Sub "${SiteBucket.Arn}/*"
+              - Effect: Allow
+                Action: s3:ListBucket
+                Resource: !GetAtt FilesBucket.Arn
+              - Effect: Allow
+                Action: [s3:GetObject, s3:PutObject, s3:DeleteObject]
+                Resource: !Sub "${FilesBucket.Arn}/*"
               - Effect: Allow
                 Action: kms:Decrypt
                 Resource: "*"
@@ -471,6 +504,19 @@ Resources:
       Name: /gbe-infra/site_bucket
       Type: String
       Value: !Ref SiteBucket
+  # Under /gbe/, so run.sh passes them to the app as S3_BUCKET and S3_REGION the next time it starts
+  FilesBucketParam:
+    Type: AWS::SSM::Parameter
+    Properties:
+      Name: /gbe/S3_BUCKET
+      Type: String
+      Value: !Ref FilesBucket
+  FilesRegionParam:
+    Type: AWS::SSM::Parameter
+    Properties:
+      Name: /gbe/S3_REGION
+      Type: String
+      Value: !Ref AWS::Region
 
   # ── Daily snapshots of the data volume (7 kept) ───────────────────────────
   DlmRole:
@@ -572,6 +618,8 @@ Outputs:
     Value: !If [CF, cloudfront, direct]
   SiteBucketName:
     Value: !Ref SiteBucket
+  FilesBucketName:
+    Value: !Ref FilesBucket
   DistributionId:
     Condition: CF
     Value: !Ref Cdn
