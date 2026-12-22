@@ -1,13 +1,13 @@
 """task management: files attached to tickets (Excel, Word, PDF, photos)
 
-Revision ID: 0016
-Revises: 0015
+Revision ID: 0022
+Revises: 0021
 """
 from alembic import op
 import sqlalchemy as sa
 
-revision = '0016'
-down_revision = '0015'
+revision = '0022'
+down_revision = '0021'
 branch_labels = None
 depends_on = None
 

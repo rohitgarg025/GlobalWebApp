@@ -40,6 +40,8 @@ def list_projects(
         return [{**r, "my_role": OWNER} for r in rows]
     roles = dict(db.query(ProjectMember.project_id, ProjectMember.role)
                  .filter(ProjectMember.user_id == user.id).all())
+    if access.has_all_projects(db, user):
+        return [{**r, "my_role": access._at_least_viewer(roles.get(r["id"]))} for r in rows]
     return [{**r, "my_role": roles[r["id"]]} for r in rows if r["id"] in roles]
 
 

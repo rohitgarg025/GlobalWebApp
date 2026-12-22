@@ -18,6 +18,26 @@
         "cd flutter_app && flutter run -d web-server --web-port 8080 --web-hostname 127.0.0.1 --dart-define=API_URL=http://127.0.0.1:8765"
       ],
       "port": 8080
+    },
+    {
+      "name": "backend-win",
+      "runtimeExecutable": "powershell",
+      "runtimeArgs": [
+        "-NoProfile",
+        "-Command",
+        "Set-Location backend; .venv\\Scripts\\python.exe -m uvicorn app.main_api:app --host 127.0.0.1 --port 8765"
+      ],
+      "port": 8765
+    },
+    {
+      "name": "web-win",
+      "runtimeExecutable": "powershell",
+      "runtimeArgs": [
+        "-NoProfile",
+        "-Command",
+        "Set-Location flutter_app; flutter run -d web-server --web-port 8095 --web-hostname 127.0.0.1 --dart-define=API_URL=http://127.0.0.1:8765"
+      ],
+      "port": 8095
     }
   ]
 }

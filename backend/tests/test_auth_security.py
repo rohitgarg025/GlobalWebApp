@@ -1,12 +1,15 @@
 """Phase 1 security controls: dev-login gating, secrets, CORS, RBAC, rate limits."""
 
+import inspect
 import json
 import os
 import shutil
+import socket
 import tempfile
 import unittest
 from unittest.mock import patch
 
+import requests
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
@@ -15,6 +18,7 @@ import app.db.models  # noqa: F401 — registers models
 from app.db.database import Base, get_db
 from app.db.models import AuthRole, AuthUser
 from app.main_api import app
+from app.routers.auth import router as auth_router
 from app.services import auth_service
 from app.services.app_config import resolve_allowed_origins
 from app.services.auth_deps import get_current_user, get_current_user_modules
@@ -221,6 +225,40 @@ class AuthSecurityTests(unittest.TestCase):
             ):
                 with self.assertRaises(auth_service.AuthError):
                     auth_service.verify_google_token("token")
+
+    def test_google_unreachable_is_reported_as_such(self):
+        with patch.dict(os.environ, {"GOOGLE_CLIENT_ID": "client-id"}, clear=False):
+            with patch("requests.Session.request", side_effect=requests.ConnectTimeout("slow")) as call:
+                with self.assertRaisesRegex(auth_service.AuthError, "Could not reach Google"):
+                    auth_service.verify_google_token("token")
+        # IPv4 first, then the default transport, both with the short timeout
+        self.assertEqual(call.call_count, 2)
+        for c in call.call_args_list:
+            self.assertEqual(c.kwargs["timeout"], auth_service.GOOGLE_TIMEOUT_SECONDS)
+
+    def test_google_request_skips_ipv6_addresses(self):
+        tried = []
+
+        def fake_connect(sock, address):
+            tried.append(sock.family)
+            raise OSError("no network in tests")
+
+        addresses = [
+            (socket.AF_INET6, socket.SOCK_STREAM, 6, "", ("2001:db8::1", 443, 0, 0)),
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("192.0.2.1", 443)),
+        ]
+        with requests.Session() as session, \
+                patch("urllib3.util.connection.socket.getaddrinfo", return_value=addresses), \
+                patch("socket.socket.connect", fake_connect):
+            session.trust_env = False
+            session.mount("https://", auth_service._IPv4Adapter())
+            with self.assertRaises(requests.ConnectionError):
+                session.get("https://example.com", timeout=1)
+        self.assertEqual(tried, [socket.AF_INET])
+
+    def test_google_sign_in_does_not_block_the_event_loop(self):
+        route = next(r for r in auth_router.routes if r.path == "/api/auth/google")
+        self.assertFalse(inspect.iscoroutinefunction(route.endpoint))
 
     def test_google_token_requires_verified_email(self):
         with patch.dict(os.environ, {"GOOGLE_CLIENT_ID": "client-id"}, clear=False):

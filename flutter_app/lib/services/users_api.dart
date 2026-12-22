@@ -17,6 +17,12 @@ class ManagedUser {
   /// True while the email is in the backend's ADMIN_EMAILS: always admin, role can't be changed.
   final bool adminLocked;
 
+  /// Names of the projects the user can open (every project for admin / all-project roles).
+  final List<String> projectNames;
+
+  /// Sees every project through the role (admin or the all-projects permission).
+  bool get allProjects => role == 'admin' || modules.contains('all_projects');
+
   const ManagedUser({
     required this.id,
     required this.email,
@@ -26,6 +32,7 @@ class ManagedUser {
     required this.modules,
     this.lastLoginAt,
     this.adminLocked = false,
+    this.projectNames = const [],
   });
 
   factory ManagedUser.fromJson(Map<String, dynamic> j) => ManagedUser(
@@ -37,6 +44,29 @@ class ManagedUser {
         modules: (j['modules'] as List).cast<String>(),
         lastLoginAt: j['last_login_at'] as String?,
         adminLocked: j['admin_locked'] as bool? ?? false,
+        projectNames: ((j['projects'] as List?) ?? const [])
+            .map((e) => (e as Map)['name'] as String)
+            .toList(),
+      );
+}
+
+/// One project in the admin's project checklist for a user.
+class UserProjectOption {
+  final int id;
+  final String name;
+  final String? code;
+  final bool assigned;
+  final String? role; // the user's project role when assigned
+
+  const UserProjectOption(
+      {required this.id, required this.name, this.code, required this.assigned, this.role});
+
+  factory UserProjectOption.fromJson(Map<String, dynamic> j) => UserProjectOption(
+        id: j['id'] as int,
+        name: j['name'] as String,
+        code: j['code'] as String?,
+        assigned: j['assigned'] as bool? ?? false,
+        role: j['role'] as String?,
       );
 }
 
@@ -72,6 +102,9 @@ const Map<String, String> kModuleLabels = {
   'quantity_takeoff': 'Quantity Takeoff (AI)',
   'bbs': 'Bar Bending Schedule',
   'contract_extractor': 'Contract Management (AI)',
+  'all_projects': 'All projects access',
+  'quarterly_plan': 'Quarterly Plan',
+  'quarterly_plan_bands': 'Quarterly Plan — edit colour bands',
   'voice_agent': 'Task Management (AI)',
   'user_management': 'User Management',
 };
@@ -100,6 +133,28 @@ class UsersApi {
     return (jsonDecode(res.body) as List)
         .map((e) => ManagedUser.fromJson(e as Map<String, dynamic>))
         .toList();
+  }
+
+  static Future<List<UserProjectOption>> userProjects(int userId) async {
+    final res = await http
+        .get(Uri.parse('$_base/users/$userId/projects'), headers: _headers)
+        .timeout(const Duration(seconds: 15));
+    if (res.statusCode != 200) _fail(res);
+    return ((jsonDecode(res.body) as Map)['projects'] as List)
+        .map((e) => UserProjectOption.fromJson(e as Map<String, dynamic>))
+        .toList();
+  }
+
+  /// Makes the user a member of exactly [projectIds] (new ones as editor).
+  static Future<void> setUserProjects(int userId, List<int> projectIds) async {
+    final res = await http
+        .put(
+          Uri.parse('$_base/users/$userId/projects'),
+          headers: _headers,
+          body: jsonEncode({'project_ids': projectIds}),
+        )
+        .timeout(const Duration(seconds: 15));
+    if (res.statusCode != 200) _fail(res);
   }
 
   static Future<ManagedUser> assignRole(int userId, int roleId) async {

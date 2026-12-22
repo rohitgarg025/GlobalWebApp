@@ -80,6 +80,13 @@ final List<NavSection> _allNavSections = [
         requiredModule: 'report_transformer',
       ),
       NavDestination(
+        id: 'quarterly_plan',
+        label: 'Quarterly Plan',
+        icon: Icons.event_note_outlined,
+        activeIcon: Icons.event_note,
+        requiredModule: 'quarterly_plan',
+      ),
+      NavDestination(
         id: 'quantity_sheet',
         label: 'Quantity Sheet',
         icon: Icons.grid_on_outlined,

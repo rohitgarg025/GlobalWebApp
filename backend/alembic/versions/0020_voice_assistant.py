@@ -4,16 +4,16 @@ Conversations and turns of the Voice Assistant (a spoken update, its transcript 
 read from it) and its tickets: a simple, shared task list with a history of updates.
 New tables only.
 
-Revision ID: 0014
-Revises: 0013
+Revision ID: 0020
+Revises: 0019
 Create Date: 2026-12-11 14:00:00
 """
 from alembic import op
 import sqlalchemy as sa
 from sqlalchemy.dialects import postgresql
 
-revision = '0014'
-down_revision = '0013'
+revision = '0020'
+down_revision = '0019'
 branch_labels = None
 depends_on = None
 

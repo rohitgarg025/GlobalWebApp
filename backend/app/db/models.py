@@ -354,6 +354,94 @@ class ContractJob(Base):
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
 
+# ─── Quarterly plan (planned vs achieved quantities per project, per FY quarter) ───────
+
+class QpPlan(Base):
+    """A project's plan for one quarter of an Indian financial year (Apr–Mar).
+    fy_year is the year the FY starts in: 2026 = FY 2026-27; quarter 1 = Apr–Jun ... 4 = Jan–Mar."""
+    __tablename__ = "qp_plans"
+    id = Column(Integer, primary_key=True)
+    project_id = Column(Integer, ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True)
+    fy_year = Column(Integer, nullable=False)
+    quarter = Column(Integer, nullable=False)
+    created_by = Column(String)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    __table_args__ = (UniqueConstraint("project_id", "fy_year", "quarter"),)
+
+
+class QpPlanMonth(Base):
+    """One month of a quarterly plan, with the remarks of its Plan and Achieve rows."""
+    __tablename__ = "qp_plan_months"
+    id = Column(Integer, primary_key=True)
+    plan_id = Column(Integer, ForeignKey("qp_plans.id", ondelete="CASCADE"), nullable=False, index=True)
+    month = Column(String, nullable=False)  # YYYY-MM
+    plan_remarks = Column(Text)
+    achieve_remarks = Column(Text)
+    __table_args__ = (UniqueConstraint("plan_id", "month"),)
+
+
+class QpPlanValue(Base):
+    """Planned and achieved quantity of one work item in one month (item keys: quarterly_plan_service.ITEMS)."""
+    __tablename__ = "qp_plan_values"
+    id = Column(Integer, primary_key=True)
+    plan_month_id = Column(Integer, ForeignKey("qp_plan_months.id", ondelete="CASCADE"), nullable=False, index=True)
+    item_key = Column(String, nullable=False)
+    planned_qty = Column(Float)
+    achieved_qty = Column(Float)
+    __table_args__ = (UniqueConstraint("plan_month_id", "item_key"),)
+
+
+class QpPqsSheet(Base):
+    """Header of a project's Planned Quantity Sheet (PQS) for one plan quarter."""
+    __tablename__ = "qp_pqs_sheets"
+    id = Column(Integer, primary_key=True)
+    plan_id = Column(Integer, ForeignKey("qp_plans.id", ondelete="CASCADE"), nullable=False, unique=True)
+    total_area = Column(Float)  # Sq.ft., filled by the project manager
+    created_on = Column(Date)  # the sheet's date: set when first saved, never changed after
+    # Deadlines set by head office / admin; empty = the default. The project team edits planned
+    # quantities through submission_date (default: the day before the quarter starts) and each
+    # month's achieved quantity from the month's first day through its deadline (default: the
+    # 7th of the next month).
+    submission_date = Column(Date)  # the planned-quantity deadline
+    ach_deadline_m1 = Column(Date)
+    ach_deadline_m2 = Column(Date)
+    ach_deadline_m3 = Column(Date)
+    updated_by = Column(String)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
+class QpPqsRow(Base):
+    """One PQS row. A high-level row (parent_id null) is a work item picked from
+    quarterly_plan_service.ITEMS by an all-project user; its low-level rows (parent_id set)
+    are typed by the project team and hold the quantities. m1..m3 are the quarter's months."""
+    __tablename__ = "qp_pqs_rows"
+    id = Column(Integer, primary_key=True)
+    plan_id = Column(Integer, ForeignKey("qp_plans.id", ondelete="CASCADE"), nullable=False, index=True)
+    parent_id = Column(Integer, ForeignKey("qp_pqs_rows.id", ondelete="CASCADE"), index=True)
+    position = Column(Integer, nullable=False, default=0)
+    item_key = Column(String)       # high level only
+    description = Column(Text)      # low level only
+    plan_m1 = Column(Float)
+    plan_m2 = Column(Float)
+    plan_m3 = Column(Float)
+    ach_m1 = Column(Float)
+    ach_m2 = Column(Float)
+    ach_m3 = Column(Float)
+    start_date = Column(Date)
+    finish_date = Column(Date)
+    remarks = Column(Text)
+
+
+class AppSetting(Base):
+    """A company-wide setting, stored as JSON under a key (e.g. quarterly_plan.bands)."""
+    __tablename__ = "app_settings"
+    key = Column(String, primary_key=True)
+    value = Column(Json, nullable=False)
+    updated_by = Column(String)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
 # ─── Voice Assistant ───────────────────────────────────────────────────────────
 
 class VoiceConversation(Base):

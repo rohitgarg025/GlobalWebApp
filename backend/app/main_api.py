@@ -17,6 +17,7 @@ from app.routers.bbs import router as bbs_router
 from app.routers.contract_extractor import router as contracts_router
 from app.routers.drawing_register import router as drawing_router
 from app.routers.release_notes import router as release_notes_router
+from app.routers.quarterly_plan import router as quarterly_plan_router
 from app.routers.voice_agent import router as voice_router
 from app.services.auth_deps import require_module
 from app.services.modules import MODULE_REPORT_TRANSFORMER, MODULE_QUANTITY_SHEET
@@ -71,4 +72,5 @@ app.include_router(bbs_router)
 app.include_router(contracts_router)
 app.include_router(drawing_router)
 app.include_router(release_notes_router)
+app.include_router(quarterly_plan_router)
 app.include_router(voice_router)

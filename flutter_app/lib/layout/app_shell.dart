@@ -5,6 +5,7 @@ import '../screens/dashboard_screen.dart';
 import '../screens/coming_soon_screen.dart';
 import '../screens/report_transformer/step1_report_type_screen.dart';
 import '../screens/quantity_sheet/qs_home_screen.dart';
+import '../screens/quarterly_plan/quarterly_plan_screen.dart';
 import '../screens/user_management/user_management_screen.dart';
 import '../screens/project_master/project_master_screen.dart';
 import '../screens/project_schedule/project_schedule_screen.dart';
@@ -48,6 +49,9 @@ class _AppShellState extends State<AppShell> {
       case 'quantity_sheet':
         if (!_hasModule('quantity_sheet')) break;
         return const QsHomeScreen();
+      case 'quarterly_plan':
+        if (!_hasModule('quarterly_plan')) break;
+        return const QuarterlyPlanScreen();
       case 'project_schedule':
         if (!_hasModule('project_schedule')) break;
         return const ProjectScheduleScreen();
