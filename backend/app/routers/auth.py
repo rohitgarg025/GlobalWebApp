@@ -26,7 +26,9 @@ async def auth_config():
     response_model=LoginResponse,
     dependencies=[Depends(rate_limit("auth_google", limit=10, window_seconds=60))],
 )
-async def google_login(body: GoogleLoginRequest, db: Session = Depends(get_db)):
+def google_login(body: GoogleLoginRequest, db: Session = Depends(get_db)):
+    # Not async: this calls Google, and FastAPI runs plain functions in a worker thread,
+    # so a slow reply doesn't block every other request.
     try:
         result = auth_service.login(db, body.id_token)
     except auth_service.AccessDeniedError as e:

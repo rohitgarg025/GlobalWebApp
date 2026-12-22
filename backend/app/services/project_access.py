@@ -4,6 +4,8 @@ A request on project data needs BOTH:
   1. the module in the user's global role (require_module, unchanged), and
   2. a membership on that project with a high enough project role.
 Global admins (the "admin" role) pass every project check.
+A role with the "all_projects" permission sees every project: at least as a viewer, or with the
+user's own membership role on a project where that is higher.
 
 Project roles, lowest to highest:
   viewer  read only
@@ -41,6 +43,27 @@ def is_global_admin(db: Session, user: AuthUser) -> bool:
     return role is not None and role.name == "admin"
 
 
+def has_all_projects(db: Session, user: AuthUser) -> bool:
+    """Global admin, or a role with the all_projects permission."""
+    import json
+
+    from app.services.modules import MODULE_ALL_PROJECTS
+
+    role = db.query(AuthRole).filter(AuthRole.id == user.role_id).first()
+    if role is None:
+        return False
+    if role.name == "admin":
+        return True
+    try:
+        return MODULE_ALL_PROJECTS in json.loads(role.modules or "[]")
+    except (ValueError, TypeError):
+        return False
+
+
+def _at_least_viewer(role: str | None) -> str:
+    return role if rank(role) > rank(VIEWER) else VIEWER
+
+
 def membership(db: Session, user_id: int, project_id: int) -> ProjectMember | None:
     return (db.query(ProjectMember)
             .filter(ProjectMember.user_id == user_id, ProjectMember.project_id == project_id)
@@ -52,12 +75,14 @@ def project_role(db: Session, user: AuthUser, project_id: int) -> str | None:
     if is_global_admin(db, user):
         return OWNER
     m = membership(db, user.id, project_id)
+    if has_all_projects(db, user):
+        return _at_least_viewer(m.role if m else None)
     return m.role if m else None
 
 
 def accessible_project_ids(db: Session, user: AuthUser) -> set[int] | None:
-    """Ids of the projects the user may see; None means every project (global admin)."""
-    if is_global_admin(db, user):
+    """Ids of the projects the user may see; None means every project (all-project access)."""
+    if has_all_projects(db, user):
         return None
     rows = db.query(ProjectMember.project_id).filter(ProjectMember.user_id == user.id).all()
     return {r[0] for r in rows}
@@ -68,6 +93,11 @@ def user_projects(db: Session, user: AuthUser) -> list[dict]:
     if is_global_admin(db, user):
         rows = db.query(Project).filter(Project.status == "active").order_by(Project.name).all()
         return [{"id": p.id, "name": p.name, "role": OWNER} for p in rows]
+    if has_all_projects(db, user):
+        mine = dict(db.query(ProjectMember.project_id, ProjectMember.role)
+                    .filter(ProjectMember.user_id == user.id).all())
+        rows = db.query(Project).filter(Project.status == "active").order_by(Project.name).all()
+        return [{"id": p.id, "name": p.name, "role": _at_least_viewer(mine.get(p.id))} for p in rows]
     rows = (db.query(Project, ProjectMember.role)
             .join(ProjectMember, ProjectMember.project_id == Project.id)
             .filter(ProjectMember.user_id == user.id, Project.status == "active")
