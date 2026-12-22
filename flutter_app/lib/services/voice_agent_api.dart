@@ -1,6 +1,8 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show debugPrint;
+
 import 'package:http/http.dart' as http;
 
 import 'api_service.dart' show ApiService;
@@ -457,26 +459,72 @@ class VoiceConversation {
       );
 }
 
-/// Voice Assistant API (`/api/voice-agent`): send an update (dictated in the browser or typed),
-/// poll the turn until it's read, download the task table.
+/// What people see when something technical goes wrong (server down, network, a crash, an
+/// unexpected answer). The details go to the debug console, not the screen.
+const kTaskManagementDown = 'Task Management isn\'t working right now. Please try again in a moment.';
+
+/// An error worth showing as it is: a short message meant for the user, such as
+/// "Give the board a name" or "Only managers can create boards".
+class TaskError implements Exception {
+  final String message;
+  const TaskError(this.message);
+
+  @override
+  String toString() => message;
+}
+
+/// The words to show for any error from this module: a [TaskError]'s own message, else the
+/// standard one.
+String friendlyError(Object e) => e is TaskError ? e.message : kTaskManagementDown;
+
+/// Task Management API (`/api/voice-agent`): boards, tickets, and turning a spoken or typed update
+/// into tickets.
 class VoiceAgentApi {
   static String get _base => '${ApiService.baseUrl}/api/voice-agent';
   static Map<String, String> get _auth => AuthService.authHeaders;
 
+  /// Turns a failed response into an error fit to show. Short messages the server wrote for
+  /// people (409 "Give the board a name", 403 "Only managers…", 404 "That board doesn't exist.")
+  /// are kept (FastAPI's own validation errors are lists, so they don't count); anything
+  /// technical (500s, gateway errors, odd answers) becomes [kTaskManagementDown].
   static Never _fail(http.Response res, String fallback) {
-    if (res.statusCode == 401) AuthService.handleUnauthorized();
-    String detail = '$fallback (${res.statusCode})';
+    if (res.statusCode == 401) {
+      AuthService.handleUnauthorized();
+      throw const TaskError('Your session has ended. Please sign in again.');
+    }
+    String? detail;
     try {
       final err = jsonDecode(res.body);
-      if (err is Map && err['detail'] != null) {
-        final d = err['detail'];
-        detail = d is List ? d.map((e) => e is Map ? (e['msg'] ?? e).toString() : '$e').join('; ') : '$d';
-      }
+      if (err is Map && err['detail'] is String) detail = (err['detail'] as String).trim();
     } catch (_) {}
-    throw Exception(detail);
+    final forPeople = detail != null &&
+        detail.isNotEmpty &&
+        detail.length <= 200 &&
+        const {400, 403, 404, 409, 422}.contains(res.statusCode) &&
+        !detail.contains('Traceback') &&
+        !detail.contains('Error:');
+    if (forPeople) throw TaskError(detail);
+    debugPrint('Task Management: $fallback failed (${res.statusCode}): ${res.body}');
+    throw const TaskError(kTaskManagementDown);
   }
 
-  static Future<dynamic> _send(String method, String path, {Object? body, String fail = 'Request failed'}) async {
+  /// Runs a network call; a timeout, a dropped connection or an answer that can't be read
+  /// becomes [kTaskManagementDown] (the details go to the debug console).
+  static Future<T> _guard<T>(Future<T> Function() call) async {
+    try {
+      return await call();
+    } on TaskError {
+      rethrow;
+    } catch (e) {
+      debugPrint('Task Management: request failed: $e');
+      throw const TaskError(kTaskManagementDown);
+    }
+  }
+
+  static Future<dynamic> _send(String method, String path, {Object? body, String fail = 'Request failed'}) =>
+      _guard(() => _sendRaw(method, path, body: body, fail: fail));
+
+  static Future<dynamic> _sendRaw(String method, String path, {Object? body, required String fail}) async {
     final req = http.Request(method, Uri.parse('$_base$path'))..headers.addAll(_auth);
     if (body != null) {
       req.headers['Content-Type'] = 'application/json';
@@ -507,7 +555,8 @@ class VoiceAgentApi {
     String? text,
     Dictation? dictation,
     Map<String, dynamic>? extraction, // from on-device AI (VoiceAI.extract)
-  }) async {
+  }) =>
+      _guard(() async {
     final req = http.MultipartRequest('POST', Uri.parse('$_base/turns'))..headers.addAll(_auth);
     if (conversationId != null) req.fields['conversation_id'] = '$conversationId';
     if (dictation != null) {
@@ -523,7 +572,7 @@ class VoiceAgentApi {
     if (res.statusCode != 201) _fail(res, 'Could not send your update');
     final body = _map(jsonDecode(res.body));
     return (VoiceConversation.fromJson(_map(body['conversation'])), VoiceTurn.fromJson(_map(body['turn'])));
-  }
+  });
 
   /// Who reads the tasks on the server: 'claude', or 'rules' (then the on-device model is used
   /// where the browser can run it).
@@ -652,17 +701,17 @@ class VoiceAgentApi {
           .toList();
 
   /// Every ticket as one Excel file: (bytes, file name).
-  static Future<(Uint8List, String)> exportTickets({String scope = 'all', int? boardId}) async {
+  static Future<(Uint8List, String)> exportTickets({String scope = 'all', int? boardId}) => _guard(() async {
     final res = await http
         .get(Uri.parse('$_base/tickets/export?scope=$scope${boardId == null ? '' : '&board_id=$boardId'}'), headers: _auth)
         .timeout(const Duration(minutes: 1));
     if (res.statusCode != 200) _fail(res, 'Download failed');
     final cd = res.headers['content-disposition'] ?? '';
     return (res.bodyBytes, RegExp(r'filename="([^"]+)"').firstMatch(cd)?.group(1) ?? 'tickets.xlsx');
-  }
+  });
 
   /// The task table as 'xlsx' or 'csv': (bytes, file name).
-  static Future<(Uint8List, String)> download(int turnId, String format) async {
+  static Future<(Uint8List, String)> download(int turnId, String format) => _guard(() async {
     final res = await http
         .get(Uri.parse('$_base/turns/$turnId/download?format=$format'), headers: _auth)
         .timeout(const Duration(minutes: 1));
@@ -670,5 +719,5 @@ class VoiceAgentApi {
     final cd = res.headers['content-disposition'] ?? '';
     final name = RegExp(r'filename="([^"]+)"').firstMatch(cd)?.group(1) ?? 'Tasks.$format';
     return (res.bodyBytes, name);
-  }
+  });
 }

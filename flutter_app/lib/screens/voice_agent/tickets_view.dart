@@ -102,7 +102,7 @@ class _TicketsViewState extends State<TicketsView> {
     if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
   }
 
-  String _msg(Object e) => e.toString().replaceFirst('Exception: ', '');
+  String _msg(Object e) => friendlyError(e);
 
   // ── Data ──────────────────────────────────────────────────────────────────
 

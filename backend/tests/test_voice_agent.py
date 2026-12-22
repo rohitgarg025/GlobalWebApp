@@ -268,7 +268,7 @@ class ClaudeCallTests(unittest.TestCase):
         with mock.patch.object(settings, "extractor", "claude"), mock.patch.object(ex, "call_claude", down):
             res = ex.extract(self.SPEECH, [], THU, "Neha", set(), BrowserModelTests.ANSWER)
             self.assertEqual(res["extractor"], "webllm")
-            self.assertIn("529", res["notice"])
+            self.assertNotIn("529", res["notice"])  # no error codes on screen
             res = ex.extract(self.SPEECH, [], THU, "Neha", {"diya"}, None)
             self.assertEqual(res["extractor"], "rules")
 
@@ -458,15 +458,20 @@ class VoiceApiTests(unittest.TestCase):
             tid = self.client.post("/api/voice-agent/turns", data={"text": "Rahul will finish BBS by Friday"}).json()["turn"]["id"]
         t = self.client.get(f"/api/voice-agent/turns/{tid}").json()
         self.assertEqual((t["status"], t["result"]["extractor"]), ("done", "rules"))
+        # people get a short, standard notice; the rate-limit detail stays in the server log
         self.assertEqual(t["result"]["notice"],
-                         "Claude is busy (rate limited). Try again in a minute. A simpler reader was used instead.")
+                         "The AI reader isn't available right now, so a simpler reader was used. Check the tasks before saving.")
+        self.assertNotIn("rate limited", str(t))
         self.assertEqual(t["result"]["tasks"][0]["assignee"], "Rahul Kumar")
         self.assertEqual(self.client.get(f"/api/voice-agent/turns/{tid}/download").status_code, 200)
 
     def test_retry_after_an_unexpected_failure(self):
         with mock.patch.object(ex, "read_tasks", mock.Mock(side_effect=RuntimeError("boom"))):
             tid = self.client.post("/api/voice-agent/turns", data={"text": "Rahul will finish BBS by Friday"}).json()["turn"]["id"]
-        self.assertEqual(self.client.get(f"/api/voice-agent/turns/{tid}").json()["status"], "failed")
+        failed = self.client.get(f"/api/voice-agent/turns/{tid}").json()
+        self.assertEqual(failed["status"], "failed")
+        self.assertEqual(failed["error"], "Task Management isn't working right now. Please try again in a moment.")
+        self.assertNotIn("boom", str(failed))
         self.assertEqual(self.client.get(f"/api/voice-agent/turns/{tid}/download").status_code, 409)
         self.assertEqual(self.client.post(f"/api/voice-agent/turns/{tid}/retry").status_code, 200)
         self.assertEqual(self.client.get(f"/api/voice-agent/turns/{tid}").json()["status"], "done")

@@ -6,7 +6,7 @@ import 'voice_common.dart';
 
 const _kRed = Color(0xFFB42318);
 
-String _msg(Object e) => e.toString().replaceFirst('Exception: ', '');
+String _msg(Object e) => friendlyError(e);
 
 void _toast(BuildContext context, String m) => ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(m)));
 

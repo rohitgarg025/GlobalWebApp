@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../services/speech_dictation.dart';
+import '../../services/voice_agent_api.dart' show friendlyError;
 import 'voice_common.dart';
 
 const Duration _kMaxDictation = Duration(minutes: 20);
@@ -113,7 +114,7 @@ class _VoiceComposerState extends State<VoiceComposer> {
       }
       await widget.onSendVoice(d);
     } catch (e) {
-      _toast(e.toString().replaceFirst('Exception: ', ''));
+      _toast(friendlyError(e));
     } finally {
       if (mounted) setState(() => _sending = false);
     }
@@ -127,7 +128,7 @@ class _VoiceComposerState extends State<VoiceComposer> {
       await widget.onSendText(text);
       if (mounted) _text.clear();
     } catch (e) {
-      _toast(e.toString().replaceFirst('Exception: ', ''));
+      _toast(friendlyError(e));
     } finally {
       if (mounted) setState(() => _sending = false);
     }

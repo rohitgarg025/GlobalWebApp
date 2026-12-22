@@ -372,7 +372,7 @@ def extract(transcript: str, segments: list, today: date, speaker: str,
             raw, reader = call_claude(transcript, today, speaker, team), "claude"
         except VoiceAIError as e:
             log.warning("voice: Claude unavailable, falling back: %s", e)
-            notice = f"{str(e).rstrip('.')}. A simpler reader was used instead."
+            notice = "The AI reader isn't available right now, so a simpler reader was used. Check the tasks before saving."
     if raw is None and client:
         raw = parse_client_extraction(client)
         if raw is not None:

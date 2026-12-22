@@ -16,6 +16,9 @@ from .config import settings
 
 log = logging.getLogger(__name__)
 
+# What people see when an update can't be read; the real error is in the server log.
+TURN_FAILED = "Task Management isn't working right now. Please try again in a moment."
+
 NEW_CHAT = "New chat"
 
 
@@ -166,11 +169,9 @@ def process_turn(turn_id: int, speaker: str, segments: list | None = None, clien
                 conv.title = result["title"]
             conv.updated_at = datetime.utcnow()
         db.commit()
-    except extract_mod.VoiceAIError as e:
-        _fail(db, turn_id, str(e))
-    except Exception:  # keep the turn from spinning forever
+    except Exception:  # keep the turn from spinning forever; the details stay in the log
         log.exception("voice turn %s failed", turn_id)
-        _fail(db, turn_id, "Something went wrong while reading this update. Try again.")
+        _fail(db, turn_id, TURN_FAILED)
     finally:
         db.close()
 

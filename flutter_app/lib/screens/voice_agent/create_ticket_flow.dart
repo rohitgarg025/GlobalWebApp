@@ -96,7 +96,7 @@ class _ListenDialogState extends State<_ListenDialog> with SingleTickerProviderS
       });
     } catch (e) {
       setState(() {
-        _error = e.toString().replaceFirst('Exception: ', '');
+        _error = friendlyError(e);
         _typing = true;
       });
     }
@@ -306,7 +306,7 @@ class _ReviewDialogState extends State<_ReviewDialog> {
     super.dispose();
   }
 
-  String _msg(Object e) => e.toString().replaceFirst('Exception: ', '');
+  String _msg(Object e) => friendlyError(e);
 
   Future<void> _read() async {
     setState(() => _error = null);
