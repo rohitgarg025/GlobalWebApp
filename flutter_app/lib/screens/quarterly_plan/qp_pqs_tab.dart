@@ -24,11 +24,12 @@ const _cHigh = Color(0xFFA9D08E);
 const _cTotal = Color(0xFFFCE4D6);
 const _cLine = Color(0xFFB0B7C3);
 const _cReadOnly = Color(0xFFF7F8FA);
+const _cDeadline = Color(0xFFFFF4E0); // the Deadline row
 
 // column widths
 const double _wSno = 48, _wDesc = 320, _wUnit = 64;
 const double _wMonth = 100, _wTot = 110, _wDate = 124, _wRem = 240, _wAct = 44;
-const double _rowH = 38, _headH = 28;
+const double _rowH = 38, _headH = 28, _dlH = 34;
 const double _tableW =
     _wSno + _wDesc + _wUnit + 3 * _wMonth + _wTot + 3 * _wMonth + _wTot + 2 * _wDate + _wRem + _wAct;
 
@@ -111,7 +112,7 @@ class _QpPqsTabState extends State<QpPqsTab> {
 
   bool get _dirty => _sheet != null && jsonEncode(_sheet!.toJson()) != _saved;
   bool get _canEdit =>
-      _sheet != null && (_sheet!.editHigh || _sheet!.editLow || _sheet!.setSubmission);
+      _sheet != null && (_sheet!.editHigh || _sheet!.editLow || _sheet!.setDeadlines);
 
   Future<bool> _confirm(String title, String body, {String ok = 'Discard'}) async {
     final r = await showDialog<bool>(
@@ -321,35 +322,6 @@ class _QpPqsTabState extends State<QpPqsTab> {
     }
   }
 
-  Future<void> _deleteSheet() async {
-    final s = _sheet!;
-    final ok = await _confirm(
-      'Delete planning data for ${fyLabel(s.fyYear)} Q${s.quarter}?',
-      'This removes the whole sheet for ${s.projectName} — every work item, row, date and remark — '
-          'and its numbers in the Summary Sheet. It cannot be undone.',
-      ok: 'Delete',
-    );
-    if (!ok) return;
-    setState(() => _saving = true);
-    try {
-      final fresh = await PqsApi.delete(s);
-      if (!mounted) return;
-      setState(() {
-        _sheet = fresh;
-        _saved = jsonEncode(fresh.toJson());
-      });
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Planning data deleted.')));
-    } on PqsConflict catch (e) {
-      if (!mounted) return;
-      final reload = await _confirm('Sheet changed', e.message, ok: 'Reload');
-      if (reload) await _loadSheet();
-    } catch (e) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(_msg(e))));
-    } finally {
-      if (mounted) setState(() => _saving = false);
-    }
-  }
-
   Future<void> _discard() async {
     if (await _leaveOk()) await _loadSheet();
   }
@@ -483,21 +455,6 @@ class _QpPqsTabState extends State<QpPqsTab> {
                 ),
               ),
           ],
-          if (s != null && s.canDelete && s.exists)
-            SizedBox(
-              height: 40,
-              child: OutlinedButton.icon(
-                style: OutlinedButton.styleFrom(
-                  foregroundColor: kBad,
-                  side: BorderSide(color: kBad.withValues(alpha: 0.5)),
-                  padding: const EdgeInsets.symmetric(horizontal: 14),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-                ),
-                onPressed: _saving || _dirty ? null : _deleteSheet,
-                icon: const Icon(Icons.delete_outline, size: 18),
-                label: const Text('Delete sheet'),
-              ),
-            ),
           if (s != null) _statusLine(s),
         ],
       ),
@@ -505,23 +462,25 @@ class _QpPqsTabState extends State<QpPqsTab> {
   }
 
   Widget _statusLine(PqsSheet s) {
-    final role = s.setSubmission && s.editLow
-        ? 'Admin: you set the work items, the rows under them and the submission date'
-        : s.setSubmission
-            ? 'Head office: you set the work items (green rows) and the submission date; '
+    final role = s.setDeadlines && s.editLow
+        ? 'Admin: you set the work items, the rows under them and the deadlines'
+        : s.setDeadlines
+            ? 'Head office: you set the work items (green rows) and the deadlines; '
                 'the project manager fills the rows under them'
             : s.editLow
                 ? (s.editPlan
-                    ? 'Project manager: you add, change and delete the rows under each work item'
-                    : 'Project manager: planning is locked; you fill achieved quantities, dates and remarks')
+                    ? 'Project manager: you add and change the rows under each work item until the planned deadline'
+                    : 'Project manager: you fill achieved quantities within each month\'s deadline')
                 : 'View only';
     final saved = s.updatedAt == null
         ? 'Not saved yet'
         : 'Last saved ${_date(s.updatedAt!)} ${s.updatedAt!.hour.toString().padLeft(2, '0')}:'
             '${s.updatedAt!.minute.toString().padLeft(2, '0')}${s.updatedBy == null ? '' : ' by ${s.updatedBy}'}';
-    return SizedBox(
-      height: 40,
+    // at least the buttons' height; grows when the role line wraps on a narrow screen
+    return ConstrainedBox(
+      constraints: const BoxConstraints(minHeight: 40),
       child: Column(
+        mainAxisSize: MainAxisSize.min,
         mainAxisAlignment: MainAxisAlignment.center,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -582,14 +541,16 @@ class _QpPqsTabState extends State<QpPqsTab> {
 
   Widget _existingNotice(PqsSheet s) {
     final what = s.editHigh && s.editLow
-        ? 'Change it below and save, or delete it.'
+        ? 'Change it below and save.'
         : s.editHigh
-            ? 'Change the work items below and save, or delete the sheet.'
+            ? 'Change the work items below and save.'
             : s.editLow
                 ? (s.editPlan
                     ? 'Change the rows below and save.'
-                    : 'Fill achieved quantities, schedule dates and remarks below and save.')
-                : 'You can view it.';
+                    : 'Fill achieved quantities within their deadlines below and save.')
+                : s.setDeadlines
+                    ? 'You can change the deadlines.'
+                    : 'You can view it.';
     return Container(
       margin: const EdgeInsets.only(bottom: 10),
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
@@ -612,14 +573,14 @@ class _QpPqsTabState extends State<QpPqsTab> {
   }
 
   Widget _lockNotice(PqsSheet s) {
-    final admin = s.setSubmission && s.editLow;
+    final admin = s.setDeadlines && s.editLow;
     final rest = admin
-        ? 'As an admin you can still change the plan.'
+        ? 'As an admin you can still change everything.'
         : s.editLow
-            ? 'Work items, rows and planned quantities can no longer change; '
-                'you can still fill achieved quantities, schedule dates and remarks.'
+            ? 'Rows and planned quantities can no longer change; '
+                'fill achieved quantities within each month\'s deadline.'
             : 'Work items, rows and planned quantities can no longer change.'
-                '${s.setSubmission ? ' You can still change the submission date.' : ''}';
+                '${s.setDeadlines ? ' You can still move the deadlines.' : ''}';
     return Container(
       margin: const EdgeInsets.only(bottom: 10),
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
@@ -632,7 +593,7 @@ class _QpPqsTabState extends State<QpPqsTab> {
         const Icon(Icons.lock_outline, size: 16, color: kWarn),
         const SizedBox(width: 8),
         Expanded(
-          child: Text('Planning is locked because ${s.lockReason ?? 'its deadline has passed'}. $rest',
+          child: Text('The planned-quantity deadline (${_date(s.planDeadline)}) has passed. $rest',
               style: const TextStyle(fontSize: 13, color: kQpInk)),
         ),
       ]),
@@ -677,7 +638,7 @@ class _QpPqsTabState extends State<QpPqsTab> {
             // The sheet header and column headings stay put above the rows when there is
             // room for them and a few rows; on a short window they scroll with the rows
             // instead, so nothing gets cut off.
-            const fixedH = 32 + 64 + 3 * _headH;
+            const fixedH = 32 + 64 + 3 * _headH + _dlH;
             if (c.maxHeight < fixedH + 3 * _rowH) {
               return Scrollbar(
                 child: ListView(
@@ -733,41 +694,8 @@ class _QpPqsTabState extends State<QpPqsTab> {
       Row(children: [
         _cell(labelW, const Text('Project Name', style: _bold), color: _cHead, h: 64),
         _cell(_tableW - labelW - dateW, Text(s.projectName, style: _bold), color: _cHead, h: 64),
-        Column(children: [
-          _cell(dateW, Text('Issue Date :- ${_date(s.sheetDate)}', style: _bold.copyWith(fontSize: 14)),
-              color: _cHead, h: 32, align: Alignment.center),
-          _cell(
-            dateW,
-            Row(mainAxisAlignment: MainAxisAlignment.center, children: [
-              Text('Submission Date :- ', style: _bold.copyWith(fontSize: 14)),
-              if (s.setSubmission)
-                SizedBox(
-                  width: 150,
-                  child: Tooltip(
-                    message: 'Planned quantities lock on this date, or when the quarter starts if that is earlier',
-                    child: _DateField(
-                      value: s.submissionDate,
-                      enabled: true,
-                      format: _date,
-                      initial: s.quarterStart,
-                      bold: true,
-                      onChanged: (d) {
-                        s.submissionDate = d;
-                        _changed();
-                      },
-                    ),
-                  ),
-                )
-              else
-                Text(s.submissionDate == null ? 'Not set' : _date(s.submissionDate!),
-                    style: s.submissionDate == null
-                        ? const TextStyle(fontSize: 14, color: kQpMuted)
-                        : _bold.copyWith(fontSize: 14)),
-            ]),
-            color: _cHead,
-            h: 32,
-          ),
-        ]),
+        _cell(dateW, Text('Issue Date :- ${_date(s.sheetDate)}', style: _bold.copyWith(fontSize: 14)),
+            color: _cHead, h: 64, align: Alignment.center),
       ]),
     ]);
   }
@@ -785,7 +713,8 @@ class _QpPqsTabState extends State<QpPqsTab> {
           small(3 * _wMonth, year),
           Row(children: [for (final m in s.months) small(_wMonth, m.name)]),
         ]);
-    return Row(children: [
+    return Column(children: [
+      Row(children: [
       tall(_wSno, 'S.No'),
       tall(_wDesc, 'Work Description'),
       tall(_wUnit, 'Unit'),
@@ -799,6 +728,82 @@ class _QpPqsTabState extends State<QpPqsTab> {
       ]),
       tall(_wRem, 'Remarks'),
       tall(_wAct, ''),
+      ]),
+      _deadlineRow(s),
+    ]);
+  }
+
+  /// One row under the headings: the planned deadline across the planned months, and one
+  /// deadline per achieved month. Head office and admin change them; empty = the default.
+  Widget _deadlineRow(PqsSheet s) {
+    final today = DateUtils.dateOnly(DateTime.now());
+    Widget box(double w, Widget? child, {Alignment align = Alignment.center}) =>
+        _cell(w, child, color: _cDeadline, h: _dlH, align: align, padding: const EdgeInsets.symmetric(horizontal: 4));
+
+    Widget deadline(double w, DateTime value, bool isSet, DateTime fallback, DateTime pickFrom, String what,
+        ValueChanged<DateTime?> onChanged) {
+      final passed = today.isAfter(value);
+      final tip = '$what through ${_date(value)}${isSet ? '' : ' (default)'}'
+          '${passed ? ' — closed' : ''}'
+          '${s.setDeadlines && isSet ? '\nClear it to go back to the default, ${_date(fallback)}.' : ''}';
+      final color = passed ? kBad : kQpInk;
+      return box(
+        w,
+        Tooltip(
+          message: tip,
+          child: s.setDeadlines
+              ? _DateField(
+                  value: value,
+                  enabled: true,
+                  format: _date,
+                  initial: pickFrom,
+                  compact: true,
+                  bold: isSet,
+                  clearable: isSet,
+                  color: color,
+                  onChanged: onChanged,
+                )
+              : Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+                  if (passed) const Icon(Icons.lock_outline, size: 13, color: kBad),
+                  if (passed) const SizedBox(width: 3),
+                  Text(_date(value),
+                      style: TextStyle(fontSize: 12.5, fontWeight: isSet ? FontWeight.w700 : FontWeight.w500, color: color)),
+                ]),
+        ),
+      );
+    }
+
+    final lastAch = s.achievedDeadlines.reduce((a, b) => a.isAfter(b) ? a : b);
+    return Row(children: [
+      box(_wSno + _wDesc + _wUnit,
+          const Text('Deadline', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: kQpInk)),
+          align: Alignment.centerRight),
+      deadline(3 * _wMonth, s.planDeadline, s.planDeadlineSet, s.defaultPlanDeadline, s.quarterStart,
+          'Project team can change rows and planned quantities', (d) {
+        s.planDeadline = d ?? s.defaultPlanDeadline;
+        s.planDeadlineSet = d != null;
+        _changed();
+      }),
+      box(_wTot, null),
+      for (var m = 0; m < 3; m++)
+        deadline(_wMonth, s.achievedDeadlines[m], s.achievedDeadlineSet[m], s.defaultAchievedDeadlines[m],
+            s.defaultAchievedDeadlines[m],
+            '${s.months[m].name} achieved: open from ${_date(s.monthStarts[m])}', (d) {
+          if (d != null && d.isBefore(s.monthStarts[m])) {
+            ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+                content: Text('The ${s.months[m].name} deadline can\'t be before ${_date(s.monthStarts[m])}, '
+                    'when that month starts.')));
+            return;
+          }
+          s.achievedDeadlines[m] = d ?? s.defaultAchievedDeadlines[m];
+          s.achievedDeadlineSet[m] = d != null;
+          _changed();
+        }),
+      box(_wTot, null),
+      box(2 * _wDate + _wRem + _wAct,
+          Text('Dates & remarks open through ${_date(lastAch)}',
+              style: TextStyle(fontSize: 12, color: today.isAfter(lastAch) ? kBad : kQpMuted)),
+          align: Alignment.centerLeft),
     ]);
   }
 
@@ -865,6 +870,7 @@ class _QpPqsTabState extends State<QpPqsTab> {
   Widget _lowRow(PqsSheet s, PqsBlock b, PqsRow r, int j) {
     final edit = s.editLow;
     final plan = s.editPlan;
+    final extras = s.editExtras; // schedule dates and remarks
     final bg = edit ? Colors.white : _cReadOnly;
     final planBg = plan ? Colors.white : _cReadOnly;
     String k(String f) => '${r.uid}-$f';
@@ -885,7 +891,7 @@ class _QpPqsTabState extends State<QpPqsTab> {
           _wDate,
           _DateField(
             value: v,
-            enabled: edit,
+            enabled: extras,
             format: _date,
             initial: DateTime.parse('${s.months.first.month}-01'),
             onChanged: (d) {
@@ -893,7 +899,7 @@ class _QpPqsTabState extends State<QpPqsTab> {
               _changed();
             },
           ),
-          color: bg,
+          color: extras ? Colors.white : _cReadOnly,
           padding: const EdgeInsets.symmetric(horizontal: 4),
         );
 
@@ -919,13 +925,14 @@ class _QpPqsTabState extends State<QpPqsTab> {
       _cell(_wUnit, Text(_unit(b), style: _plain), color: bg, align: Alignment.center),
       for (var m = 0; m < 3; m++) numCell(_wMonth, r.plan[m], (v) => r.plan[m] = v, 'p$m', on: plan),
       _cell(_wTot, Text(fmtQty(totPlan), style: _bold), color: _cReadOnly, align: Alignment.centerRight),
-      for (var m = 0; m < 3; m++) numCell(_wMonth, r.achieved[m], (v) => r.achieved[m] = v, 'a$m'),
+      for (var m = 0; m < 3; m++)
+        numCell(_wMonth, r.achieved[m], (v) => r.achieved[m] = v, 'a$m', on: s.editAchieved[m]),
       _cell(_wTot, Text(fmtQty(totAch), style: _bold), color: _cReadOnly, align: Alignment.centerRight),
       dateCell(r.startDate, (d) => r.startDate = d),
       dateCell(r.finishDate, (d) => r.finishDate = d),
       _cell(
         _wRem,
-        edit
+        extras
             ? _TextCell(
                 key: ValueKey(k('rem')),
                 value: r.remarks,
@@ -1132,6 +1139,9 @@ class _DateField extends StatelessWidget {
   final DateTime initial; // where the picker opens when no date is set
   final ValueChanged<DateTime?> onChanged;
   final bool bold;
+  final bool compact; // no calendar icon, for narrow cells
+  final bool clearable;
+  final Color? color;
 
   const _DateField({
     required this.value,
@@ -1140,6 +1150,9 @@ class _DateField extends StatelessWidget {
     required this.initial,
     required this.onChanged,
     this.bold = false,
+    this.compact = false,
+    this.clearable = true,
+    this.color,
   });
 
   Future<void> _pick(BuildContext context) async {
@@ -1157,9 +1170,9 @@ class _DateField extends StatelessWidget {
   Widget build(BuildContext context) {
     final text = Text(value == null ? (enabled ? 'Set date' : '') : format(value!),
         style: TextStyle(
-            fontSize: bold ? 14 : 13,
+            fontSize: compact ? 12.5 : 13,
             fontWeight: bold && value != null ? FontWeight.w700 : FontWeight.normal,
-            color: value == null ? const Color(0xFFB0B7C3) : kQpInk));
+            color: value == null ? const Color(0xFFB0B7C3) : (color ?? kQpInk)));
     if (!enabled) return text;
     return Row(children: [
       Expanded(
@@ -1168,15 +1181,15 @@ class _DateField extends StatelessWidget {
           borderRadius: BorderRadius.circular(4),
           child: Padding(
             padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 2),
-            child: Row(children: [
-              const Icon(Icons.event, size: 15, color: kQpMuted),
-              const SizedBox(width: 4),
+            child: Row(mainAxisAlignment: compact ? MainAxisAlignment.center : MainAxisAlignment.start, children: [
+              if (!compact) const Icon(Icons.event, size: 15, color: kQpMuted),
+              if (!compact) const SizedBox(width: 4),
               Flexible(child: text),
             ]),
           ),
         ),
       ),
-      if (value != null)
+      if (value != null && clearable)
         InkWell(
           onTap: () => onChanged(null),
           child: const Tooltip(message: 'Clear date', child: Icon(Icons.close, size: 14, color: kQpMuted)),

@@ -421,20 +421,27 @@ class PqsSheet {
   double? totalArea;
   final List<PqsBlock> blocks;
   final List<PqsItemOption> items;
-  final bool editHigh; // head office: add / remove / choose work items (until the lock)
-  final bool editLow; // project team: achieved quantities, schedule dates, remarks
-  final bool editPlan; // project team: rows, descriptions, planned quantities (until the lock)
-  final bool setSubmission; // head office / admin: set the submission date
-  final bool canDelete; // head office / admin: delete the quarter's planning data
+  final bool editHigh; // head office: add / remove / choose work items (until the planned deadline)
+  final bool editLow; // project team: anything in the rows is still open
+  final bool editPlan; // project team: rows, descriptions, planned quantities (until the planned deadline)
+  final List<bool> editAchieved; // project team, per month: from the month's 1st through its deadline
+  final bool editExtras; // project team: schedule dates and remarks (until the last achieved deadline)
+  final bool setDeadlines; // head office / admin
   final bool exists; // the quarter already has planning data
   final String? version;
   final String? updatedBy;
   final DateTime? updatedAt;
   final DateTime sheetDate; // issue date: when the sheet was first saved; today until then
-  DateTime? submissionDate; // planned quantities lock on it (or on the quarter start, if earlier)
   final DateTime quarterStart;
-  final bool planLocked;
-  final String? lockReason; // e.g. "the quarter started on 01/10/2026"
+  final List<DateTime> monthStarts;
+  // Deadlines in force. A deadline head office hasn't set (…Set false) is the default.
+  DateTime planDeadline;
+  bool planDeadlineSet;
+  final List<DateTime> achievedDeadlines;
+  final List<bool> achievedDeadlineSet;
+  final DateTime defaultPlanDeadline; // last day of the previous quarter
+  final List<DateTime> defaultAchievedDeadlines; // 7th of the next month
+  final bool planLocked; // the planned deadline has passed
 
   PqsSheet({
     required this.projectId,
@@ -449,23 +456,33 @@ class PqsSheet {
     required this.editHigh,
     required this.editLow,
     required this.editPlan,
-    required this.setSubmission,
-    required this.canDelete,
+    required this.editAchieved,
+    required this.editExtras,
+    required this.setDeadlines,
     required this.exists,
     this.version,
     this.updatedBy,
     this.updatedAt,
     required this.sheetDate,
-    this.submissionDate,
     required this.quarterStart,
+    required this.monthStarts,
+    required this.planDeadline,
+    required this.planDeadlineSet,
+    required this.achievedDeadlines,
+    required this.achievedDeadlineSet,
+    required this.defaultPlanDeadline,
+    required this.defaultAchievedDeadlines,
     this.planLocked = false,
-    this.lockReason,
   });
 
   factory PqsSheet.fromJson(Map<String, dynamic> j) {
     final p = j['period'] as Map<String, dynamic>;
     final perms = j['permissions'] as Map<String, dynamic>;
     final updated = j['updated_at'] as String?;
+    final dl = j['deadlines'] as Map<String, dynamic>;
+    final dlSet = j['deadline_set'] as Map<String, dynamic>;
+    final dflt = j['default_deadlines'] as Map<String, dynamic>;
+    List<DateTime> dates(dynamic l) => [for (final d in l as List) DateTime.parse(d as String)];
     return PqsSheet(
       projectId: (j['project'] as Map)['id'] as int,
       projectName: (j['project'] as Map)['name'] as String,
@@ -479,25 +496,36 @@ class PqsSheet {
       editHigh: perms['edit_high'] as bool? ?? false,
       editLow: perms['edit_low'] as bool? ?? false,
       editPlan: perms['edit_plan'] as bool? ?? false,
-      setSubmission: perms['set_submission'] as bool? ?? false,
-      canDelete: perms['delete'] as bool? ?? false,
+      editAchieved: [for (final v in perms['edit_achieved'] as List) v as bool],
+      editExtras: perms['edit_extras'] as bool? ?? false,
+      setDeadlines: perms['set_deadlines'] as bool? ?? false,
       exists: j['exists'] as bool? ?? false,
       version: j['version'] as String?,
       updatedBy: j['updated_by'] as String?,
       // stored in UTC without a zone
       updatedAt: updated == null ? null : DateTime.tryParse('${updated}Z')?.toLocal(),
       sheetDate: DateTime.tryParse(j['sheet_date'] as String? ?? '') ?? DateTime.now(),
-      submissionDate: DateTime.tryParse(j['submission_date'] as String? ?? ''),
       quarterStart: DateTime.parse(j['quarter_start'] as String),
+      monthStarts: dates(j['month_starts']),
+      planDeadline: DateTime.parse(dl['plan'] as String),
+      planDeadlineSet: dlSet['plan'] as bool,
+      achievedDeadlines: dates(dl['achieved']),
+      achievedDeadlineSet: [for (final v in dlSet['achieved'] as List) v as bool],
+      defaultPlanDeadline: DateTime.parse(dflt['plan'] as String),
+      defaultAchievedDeadlines: dates(dflt['achieved']),
       planLocked: j['plan_locked'] as bool? ?? false,
-      lockReason: j['lock_reason'] as String?,
     );
   }
 
   Map<String, dynamic> toJson() => {
         'version': version,
         'total_area': totalArea,
-        if (setSubmission) 'submission_date': _isoDate(submissionDate),
+        // a deadline left at its default goes back as null, so it follows the default
+        if (setDeadlines)
+          'deadlines': {
+            'plan': planDeadlineSet ? _isoDate(planDeadline) : null,
+            'achieved': [for (var i = 0; i < 3; i++) achievedDeadlineSet[i] ? _isoDate(achievedDeadlines[i]) : null],
+          },
         'blocks': blocks.map((b) => b.toJson()).toList(),
       };
 }
@@ -542,24 +570,6 @@ class PqsApi {
     return PqsSheet.fromJson(jsonDecode(res.body) as Map<String, dynamic>);
   }
 
-  static Future<PqsSheet> delete(PqsSheet sheet) async {
-    final uri = Uri.parse(_base).replace(queryParameters: {
-      'project_id': '${sheet.projectId}',
-      'fy_year': '${sheet.fyYear}',
-      'quarter': '${sheet.quarter}',
-      if (sheet.version != null) 'version': sheet.version!,
-    });
-    final res = await http.delete(uri, headers: AuthService.authHeaders).timeout(const Duration(seconds: 30));
-    if (res.statusCode == 409) {
-      String msg = 'This sheet was changed by someone else. Reload it before deleting.';
-      try {
-        msg = (jsonDecode(res.body) as Map)['detail'].toString();
-      } catch (_) {}
-      throw PqsConflict(msg);
-    }
-    if (res.statusCode != 200) QuarterlyPlanApi._fail(res, 'Could not delete the planning data');
-    return PqsSheet.fromJson(jsonDecode(res.body) as Map<String, dynamic>);
-  }
 }
 
 class PqsConflict implements Exception {

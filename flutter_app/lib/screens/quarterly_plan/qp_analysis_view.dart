@@ -132,7 +132,7 @@ class _ItemBars extends StatelessWidget {
               ),
             ),
             const SizedBox(width: 10),
-            SizedBox(width: 52, child: Align(alignment: Alignment.centerRight, child: RatioPill(totals.ratio(it.key)!, fontSize: 12))),
+            SizedBox(width: 66, child: Align(alignment: Alignment.centerRight, child: RatioPill(totals.ratio(it.key)!, fontSize: 12))),
           ]),
         ),
       ]);
@@ -211,11 +211,15 @@ class _Heatmap extends StatelessWidget {
             color: r == null ? const Color(0xFFF6F7F9) : ratioFill(r),
             borderRadius: BorderRadius.circular(5),
           ),
-          child: Text(r == null ? '–' : fmtPct(r),
-              style: TextStyle(
-                  fontSize: 12.5,
-                  fontWeight: FontWeight.w700,
-                  color: r == null ? const Color(0xFFB0B6BE) : ratioColor(r))),
+          padding: const EdgeInsets.symmetric(horizontal: 3),
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(r == null ? '–' : fmtPct(r),
+                style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w700,
+                    color: r == null ? const Color(0xFFB0B6BE) : ratioColor(r))),
+          ),
         ),
       );
     }
@@ -230,11 +234,7 @@ class _Heatmap extends StatelessWidget {
       );
     }
 
-    return Scrollbar(
-      thumbVisibility: true,
-      child: SingleChildScrollView(
-        scrollDirection: Axis.horizontal,
-        padding: const EdgeInsets.only(bottom: 12),
+    return _HScroll(
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           Row(children: [
             head('Project', wName, align: TextAlign.left),
@@ -266,7 +266,39 @@ class _Heatmap extends StatelessWidget {
             ]),
           ],
         ]),
-      ),
     );
   }
+}
+
+/// A horizontal scroller with an always-visible scrollbar. It owns its controller: without
+/// one the scrollbar takes the page's vertical PrimaryScrollController and throws.
+class _HScroll extends StatefulWidget {
+  final Widget child;
+
+  const _HScroll({required this.child});
+
+  @override
+  State<_HScroll> createState() => _HScrollState();
+}
+
+class _HScrollState extends State<_HScroll> {
+  final _ctrl = ScrollController();
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => Scrollbar(
+        controller: _ctrl,
+        thumbVisibility: true,
+        child: SingleChildScrollView(
+          controller: _ctrl,
+          scrollDirection: Axis.horizontal,
+          padding: const EdgeInsets.only(bottom: 12),
+          child: widget.child,
+        ),
+      );
 }

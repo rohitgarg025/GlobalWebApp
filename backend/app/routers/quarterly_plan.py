@@ -79,13 +79,6 @@ def save_pqs(project_id: int, fy_year: int, quarter: int, body: dict = Body(...)
     return pqs.save_sheet(db, user, project_id, fy_year, quarter, body)
 
 
-@router.delete("/pqs")
-def delete_pqs(project_id: int, fy_year: int, quarter: int, version: str | None = None,
-               db: Session = Depends(get_db), user: AuthUser = Depends(_user)):
-    """Delete the quarter's planning data (sheet and Summary Sheet numbers). Head office / admin."""
-    return pqs.delete_sheet(db, user, project_id, fy_year, quarter, version)
-
-
 @router.get("/filters")
 def filter_options(db: Session = Depends(get_db), user: AuthUser = Depends(_all_projects_user)):
     return svc.filters(db, user)

@@ -38,7 +38,7 @@ class PeriodTests(unittest.TestCase):
         self.assertNotIn("brick_total", keys)
 
 
-TODAY = date(2026, 9, 1)  # before Q3 (Oct-Dec 2026) starts, so its plan is still open
+TODAY = date(2026, 9, 1)  # before Q3 (Oct-Dec 2026) starts: its plan is open, no achieved month yet
 
 
 class SheetTests(unittest.TestCase):
@@ -86,13 +86,14 @@ class SheetTests(unittest.TestCase):
         s = pqs.get_sheet(self.db, self.hq, self.pid, 2026, 3)
         self.assertTrue(s["permissions"]["edit_high"])
         self.assertFalse(s["permissions"]["edit_low"])
-        self.assertTrue(s["permissions"]["delete"])
         s = pqs.get_sheet(self.db, self.pm, self.pid, 2026, 3)
-        self.assertEqual(s["permissions"], {"edit_high": False, "edit_low": True, "edit_plan": True,
-                                            "set_submission": False, "delete": False})
+        self.assertEqual(s["permissions"], {"edit_high": False, "edit_plan": True,
+                                            "edit_achieved": [False, False, False], "edit_extras": True,
+                                            "edit_low": True, "set_deadlines": False})
         s = pqs.get_sheet(self.db, self.admin, self.pid, 2026, 3)
-        self.assertEqual(s["permissions"], {"edit_high": True, "edit_low": True, "edit_plan": True,
-                                            "set_submission": True, "delete": True})
+        self.assertEqual(s["permissions"], {"edit_high": True, "edit_plan": True,
+                                            "edit_achieved": [True, True, True], "edit_extras": True,
+                                            "edit_low": True, "set_deadlines": True})
         with self.assertRaises(HTTPException) as e:
             self._save(self.viewer, {"version": None, "blocks": []})
         self.assertEqual(e.exception.status_code, 403)
@@ -109,7 +110,7 @@ class SheetTests(unittest.TestCase):
                 {"item_key": "pcc", "rows": [{"description": "nope"}]},
                 {"id": brick["id"], "item_key": "brick_9", "rows": [
                     {"description": "New lift 13 & 14 south side.", "plan": [1800, None, None],
-                     "achieved": [0], "finish_date": "2026-10-10", "remarks": "wip"},
+                     "finish_date": "2026-10-10", "remarks": "wip"},
                     {"description": "Area services packing smoke shaft", "plan": [750]},
                     {"description": "South side fire stair balcony", "plan": [406.73]},
                 ]},
@@ -130,11 +131,14 @@ class SheetTests(unittest.TestCase):
     def test_totals_feed_summary(self):
         s = self._setup_blocks()
         b = s["blocks"]
-        self._save(self.pm, {"version": s["version"], "blocks": [
-            {"id": b[0]["id"], "rows": [{"description": "x", "plan": [1800, 100], "achieved": [1500]},
+        s = self._save(self.pm, {"version": s["version"], "blocks": [
+            {"id": b[0]["id"], "rows": [{"description": "x", "plan": [1800, 100]},
                                         {"description": "y", "plan": [750]}]},
             {"id": b[1]["id"], "rows": [{"description": "z", "plan": [None, None, 40]}]},
         ]})
+        with self._at(date(2026, 10, 20)):  # October achieved is open
+            s["blocks"][0]["rows"][0]["achieved"] = [1500, None, None]
+            self._save(self.pm, {"version": s["version"], "blocks": s["blocks"]})
         admin = self.db.query(AuthUser).filter_by(email="hq@x.test").one()
         data = qp.summary(self.db, admin, [self.pid], [3], [2026], today=date(2026, 12, 18))
         months = data["projects"][0]["plans"][0]["months"]
@@ -192,20 +196,6 @@ class SheetTests(unittest.TestCase):
         s = self._save(self.pm, {"version": s["version"], "blocks": s["blocks"]})
         self.assertEqual(s["blocks"][0]["rows"][0]["plan"], [10, 40, 5])
 
-    def test_delete_quarter(self):
-        s = self._setup_blocks()
-        s = self._save(self.pm, {"version": s["version"], "blocks": [
-            {"id": s["blocks"][0]["id"], "rows": [{"description": "x", "plan": [5]}]}]})
-        with self.assertRaises(HTTPException) as e:
-            pqs.delete_sheet(self.db, self.pm, self.pid, 2026, 3, s["version"])
-        self.assertEqual(e.exception.status_code, 403)
-        with self.assertRaises(HTTPException) as e:
-            pqs.delete_sheet(self.db, self.hq, self.pid, 2026, 3, "stale")
-        self.assertEqual(e.exception.status_code, 409)
-        s = pqs.delete_sheet(self.db, self.hq, self.pid, 2026, 3, s["version"])
-        self.assertEqual((s["blocks"], s["exists"], s["version"]), ([], False, None))
-        self.assertEqual(self.db.query(QpPlanValue).count(), 0)
-
     def test_sheet_date_is_kept_on_later_saves(self):
         from app.db.models import QpPqsSheet
         s = self._setup_blocks()
@@ -230,76 +220,127 @@ class SheetTests(unittest.TestCase):
     def _at(self, day):
         return mock.patch.object(pqs, "_today", return_value=day)
 
-    def test_lock_dates(self):
-        start = date(2026, 10, 1)
-        self.assertIsNone(pqs.plan_lock(2026, 3, None, date(2026, 9, 30)))
-        self.assertIn("quarter started", pqs.plan_lock(2026, 3, None, start))
-        sub = date(2026, 9, 20)
-        self.assertIsNone(pqs.plan_lock(2026, 3, sub, date(2026, 9, 19)))
-        self.assertIn("submission date", pqs.plan_lock(2026, 3, sub, sub))  # on the day itself
-        self.assertIn("submission date", pqs.plan_lock(2026, 3, sub, start))  # the earlier one
-        # a submission date after the quarter start never delays the lock
-        self.assertIn("quarter started", pqs.plan_lock(2026, 3, date(2026, 11, 1), start))
+    def _try(self, user, s, blocks, status=403):
+        with self.assertRaises(HTTPException) as e:
+            self._save(user, {"version": s["version"], "blocks": blocks})
+        self.db.rollback()
+        self.assertEqual(e.exception.status_code, status)
 
-    def test_only_head_office_and_admin_set_the_submission_date(self):
-        s = self._planned()
-        self.assertFalse(s["permissions"]["set_submission"])
-        s = self._save(self.pm, {"version": s["version"], "submission_date": "2026-09-20", "blocks": s["blocks"]})
-        self.assertIsNone(s["submission_date"])
-        s = pqs.get_sheet(self.db, self.hq, self.pid, 2026, 3)
-        self.assertTrue(s["permissions"]["set_submission"])
-        s = self._save(self.hq, {"version": s["version"], "submission_date": "2026-09-20", "blocks": s["blocks"]})
-        self.assertEqual((s["submission_date"], s["plan_locked"]), ("2026-09-20", False))
+    def test_default_deadlines(self):
+        d = pqs.default_deadlines(2026, 3)  # Oct-Dec 2026
+        self.assertEqual(d["plan"], date(2026, 9, 30))
+        self.assertEqual(d["achieved"], [date(2026, 11, 7), date(2026, 12, 7), date(2027, 1, 7)])
+        d = pqs.default_deadlines(2026, 4)  # Jan-Mar 2027
+        self.assertEqual(d["plan"], date(2026, 12, 31))
+        self.assertEqual(d["achieved"], [date(2027, 2, 7), date(2027, 3, 7), date(2027, 4, 7)])
+        s = pqs.get_sheet(self.db, self.pm, self.pid, 2026, 3)
+        self.assertEqual(s["deadlines"], {"plan": "2026-09-30",
+                                          "achieved": ["2026-11-07", "2026-12-07", "2027-01-07"]})
+        self.assertEqual(s["deadline_set"], {"plan": False, "achieved": [False, False, False]})
 
-    def test_after_submission_date_rows_keep_their_plan(self):
+    def test_only_head_office_and_admin_set_deadlines(self):
         s = self._planned()
-        s = pqs.get_sheet(self.db, self.hq, self.pid, 2026, 3)
-        self._save(self.hq, {"version": s["version"], "submission_date": "2026-09-20", "blocks": s["blocks"]})
-        with self._at(date(2026, 9, 20)):
+        self.assertFalse(s["permissions"]["set_deadlines"])
+        body = {"plan": "2026-09-20", "achieved": [None, "2026-12-15", None]}
+        s = self._save(self.pm, {"version": s["version"], "deadlines": body, "blocks": s["blocks"]})
+        self.assertEqual(s["deadlines"]["plan"], "2026-09-30")  # ignored
+        for user in (self.hq, self.admin):
+            s = pqs.get_sheet(self.db, user, self.pid, 2026, 3)
+            self.assertTrue(s["permissions"]["set_deadlines"])
+            s = self._save(user, {"version": s["version"], "deadlines": body, "blocks": s["blocks"]})
+            self.assertEqual(s["deadlines"], {"plan": "2026-09-20",
+                                              "achieved": ["2026-11-07", "2026-12-15", "2027-01-07"]})
+            self.assertEqual(s["deadline_set"], {"plan": True, "achieved": [False, True, False]})
+        # back to the default, and an achieved deadline can't come before its month starts
+        s = self._save(self.hq, {"version": s["version"], "deadlines": {"plan": None}, "blocks": s["blocks"]})
+        self.assertEqual(s["deadlines"]["plan"], "2026-09-30")
+        with self.assertRaises(HTTPException) as e:
+            self._save(self.hq, {"version": s["version"], "deadlines": {"achieved": ["2026-09-30"]}})
+        self.assertEqual(e.exception.status_code, 400)
+
+    def test_planned_quantities_close_after_their_deadline(self):
+        s = self._planned()
+        bid = s["blocks"][0]["id"]
+        with self._at(date(2026, 9, 30)):  # the deadline day is still open
+            s = pqs.get_sheet(self.db, self.pm, self.pid, 2026, 3)
+            self.assertFalse(s["plan_locked"])
+            row = s["blocks"][0]["rows"][0]
+            s = self._save(self.pm, {"version": s["version"], "blocks": [{"id": bid, "rows": [
+                {**row, "plan": [11, 20, 30]}]}]})
+        with self._at(date(2026, 10, 1)):
             s = pqs.get_sheet(self.db, self.pm, self.pid, 2026, 3)
             self.assertTrue(s["plan_locked"])
-            self.assertEqual({k: s["permissions"][k] for k in ("edit_low", "edit_plan", "edit_high")},
-                             {"edit_low": True, "edit_plan": False, "edit_high": False})
+            self.assertEqual({k: s["permissions"][k] for k in ("edit_plan", "edit_high", "edit_achieved")},
+                             {"edit_plan": False, "edit_high": False, "edit_achieved": [True, False, False]})
             row = s["blocks"][0]["rows"][0]
-            bid = s["blocks"][0]["id"]
+            for rows in ([{**row, "plan": [12, 20, 30]}], [{**row, "description": "Tower B"}],
+                         [row, {"description": "new", "plan": [1]}], []):
+                self._try(self.pm, s, [{"id": bid, "rows": rows}])
+            # head office can't change the work items...
+            h = pqs.get_sheet(self.db, self.hq, self.pid, 2026, 3)
+            self._try(self.hq, h, h["blocks"] + [{"item_key": "pcc"}])
+            # ...but can give the team more time, even into the quarter
+            h = self._save(self.hq, {"version": h["version"], "deadlines": {"plan": "2026-10-10"},
+                                     "blocks": h["blocks"]})
+            self.assertFalse(h["plan_locked"])
+            s = self._save(self.pm, {"version": h["version"], "blocks": [{"id": bid, "rows": [
+                {**row, "plan": [12, 20, 30]}, {"description": "new", "plan": [1]}]}]})
+            self.assertEqual(len(s["blocks"][0]["rows"]), 2)
 
-            def try_rows(rows):
-                with self.assertRaises(HTTPException) as e:
-                    self._save(self.pm, {"version": s["version"], "blocks": [{"id": bid, "rows": rows}]})
-                self.db.rollback()
-                self.assertEqual(e.exception.status_code, 403)
+    def test_each_achieved_month_has_its_own_window(self):
+        s = self._planned()
+        bid = s["blocks"][0]["id"]
 
-            try_rows([{**row, "plan": [11, 20, 30]}])
-            try_rows([{**row, "description": "Tower B"}])
-            try_rows([row, {"description": "new", "plan": [1]}])
-            try_rows([])
-            # achieved, dates and remarks still go in
-            s = self._save(self.pm, {"version": s["version"], "blocks": [{"id": bid, "rows": [
-                {**row, "achieved": [9, None, None], "start_date": "2026-10-02", "remarks": "on track"}]}]})
-            row = s["blocks"][0]["rows"][0]
-            self.assertEqual((row["plan"], row["achieved"], row["remarks"]), ([10, 20, 30], [9, None, None], "on track"))
-            # head office can't change the work items or delete; it can still move the submission date
-            s = pqs.get_sheet(self.db, self.hq, self.pid, 2026, 3)
-            with self.assertRaises(HTTPException) as e:
-                self._save(self.hq, {"version": s["version"], "blocks": s["blocks"] + [{"item_key": "pcc"}]})
-            self.db.rollback()
-            self.assertEqual(e.exception.status_code, 403)
-            with self.assertRaises(HTTPException):
-                pqs.delete_sheet(self.db, self.hq, self.pid, 2026, 3, s["version"])
-            s = self._save(self.hq, {"version": s["version"], "submission_date": "2026-09-25", "blocks": s["blocks"]})
-            self.assertFalse(s["plan_locked"])
+        def put(day, ach, ok=True):
+            with self._at(day):
+                cur = pqs.get_sheet(self.db, self.pm, self.pid, 2026, 3)
+                row = cur["blocks"][0]["rows"][0]
+                blocks = [{"id": bid, "rows": [{**row, "achieved": ach}]}]
+                if ok:
+                    return self._save(self.pm, {"version": cur["version"], "blocks": blocks})
+                self._try(self.pm, cur, blocks)
+
+        put(date(2026, 9, 30), [1, None, None], ok=False)  # October hasn't started
+        put(date(2026, 10, 5), [1, None, None])
+        put(date(2026, 10, 5), [1, 2, None], ok=False)  # November hasn't started
+        put(date(2026, 11, 7), [3, 2, None])  # October's deadline day, November open
+        put(date(2026, 11, 8), [4, 2, None], ok=False)  # October closed
+        s = put(date(2026, 11, 8), [3, 5, None])  # November still open
+        self.assertEqual(s["blocks"][0]["rows"][0]["achieved"], [3, 5, None])
+        # head office reopens October
+        h = pqs.get_sheet(self.db, self.hq, self.pid, 2026, 3)
+        self._save(self.hq, {"version": h["version"], "deadlines": {"achieved": ["2026-11-20", None, None]},
+                             "blocks": h["blocks"]})
+        put(date(2026, 11, 8), [4, 5, None])
+
+    def test_dates_and_remarks_close_after_the_last_achieved_deadline(self):
+        s = self._planned()
+        bid = s["blocks"][0]["id"]
+        for day, ok in ((date(2027, 1, 7), True), (date(2027, 1, 8), False)):
+            with self._at(day):
+                cur = pqs.get_sheet(self.db, self.pm, self.pid, 2026, 3)
+                self.assertEqual(cur["permissions"]["edit_extras"], ok)
+                row = cur["blocks"][0]["rows"][0]
+                blocks = [{"id": bid, "rows": [{**row, "remarks": f"note {day}"}]}]
+                if ok:
+                    self._save(self.pm, {"version": cur["version"], "blocks": blocks})
+                else:
+                    self._try(self.pm, cur, blocks)
+                    self.assertFalse(cur["permissions"]["edit_low"])  # nothing left to edit
 
     def test_admin_works_past_the_lock(self):
         s = self._planned()
-        with self._at(date(2026, 10, 5)):
+        with self._at(date(2027, 6, 1)):  # every deadline passed
             s = pqs.get_sheet(self.db, self.admin, self.pid, 2026, 3)
             self.assertTrue(s["plan_locked"])
             self.assertTrue(s["permissions"]["edit_plan"] and s["permissions"]["edit_high"])
             row = s["blocks"][0]["rows"][0]
             s = self._save(self.admin, {"version": s["version"], "blocks": [
-                {"id": s["blocks"][0]["id"], "item_key": "brick_9", "rows": [{**row, "plan": [1, 2, 3]}]},
+                {"id": s["blocks"][0]["id"], "item_key": "brick_9", "rows": [
+                    {**row, "plan": [1, 2, 3], "achieved": [4, 5, 6], "remarks": "late"}]},
                 {"id": s["blocks"][1]["id"], "item_key": "rcc", "rows": []}]})
-            self.assertEqual(s["blocks"][0]["rows"][0]["plan"], [1, 2, 3])
+            row = s["blocks"][0]["rows"][0]
+            self.assertEqual((row["plan"], row["achieved"], row["remarks"]), ([1, 2, 3], [4, 5, 6], "late"))
 
     def test_validation(self):
         with self.assertRaises(HTTPException):

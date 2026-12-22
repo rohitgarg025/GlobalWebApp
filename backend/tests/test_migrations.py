@@ -140,7 +140,7 @@ class MigrationTests(unittest.TestCase):
             c.execute(text("INSERT INTO qp_pqs_rows (id, plan_id, parent_id, position, description, plan_m1, "
                            "est_total_qty, remarks) VALUES (2, 1, 1, 0, 'Tower A', 12.5, 99, 'ok')"))
         database.init_db()
-        self.assertEqual(self._version(eng), "0018")
+        self.assertGreaterEqual(self._version(eng), "0018")
         self.assertEqual(self._schema_diff(eng), [])
         with eng.connect() as c:
             self.assertEqual(c.execute(text("SELECT id, parent_id, description, plan_m1, remarks FROM qp_pqs_rows "

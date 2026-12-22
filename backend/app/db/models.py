@@ -397,7 +397,14 @@ class QpPqsSheet(Base):
     plan_id = Column(Integer, ForeignKey("qp_plans.id", ondelete="CASCADE"), nullable=False, unique=True)
     total_area = Column(Float)  # Sq.ft., filled by the project manager
     created_on = Column(Date)  # the sheet's date: set when first saved, never changed after
-    submission_date = Column(Date)  # set by head office / admin; planned quantities lock on it
+    # Deadlines set by head office / admin; empty = the default. The project team edits planned
+    # quantities through submission_date (default: the day before the quarter starts) and each
+    # month's achieved quantity from the month's first day through its deadline (default: the
+    # 7th of the next month).
+    submission_date = Column(Date)  # the planned-quantity deadline
+    ach_deadline_m1 = Column(Date)
+    ach_deadline_m2 = Column(Date)
+    ach_deadline_m3 = Column(Date)
     updated_by = Column(String)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 

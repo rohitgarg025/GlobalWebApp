@@ -416,7 +416,11 @@ class _QpSheetViewState extends State<QpSheetView> {
         alignment: Alignment.centerRight,
         child: v == null
             ? null
-            : Text(fmtPct(v), style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: ratioColor(v))),
+            : FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(fmtPct(v),
+                    style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: ratioColor(v))),
+              ),
       );
     }
     final text = Text(fmtQty(v),
@@ -426,10 +430,12 @@ class _QpSheetViewState extends State<QpSheetView> {
     if (!isAch || !widget.showPercent || v == null || plan == null || plan == 0) {
       return Align(alignment: Alignment.centerRight, child: text);
     }
+    // the % pill and the quantity share a narrow cell: the quantity keeps its size and the
+    // pill shrinks only when the two don't fit side by side
     return Row(
       children: [
-        RatioPill(v / plan, fontSize: 9.5),
-        const Spacer(),
+        Expanded(child: Align(alignment: Alignment.centerLeft, child: RatioPill(v / plan, fontSize: 9.5))),
+        const SizedBox(width: 3),
         text,
       ],
     );

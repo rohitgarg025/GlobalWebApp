@@ -314,7 +314,7 @@ class KpiCard extends StatelessWidget {
   }
 }
 
-/// A small coloured "87%" pill.
+/// A small coloured "87.5%" pill. In a tight spot it shrinks to fit instead of overflowing.
 class RatioPill extends StatelessWidget {
   final double ratio;
   final double fontSize;
@@ -323,11 +323,14 @@ class RatioPill extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
-      decoration: BoxDecoration(color: ratioFill(ratio), borderRadius: BorderRadius.circular(4)),
-      child: Text(fmtPct(ratio),
-          style: TextStyle(fontSize: fontSize, fontWeight: FontWeight.w700, color: ratioColor(ratio))),
+    return FittedBox(
+      fit: BoxFit.scaleDown,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+        decoration: BoxDecoration(color: ratioFill(ratio), borderRadius: BorderRadius.circular(4)),
+        child: Text(fmtPct(ratio),
+            style: TextStyle(fontSize: fontSize, fontWeight: FontWeight.w700, color: ratioColor(ratio))),
+      ),
     );
   }
 }
