@@ -1,6 +1,31 @@
 [
   {
     "date": null,
+    "title": "Task Management: notifications for boards and tasks",
+    "area": "Task Management",
+    "summary": "You now hear about what happens to you in Task Management: being added to a board, a task given to you, your request to join answered, and updates on your tasks. A bell in Task Management shows them, the Dashboard shows how many are new, and an email goes out too where email is set up.",
+    "sections": [
+      {
+        "heading": "What you get notified about",
+        "points": [
+          "Added to a board, made its manager, or removed from it.",
+          "A task assigned to you, by voice, by hand or by reassigning it.",
+          "Your request to join a board approved or declined; managers hear about new requests.",
+          "Someone else changes a task you made or were given: status, deadline, priority, description, an update or a file."
+        ]
+      },
+      {
+        "heading": "Where you see them",
+        "points": [
+          "The bell next to Task Management (on phones, the Updates tab). Tap one to open its task or board; Mark all read clears them.",
+          "A card on the Dashboard with the number of new updates.",
+          "Email, once the server's email settings are filled in."
+        ]
+      }
+    ]
+  },
+  {
+    "date": null,
     "title": "Task Management: boards for teams and projects, filled by speaking",
     "area": "Task Management",
     "summary": "A new module for site managers who are away from a desk. Make a board for each team (Sales, Marketing, Site A) or project and add your people; only members see its tasks. Press Create and say what needs doing: you check the task, who does it, the deadline and which board it goes on, then press OK. My tasks shows everything given to you on any board; Assigned by me shows every task you gave out and where it stands. The person a task is given to can post updates by voice.",

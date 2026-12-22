@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 from app.db.models import AuthUser, Ticket, TicketAttachment, TicketUpdate
 
 from . import boards as bd
+from . import notify as nt
 from .config import settings
 
 log = logging.getLogger(__name__)
@@ -91,6 +92,9 @@ def add(db: Session, t: Ticket, user: AuthUser, files: list[tuple[str, bytes]]) 
         names = ", ".join(a.filename for a in made)
         db.add(TicketUpdate(ticket_id=t.id, author_user_id=user.id, author_name=who, via="system",
                             summary=f"Attached {names}."))
+        nt.notify(db, {t.assignee_user_id, t.reporter_user_id}, "task_updated",
+                  f"{who} updated T-{t.id}: {t.title}", f"Attached {names}.",
+                  actor=user, board_id=t.board_id, ticket_id=t.id)
         t.updated_at = datetime.utcnow()
         db.commit()
     except Exception:

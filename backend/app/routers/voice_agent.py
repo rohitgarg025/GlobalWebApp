@@ -16,6 +16,7 @@ from app.services.auth_deps import require_module
 from app.services.modules import MODULE_VOICE_AGENT
 from app.services.voice import attachments as att
 from app.services.voice import boards as bd
+from app.services.voice import notify as nt
 from app.services.voice import export
 from app.services.voice import service as svc
 from app.services.voice import tickets as tk
@@ -469,6 +470,32 @@ def remove_attachment(ticket_id: int, attachment_id: int, db: Session = Depends(
     except PermissionError as e:
         raise HTTPException(status_code=403, detail=str(e))
     return tk.ticket_with_history(db, ticket_id, svc.today(), user)
+
+
+# ─── Notifications ───────────────────────────────────────────────────────────
+
+class ReadBody(BaseModel):
+    ids: list[int] | None = None     # None: all of mine
+
+
+@router.get("/notifications")
+def list_notifications(limit: int = Query(30, ge=1, le=100), db: Session = Depends(get_db),
+                       user: AuthUser = Depends(_user)):
+    """My latest notifications, newest first, and how many are unread."""
+    return nt.for_user(db, user, limit)
+
+
+@router.get("/notifications/unread")
+def unread_notifications(db: Session = Depends(get_db), user: AuthUser = Depends(_user)):
+    """How many I haven't read: the bell's badge and the dashboard card."""
+    return {"unread": nt.unread_count(db, user)}
+
+
+@router.post("/notifications/read")
+def read_notifications(body: ReadBody, db: Session = Depends(get_db), user: AuthUser = Depends(_user)):
+    """Marks some (ids) or all of mine read."""
+    nt.mark_read(db, user, body.ids)
+    return {"unread": nt.unread_count(db, user)}
 
 
 # ─── Boards ──────────────────────────────────────────────────────────────────
