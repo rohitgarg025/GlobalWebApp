@@ -105,6 +105,7 @@ const Map<String, String> kModuleLabels = {
   'all_projects': 'All projects access',
   'quarterly_plan': 'Quarterly Plan',
   'quarterly_plan_bands': 'Quarterly Plan — edit colour bands',
+  'voice_agent': 'Task Management (AI)',
   'user_management': 'User Management',
 };
 

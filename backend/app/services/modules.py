@@ -17,6 +17,7 @@ MODULE_QUARTERLY_PLAN = "quarterly_plan"
 MODULE_ALL_PROJECTS = "all_projects"
 # Permission (not a screen): may change the Quarterly Plan achievement colour bands for everyone.
 MODULE_QUARTERLY_PLAN_BANDS = "quarterly_plan_bands"
+MODULE_VOICE_AGENT = "voice_agent"
 # Permission (not a screen): may delete drawings and revisions in the register.
 MODULE_DRAWING_REGISTER_DELETE = "drawing_register_delete"
 
@@ -33,5 +34,6 @@ ALL_MODULES = [
     MODULE_ALL_PROJECTS,
     MODULE_QUARTERLY_PLAN,
     MODULE_QUARTERLY_PLAN_BANDS,
+    MODULE_VOICE_AGENT,
     MODULE_USER_MANAGEMENT,
 ]

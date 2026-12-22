@@ -440,3 +440,138 @@ class AppSetting(Base):
     value = Column(Json, nullable=False)
     updated_by = Column(String)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
+# ─── Voice Assistant ───────────────────────────────────────────────────────────
+
+class VoiceConversation(Base):
+    """A chat in the Voice Assistant, listed in its history sidebar. Private to its user."""
+    __tablename__ = "voice_conversations"
+    id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, ForeignKey("auth_users.id"), nullable=False, index=True)
+    title = Column(String, nullable=False, default="New chat")
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow)
+
+
+class VoiceTurn(Base):
+    """One spoken (or typed) update in a conversation and the task table read from it.
+    Speech becomes text in the browser; no audio reaches the server."""
+    __tablename__ = "voice_turns"
+    id = Column(Integer, primary_key=True)
+    conversation_id = Column(Integer, ForeignKey("voice_conversations.id", ondelete="CASCADE"),
+                             nullable=False, index=True)
+    input_type = Column(String, nullable=False, default="voice")      # voice | text
+    status = Column(String, nullable=False, default="extracting")     # extracting | done | failed
+    transcript = Column(Text)
+    language = Column(String)
+    duration_s = Column(Float)   # length of the voice note
+    result = Column(Json)        # {title, tasks: [...], decisions: [...], open_questions: [...]}
+    error = Column(Text)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
+class Ticket(Base):
+    """A task in the Voice Assistant's ticket list: a simple, shared Jira. Usually created from a
+    spoken update (source_turn_id), assigned to an app user or to anyone by name."""
+    __tablename__ = "tickets"
+    id = Column(Integer, primary_key=True)
+    title = Column(String, nullable=False)
+    details = Column(Text)
+    assignee_name = Column(String, index=True)            # as shown; may be someone without a login
+    assignee_user_id = Column(Integer, ForeignKey("auth_users.id"), index=True)  # when an app user
+    deadline = Column(Date, index=True)
+    deadline_said = Column(String)                         # "by Friday", "kal tak"
+    status = Column(String, nullable=False, default="todo", index=True)  # todo | in_progress | in_review | done
+    priority = Column(String)                              # low | medium | high | critical
+    progress_pct = Column(Integer)
+    blockers = Column(Text)                                # set = flagged as blocked, whatever the status
+    parent_id = Column(Integer, ForeignKey("tickets.id", ondelete="CASCADE"), index=True)  # set on a subtask
+    board_id = Column(Integer, ForeignKey("boards.id", ondelete="SET NULL"), index=True)  # null = a direct task
+    reporter_user_id = Column(Integer, ForeignKey("auth_users.id"), nullable=False)
+    reporter_name = Column(String)
+    source_turn_id = Column(Integer, ForeignKey("voice_turns.id", ondelete="SET NULL"))
+    source_quote = Column(Text)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    closed_at = Column(DateTime)
+
+
+class TicketUpdate(Base):
+    """One entry in a ticket's history: a comment (typed or spoken) and/or field changes."""
+    __tablename__ = "ticket_updates"
+    id = Column(Integer, primary_key=True)
+    ticket_id = Column(Integer, ForeignKey("tickets.id", ondelete="CASCADE"), nullable=False, index=True)
+    author_user_id = Column(Integer, ForeignKey("auth_users.id"))
+    author_name = Column(String)
+    text = Column(Text)                # what was said or typed
+    summary = Column(Text)             # the update in clear English (spoken updates)
+    via = Column(String, nullable=False, default="text")   # voice | text | system
+    changes = Column(Json)             # [{"field": "status", "from": "todo", "to": "in_progress"}, ...]
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+
+class Board(Base):
+    """A board of tickets for a team (Sales, Site A) or a project. Whoever creates it manages it.
+    hidden: only members know it exists; listed: everyone sees its name and can ask to join,
+    but only members see its tickets."""
+    __tablename__ = "boards"
+    id = Column(Integer, primary_key=True)
+    name = Column(String, nullable=False)
+    kind = Column(String, nullable=False, default="team")              # team | project
+    description = Column(Text)
+    project_id = Column(Integer, ForeignKey("projects.id", ondelete="SET NULL"), index=True)
+    visibility = Column(String, nullable=False, default="hidden")      # hidden | listed
+    created_by_user_id = Column(Integer, ForeignKey("auth_users.id"), nullable=False)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+
+class BoardMember(Base):
+    __tablename__ = "board_members"
+    __table_args__ = (UniqueConstraint("board_id", "user_id", name="uq_board_members_pair"),)
+    id = Column(Integer, primary_key=True)
+    board_id = Column(Integer, ForeignKey("boards.id", ondelete="CASCADE"), nullable=False, index=True)
+    user_id = Column(Integer, ForeignKey("auth_users.id", ondelete="CASCADE"), nullable=False, index=True)
+    role = Column(String, nullable=False, default="member")            # manager | member
+    added_by_user_id = Column(Integer, ForeignKey("auth_users.id"))
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+
+class BoardAccessRequest(Base):
+    __tablename__ = "board_access_requests"
+    id = Column(Integer, primary_key=True)
+    board_id = Column(Integer, ForeignKey("boards.id", ondelete="CASCADE"), nullable=False, index=True)
+    user_id = Column(Integer, ForeignKey("auth_users.id", ondelete="CASCADE"), nullable=False, index=True)
+    note = Column(Text)
+    status = Column(String, nullable=False, default="pending")         # pending | approved | declined
+    decided_by_user_id = Column(Integer, ForeignKey("auth_users.id"))
+    created_at = Column(DateTime, default=datetime.utcnow)
+    decided_at = Column(DateTime)
+
+
+class TicketAttachment(Base):
+    """A file attached to a ticket (Excel, Word, PDF, a photo). The bytes are kept on disk under
+    VOICE_FILES_DIR/<ticket_id>/<stored_name>; the name people see is [filename]."""
+    __tablename__ = "ticket_attachments"
+    id = Column(Integer, primary_key=True)
+    ticket_id = Column(Integer, ForeignKey("tickets.id", ondelete="CASCADE"), nullable=False, index=True)
+    filename = Column(String, nullable=False)
+    content_type = Column(String)
+    size_bytes = Column(Integer, nullable=False)
+    stored_name = Column(String, nullable=False)
+    uploaded_by_user_id = Column(Integer, ForeignKey("auth_users.id"))
+    uploaded_by_name = Column(String)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+
+class TicketLink(Base):
+    """A linked work item: from_ticket "blocks" / "relates to" / "duplicates" to_ticket."""
+    __tablename__ = "ticket_links"
+    __table_args__ = (UniqueConstraint("from_ticket_id", "to_ticket_id", name="uq_ticket_links_pair"),)
+    id = Column(Integer, primary_key=True)
+    from_ticket_id = Column(Integer, ForeignKey("tickets.id", ondelete="CASCADE"), nullable=False, index=True)
+    to_ticket_id = Column(Integer, ForeignKey("tickets.id", ondelete="CASCADE"), nullable=False, index=True)
+    kind = Column(String, nullable=False)          # blocks | relates | duplicates
+    created_by_user_id = Column(Integer, ForeignKey("auth_users.id"))
+    created_at = Column(DateTime, default=datetime.utcnow)

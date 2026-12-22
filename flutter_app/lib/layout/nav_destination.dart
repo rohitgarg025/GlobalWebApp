@@ -137,6 +137,14 @@ final List<NavSection> _allNavSections = [
         badge: 'AI',
         requiredModule: 'contract_extractor',
       ),
+      NavDestination(
+        id: 'voice_agent',
+        label: 'Task Management',
+        icon: Icons.task_alt_outlined,
+        activeIcon: Icons.task_alt,
+        badge: 'AI',
+        requiredModule: 'voice_agent',
+      ),
     ],
   ),
   const NavSection(
