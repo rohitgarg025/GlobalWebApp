@@ -6,6 +6,7 @@ import '../../services/download_service.dart';
 import '../../services/voice_agent_api.dart';
 import 'create_ticket_flow.dart';
 import 'ticket_detail.dart';
+import 'notifications.dart';
 import 'ticket_pickers.dart';
 import 'voice_common.dart';
 
@@ -32,6 +33,7 @@ class TicketsView extends StatefulWidget {
   final VoidCallback? onManageBoard; // members, requests, settings
   final VoidCallback? onBack; // phones: back to the boards list
   final VoidCallback? onChanged; // tickets changed: counts in the sidebar
+  final ValueChanged<TaskNotice>? onNotice; // a notification was picked from the bell
 
   const TicketsView({
     super.key,
@@ -44,6 +46,7 @@ class TicketsView extends StatefulWidget {
     this.onManageBoard,
     this.onBack,
     this.onChanged,
+    this.onNotice,
   });
 
   @override
@@ -349,6 +352,7 @@ class _TicketsViewState extends State<TicketsView> {
         Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
           Expanded(child: _title(phone: false)),
           if (_onBoard && widget.board != null) ...[_membersButton(phone: false), const SizedBox(width: 10)],
+          if (widget.onNotice != null) ...[NotificationBell(onOpen: widget.onNotice!), const SizedBox(width: 6)],
           _excelButton(phone: false),
           const SizedBox(width: 10),
           SizedBox(
@@ -391,6 +395,7 @@ class _TicketsViewState extends State<TicketsView> {
             IconButton(tooltip: 'Boards', icon: const Icon(Icons.arrow_back_rounded), onPressed: widget.onBack),
           Expanded(child: _title(phone: true)),
           if (_onBoard && widget.board != null) _membersButton(phone: true),
+          if (widget.onNotice != null) NotificationBell(onOpen: widget.onNotice!),
           if (!empty) _excelButton(phone: true),
         ]),
         if (!empty) ...[

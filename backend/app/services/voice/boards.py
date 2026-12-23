@@ -17,8 +17,9 @@ from datetime import date, datetime
 from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
-from app.db.models import AuthRole, AuthUser, Board, BoardAccessRequest, BoardMember, Project, Ticket
+from app.db.models import AuthRole, AuthUser, Board, BoardAccessRequest, BoardMember, Project, TaskNotification, Ticket
 
+from . import notify as nt
 from .config import settings
 
 KINDS = ("team", "project")
@@ -160,9 +161,13 @@ def create_board(db: Session, user: AuthUser, body: dict) -> Board:
     db.add(b)
     db.flush()
     db.add(BoardMember(board_id=b.id, user_id=user.id, role="manager", added_by_user_id=user.id))
+    added = []
     for uid in body.get("member_ids") or []:
         if uid != user.id and db.get(AuthUser, uid) is not None:
             db.add(BoardMember(board_id=b.id, user_id=uid, role="member", added_by_user_id=user.id))
+            added.append(uid)
+    nt.notify(db, added, "board_added", f"{nt.name_of(user)} added you to the board {b.name}",
+              "You can now see and work on its tasks.", actor=user, board_id=b.id)
     db.commit()
     return b
 
@@ -181,6 +186,8 @@ def delete_board(db: Session, user: AuthUser, board_id: int) -> None:
     db.query(Ticket).filter(Ticket.board_id == b.id).update({Ticket.board_id: None}, synchronize_session=False)
     db.query(BoardAccessRequest).filter(BoardAccessRequest.board_id == b.id).delete(synchronize_session=False)
     db.query(BoardMember).filter(BoardMember.board_id == b.id).delete(synchronize_session=False)
+    db.query(TaskNotification).filter(TaskNotification.board_id == b.id) \
+        .update({TaskNotification.board_id: None}, synchronize_session=False)
     db.delete(b)
     db.commit()
 
@@ -289,9 +296,15 @@ def add_member(db: Session, user: AuthUser, board_id: int, user_id: int, role: s
         raise NotFound("That person doesn't have a Global OS login.")
     m = db.query(BoardMember).filter(BoardMember.board_id == b.id, BoardMember.user_id == user_id).first()
     if m:
+        if m.role != role:
+            nt.notify(db, [user_id], "board_role", f"You're now a {role} of the board {b.name}",
+                      actor=user, board_id=b.id)
         m.role = role
     else:
         db.add(BoardMember(board_id=b.id, user_id=user_id, role=role, added_by_user_id=user.id))
+        nt.notify(db, [user_id], "board_added",
+                  f"{nt.name_of(user)} added you to the board {b.name}" + (" as a manager" if role == "manager" else ""),
+                  "You can now see and work on its tasks.", actor=user, board_id=b.id)
     # adding someone answers their request to join
     for r in db.query(BoardAccessRequest).filter(BoardAccessRequest.board_id == b.id,
                                                  BoardAccessRequest.user_id == user_id,
@@ -314,6 +327,8 @@ def set_role(db: Session, user: AuthUser, board_id: int, user_id: int, role: str
         raise NotFound("They aren't on this board.")
     if m.role == "manager" and role != "manager" and _managers_left(db, b.id, user_id) == 0:
         raise Conflict("A board needs at least one manager. Make someone else a manager first.")
+    if m.role != role:
+        nt.notify(db, [user_id], "board_role", f"You're now a {role} of the board {b.name}", actor=user, board_id=b.id)
     m.role = role
     db.commit()
 
@@ -329,6 +344,9 @@ def remove_member(db: Session, user: AuthUser, board_id: int, user_id: int) -> N
     if m.role == "manager" and _managers_left(db, b.id, user_id) == 0:
         raise Conflict("A board needs at least one manager. Make someone else a manager first.")
     db.delete(m)
+    if user_id != user.id:
+        nt.notify(db, [user_id], "board_removed", f"{nt.name_of(user)} removed you from the board {b.name}",
+                  actor=user, board_id=b.id)
     db.commit()
 
 
@@ -342,7 +360,13 @@ def request_access(db: Session, user: AuthUser, board_id: int, note: str | None)
                                            BoardAccessRequest.user_id == user.id,
                                            BoardAccessRequest.status == "pending").first():
         raise Conflict("You've already asked. The board's manager will see it.")
-    db.add(BoardAccessRequest(board_id=b.id, user_id=user.id, note=(note or "").strip()[:500] or None))
+    note = (note or "").strip()[:500] or None
+    db.add(BoardAccessRequest(board_id=b.id, user_id=user.id, note=note))
+    managers = [m.user_id for m in db.query(BoardMember).filter(BoardMember.board_id == b.id,
+                                                                BoardMember.role == "manager")]
+    nt.notify(db, managers, "board_request", f"{nt.name_of(user)} asked to join the board {b.name}",
+              (f"“{note}”\n" if note else "") + "Open the board's members to approve or decline.",
+              actor=user, board_id=b.id)
     db.commit()
 
 
@@ -357,6 +381,9 @@ def decide_request(db: Session, user: AuthUser, board_id: int, request_id: int, 
     r.decided_by_user_id, r.decided_at = user.id, datetime.utcnow()
     if approve and role_on(db, b.id, db.get(AuthUser, r.user_id)) is None:
         db.add(BoardMember(board_id=b.id, user_id=r.user_id, role="member", added_by_user_id=user.id))
+    nt.notify(db, [r.user_id], "request_answered",
+              f"Your request to join {b.name} was {'approved' if approve else 'declined'}",
+              "You can now see and work on its tasks." if approve else None, actor=user, board_id=b.id)
     db.commit()
 
 

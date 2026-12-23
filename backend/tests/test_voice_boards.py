@@ -367,6 +367,82 @@ class BoardTests(unittest.TestCase):
             self.assertEqual(sneaky.json()["attachments"][0]["name"], "notes.docx")
             self.assertEqual([p.parent for p in Path(d).rglob("*.docx")], [Path(d) / str(t["id"])])
 
+    # ── notifications ──────────────────────────────────────────────────────
+
+    def _inbox(self, uid):
+        self.as_(uid)
+        r = self.client.get(f"{A}/notifications").json()
+        self.as_(NEHA)
+        return r
+
+    def test_added_to_board_and_made_manager_are_notified(self):
+        b = self.board("Notify one")
+        before = self._inbox(PRIYA)["unread"]
+        self.assertEqual(self.client.post(f"{A}/boards/{b['id']}/members", json={"user_id": PRIYA}).status_code < 300, True)
+        inbox = self._inbox(PRIYA)
+        self.assertEqual(inbox["unread"], before + 1)
+        self.assertEqual(inbox["items"][0]["kind"], "board_added")
+        self.assertEqual(inbox["items"][0]["title"], "Neha Sharma added you to the board Notify one")
+        self.assertEqual(inbox["items"][0]["board_id"], b["id"])
+        self.client.patch(f"{A}/boards/{b['id']}/members/{PRIYA}", json={"role": "manager"})
+        self.assertEqual(self._inbox(PRIYA)["items"][0]["title"], "You're now a manager of the board Notify one")
+        # the person who did it hears nothing; read marks clear the badge
+        self.assertFalse(any("Notify one" in n["title"] for n in self._inbox(NEHA)["items"]))
+        self.as_(PRIYA)
+        self.assertEqual(self.client.post(f"{A}/notifications/read", json={}).json()["unread"], 0)
+        self.assertEqual(self.client.get(f"{A}/notifications/unread").json()["unread"], 0)
+
+    def test_assigned_and_updates_notify_the_other_side(self):
+        b = self.board("Notify two", members=[RAHUL])
+        t = self.ticket(b["id"], title="Check the shuttering")   # Neha assigns Rahul
+        got = self._inbox(RAHUL)["items"][0]
+        self.assertEqual((got["kind"], got["ticket_id"]), ("task_assigned", t["id"]))
+        self.assertIn("assigned you T-", got["title"])
+        self.assertIn("Board: Notify two", got["body"])
+        # Rahul moves it: Neha (who made it) hears, Rahul doesn't
+        self.as_(RAHUL)
+        self.client.patch(f"{A}/tickets/{t['id']}", json={"status": "in_progress"})
+        self.client.post(f"{A}/tickets/{t['id']}/updates", json={"text": "half the bay is done"})
+        mine = [n for n in self._inbox(NEHA)["items"] if n["ticket_id"] == t["id"]]
+        self.assertEqual(mine[-1]["body"], "Status: To do → In progress")
+        self.assertIn("half the bay is done", mine[0]["body"])
+        self.assertFalse(any(n["kind"] == "task_updated" and n["ticket_id"] == t["id"]
+                             for n in self._inbox(RAHUL)["items"]))
+        # reassigning tells the new assignee once, as an assignment
+        self.client.patch(f"{A}/tickets/{t['id']}", json={"assignee": "Priya Singh", "deadline": "2026-12-24"})
+        priya = [n for n in self._inbox(PRIYA)["items"] if n["ticket_id"] == t["id"]]
+        self.assertEqual([n["kind"] for n in priya], ["task_assigned"])
+
+    def test_requests_to_join_notify_managers_and_the_answer_notifies_the_asker(self):
+        b = self.board("Notify three", visibility="listed")
+        self.as_(DIYA)
+        self.client.post(f"{A}/boards/{b['id']}/requests", json={"note": "I handle the MEP drawings"})
+        req = self._inbox(NEHA)["items"][0]
+        self.assertEqual(req["title"], "Diya Garg asked to join the board Notify three")
+        self.assertIn("I handle the MEP drawings", req["body"])
+        rid = self.client.get(f"{A}/boards/{b['id']}").json()["requests"][0]["id"]
+        self.client.post(f"{A}/boards/{b['id']}/requests/{rid}", json={"approve": False})
+        self.assertEqual(self._inbox(DIYA)["items"][0]["title"], "Your request to join Notify three was declined")
+
+    def test_emails_go_out_after_commit_only_when_smtp_is_set(self):
+        from app.services.voice import notify
+        sent = []
+        with mock.patch.object(notify, "_send_all", lambda emails: sent.extend(emails)), \
+                mock.patch.object(notify.threading, "Thread",
+                                  lambda target, args, **k: mock.Mock(start=lambda: target(*args))):
+            b = self.board("Mail one")
+            with mock.patch.dict("os.environ", {}, clear=False):
+                import os
+                os.environ.pop("SMTP_HOST", None)
+                self.client.post(f"{A}/boards/{b['id']}/members", json={"user_id": PRIYA})
+            self.assertEqual(sent, [])            # no SMTP: in the app only
+            with mock.patch.dict("os.environ", {"SMTP_HOST": "smtp.example.com"}):
+                self.client.post(f"{A}/boards/{b['id']}/members", json={"user_id": RAHUL})
+                # a refused change sends nothing
+                self.client.post(f"{A}/boards/{b['id']}/members", json={"user_id": 99999})
+            self.assertEqual(sent, [("rahul.k@example.com", "Neha Sharma added you to the board Mail one",
+                                     "You can now see and work on its tasks.")])
+
     def test_board_manager_can_delete_members_ticket(self):
         b = self.board("Plumbing", members=[RAHUL])
         self.as_(RAHUL)

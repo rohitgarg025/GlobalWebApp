@@ -565,6 +565,24 @@ class TicketAttachment(Base):
     created_at = Column(DateTime, default=datetime.utcnow)
 
 
+class TaskNotification(Base):
+    """Something that happened to a user in Task Management: added to a board, a task assigned,
+    a request to join answered, an update on a task of theirs. Shown under the bell and on the
+    dashboard; also emailed when SMTP is set up."""
+    __tablename__ = "task_notifications"
+    id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, ForeignKey("auth_users.id", ondelete="CASCADE"), nullable=False, index=True)
+    kind = Column(String, nullable=False)   # board_added | board_role | board_removed | board_request |
+    #                                         request_answered | task_assigned | task_updated
+    title = Column(String, nullable=False)
+    body = Column(Text)
+    board_id = Column(Integer, ForeignKey("boards.id", ondelete="SET NULL"))
+    ticket_id = Column(Integer, ForeignKey("tickets.id", ondelete="SET NULL"))
+    actor_name = Column(String)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    read_at = Column(DateTime)
+
+
 class TicketLink(Base):
     """A linked work item: from_ticket "blocks" / "relates to" / "duplicates" to_ticket."""
     __tablename__ = "ticket_links"
