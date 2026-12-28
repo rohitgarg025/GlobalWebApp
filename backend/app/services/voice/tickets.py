@@ -21,10 +21,11 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
-from app.db.models import AuthUser, Ticket, TicketLink, TicketUpdate, VoiceConversation, VoiceTurn
+from app.db.models import AuthUser, TaskNotification, Ticket, TicketLink, TicketUpdate, VoiceConversation, VoiceTurn
 
 from . import attachments as att
 from . import boards as bd
+from . import notify as nt
 from . import extract as ex
 from .config import settings
 from .dates import parse_iso, resolve_deadline
@@ -307,6 +308,7 @@ def create_tickets(db: Session, turn: VoiceTurn, user: AuthUser, board_id: int |
                                     + (f", due {tk.deadline:%d %b}" if tk.deadline else "") + "."))
         t["ticket_id"] = tk.id
         made.append(tk)
+        _notify_assigned(db, tk, user)
     if not made:
         raise Conflict("There's nothing new to make into tickets here.")
     result["tasks"] = tasks
@@ -352,6 +354,7 @@ def create_ticket(db: Session, user: AuthUser, body: dict) -> Ticket:
     if parent:
         db.add(TicketUpdate(ticket_id=parent.id, author_user_id=user.id, author_name=tk.reporter_name,
                             via="system", summary=f"Subtask {ticket_key(tk)} added: {tk.title}."))
+    _notify_assigned(db, tk, user)
     db.commit()
     return tk
 
@@ -360,6 +363,54 @@ def create_ticket(db: Session, user: AuthUser, body: dict) -> Ticket:
 
 def ticket_key(t: Ticket) -> str:
     return f"T-{t.id}"
+
+
+# ─── Notifications ─────────────────────────────────────────────────────────────
+
+_FIELD_LABEL = {"status": "Status", "deadline": "Deadline", "priority": "Priority", "progress_pct": "Progress",
+                "blockers": "Blocked by", "title": "Title", "details": "Description", "board": "Board"}
+
+
+def _show(field: str, v) -> str:
+    if v in (None, ""):
+        return "none"
+    if field == "status":
+        return STATUS_LABEL.get(v, v)
+    if field == "progress_pct":
+        return f"{v}%"
+    if field == "deadline":
+        d = parse_iso(str(v)) if not isinstance(v, date) else v
+        return f"{d:%d %b %Y}" if d else str(v)
+    s = str(v)
+    return s if len(s) <= 80 else s[:77] + "..."
+
+
+def _notify_assigned(db: Session, t: Ticket, user: AuthUser) -> None:
+    """Tells the assignee (an app user, not the person assigning) about the task."""
+    if not t.assignee_user_id:
+        return
+    where = bd.board_names(db, [t.board_id]).get(t.board_id) if t.board_id else None
+    body = "\n".join(x for x in [
+        f"Due {t.deadline:%d %b %Y}" if t.deadline else None,
+        f"Priority: {t.priority}" if t.priority else None,
+        f"Board: {where}" if where else "A direct task",
+        t.details,
+    ] if x)
+    nt.notify(db, [t.assignee_user_id], "task_assigned",
+              f"{nt.name_of(user)} assigned you {ticket_key(t)}: {t.title}", body,
+              actor=user, board_id=t.board_id, ticket_id=t.id)
+
+
+def _notify_updated(db: Session, t: Ticket, user: AuthUser, body: str, skip: set[int] | None = None) -> None:
+    """Tells the assignee and whoever made the task that someone else changed it."""
+    people = {t.assignee_user_id, t.reporter_user_id} - (skip or set())
+    nt.notify(db, people, "task_updated", f"{nt.name_of(user)} updated {ticket_key(t)}: {t.title}", body,
+              actor=user, board_id=t.board_id, ticket_id=t.id)
+
+
+def _describe(changes: list) -> str:
+    return "\n".join(f"{_FIELD_LABEL.get(c['field'], c['field'])}: {_show(c['field'], c.get('from'))} → "
+                     f"{_show(c['field'], c.get('to'))}" for c in changes if c["field"] in _FIELD_LABEL)
 
 
 def ticket_dict(t: Ticket, today: date | None = None, updates: list[TicketUpdate] | None = None,
@@ -666,6 +717,12 @@ def edit_ticket(db: Session, t: Ticket, user: AuthUser, body: dict) -> Ticket:
         db.add(TicketUpdate(ticket_id=t.id, author_user_id=user.id, author_name=user.display_name or user.email,
                             via="text", changes=[c for c in changes if c["field"] != "assignee_user_id"]))
         t.updated_at = datetime.utcnow()
+        reassigned = any(c["field"] == "assignee_user_id" for c in changes)
+        if reassigned:
+            _notify_assigned(db, t, user)
+        rest = _describe(changes)
+        if rest:   # the new assignee already heard about it
+            _notify_updated(db, t, user, rest, skip={t.assignee_user_id} if reassigned else None)
     db.commit()
     return t
 
@@ -755,6 +812,9 @@ def post_update(db: Session, t: Ticket, user: AuthUser, text: str, spoken: bool,
                       via="voice" if spoken else "text", changes=changes)
     db.add(up)
     t.updated_at = datetime.utcnow()
+    said = read.summary or text
+    _notify_updated(db, t, user, "\n".join(x for x in [f"“{said if len(said) <= 300 else said[:297] + '...'}”",
+                                                       _describe(changes)] if x))
     db.commit()
     return ticket_with_history(db, t.id, today, user)
 
@@ -769,6 +829,8 @@ def delete_ticket(db: Session, t: Ticket, user: AuthUser) -> None:
         .delete(synchronize_session=False)
     db.query(TicketUpdate).filter(TicketUpdate.ticket_id.in_(ids)).delete(synchronize_session=False)
     att.drop_all(db, ids)
+    db.query(TaskNotification).filter(TaskNotification.ticket_id.in_(ids)) \
+        .update({TaskNotification.ticket_id: None}, synchronize_session=False)
     db.query(Ticket).filter(Ticket.parent_id == t.id).delete(synchronize_session=False)
     if t.parent_id:
         _note(db, db.get(Ticket, t.parent_id), user, f"Subtask {ticket_key(t)} deleted: {t.title}.")

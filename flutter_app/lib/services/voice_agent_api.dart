@@ -350,6 +350,43 @@ class Ticket {
       );
 }
 
+/// Something that happened to me in Task Management: added to a board, a task assigned to me,
+/// my request to join answered, an update on one of my tasks.
+class TaskNotice {
+  final int id;
+  final String kind; // board_added | board_role | board_removed | board_request | request_answered | task_assigned | task_updated
+  final String title;
+  final String? body;
+  final int? boardId;
+  final int? ticketId;
+  final String? actor;
+  final DateTime? createdAt;
+  final bool read;
+  const TaskNotice({
+    required this.id,
+    required this.kind,
+    required this.title,
+    this.body,
+    this.boardId,
+    this.ticketId,
+    this.actor,
+    this.createdAt,
+    this.read = false,
+  });
+
+  factory TaskNotice.fromJson(Json j) => TaskNotice(
+        id: j['id'] as int,
+        kind: j['kind'] as String? ?? '',
+        title: j['title'] as String? ?? '',
+        body: j['body'] as String?,
+        boardId: (j['board_id'] as num?)?.toInt(),
+        ticketId: (j['ticket_id'] as num?)?.toInt(),
+        actor: j['actor'] as String?,
+        createdAt: _time(j['created_at']),
+        read: j['read'] == true,
+      );
+}
+
 /// Files that can be attached to a ticket: Excel, Word, PDF and photos.
 const kAttachmentExtensions = ['pdf', 'doc', 'docx', 'xls', 'xlsx', 'csv', 'jpg', 'jpeg', 'png'];
 const kMaxAttachmentMb = 20;
@@ -718,6 +755,27 @@ class VoiceAgentApi {
 
   static Future<Ticket> removeFile(int ticketId, int fileId) async =>
       Ticket.fromJson(_map(await _send('DELETE', '/tickets/$ticketId/attachments/$fileId', fail: 'Could not remove the file')));
+
+  /// My latest notifications (newest first) and how many are unread.
+  static Future<(List<TaskNotice>, int)> notifications({int limit = 30}) async {
+    final j = _map(await _send('GET', '/notifications?limit=$limit', fail: 'Could not load updates'));
+    return (
+      ((j['items'] as List?) ?? const []).map((e) => TaskNotice.fromJson(_map(e))).toList(),
+      (j['unread'] as num?)?.toInt() ?? 0,
+    );
+  }
+
+  /// How many notifications I haven't read.
+  static Future<int> unreadNotifications() async =>
+      ((_map(await _send('GET', '/notifications/unread', fail: 'Could not load updates'))['unread'] as num?) ?? 0)
+          .toInt();
+
+  /// Marks [ids] read, or all of mine when null. Returns how many are still unread.
+  static Future<int> readNotifications([List<int>? ids]) async =>
+      ((_map(await _send('POST', '/notifications/read', body: {'ids': ids}, fail: 'Could not update'))['unread']
+                  as num?) ??
+              0)
+          .toInt();
 
   static Future<void> deleteTicket(int id) => _send('DELETE', '/tickets/$id', fail: 'Could not delete the ticket');
 

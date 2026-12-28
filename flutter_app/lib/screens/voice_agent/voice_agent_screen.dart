@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../../services/voice_agent_api.dart';
 import '../../services/voice_ai.dart';
 import 'boards_page.dart';
+import 'ticket_detail.dart';
 import 'tickets_view.dart';
 import 'voice_common.dart';
 
@@ -130,6 +131,35 @@ class _VoiceAgentScreenState extends State<VoiceAgentScreen> {
 
   List<Board> get _myBoards => [for (final b in _boards) if (b.isMember) b];
 
+  /// A notification was picked: open its task, else its board, else the boards list.
+  Future<void> _openNotice(TaskNotice n) async {
+    await _loadBoards(); // being added to a board changes the list
+    if (!mounted) return;
+    final tid = n.ticketId;
+    if (tid != null) {
+      final wide = MediaQuery.sizeOf(context).width >= _kSidebar;
+      if (wide) {
+        await showDialog<bool>(
+          context: context,
+          builder: (_) => Dialog(
+            insetPadding: const EdgeInsets.all(32),
+            clipBehavior: Clip.antiAlias,
+            child: SizedBox(width: 1000, child: TicketDetailPage(ticketId: tid, team: _team, inDialog: true)),
+          ),
+        );
+      } else {
+        await Navigator.of(context).push(MaterialPageRoute(builder: (_) => TicketDetailPage(ticketId: tid, team: _team)));
+      }
+      return;
+    }
+    final b = _boards.where((x) => x.id == n.boardId && x.isMember).firstOrNull;
+    if (b != null && n.kind != 'board_removed') {
+      _openBoard(b);
+    } else {
+      _go('boards');
+    }
+  }
+
   // ── Layout ────────────────────────────────────────────────────────────────
 
   @override
@@ -197,6 +227,7 @@ class _VoiceAgentScreenState extends State<VoiceAgentScreen> {
           onManageBoard: _manage,
           onBack: wide ? null : () => _go('boards'),
           onChanged: _loadBoards,
+          onNotice: _openNotice,
         );
       default:
         return TicketsView(
@@ -207,6 +238,7 @@ class _VoiceAgentScreenState extends State<VoiceAgentScreen> {
           claude: claude,
           firstNames: _firstNames,
           onChanged: _loadBoards,
+          onNotice: _openNotice,
         );
     }
   }
@@ -338,3 +370,4 @@ class _VoiceAgentScreenState extends State<VoiceAgentScreen> {
     );
   }
 }
+

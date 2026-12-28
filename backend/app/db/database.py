@@ -83,6 +83,7 @@ _POST_BASELINE_TABLES = {
     "voice_conversations", "voice_turns", "tickets", "ticket_updates", "ticket_links",  # 0021
     "boards", "board_members", "board_access_requests",  # 0022
     "ticket_attachments",  # 0023
+    "task_notifications",  # 0024
 }
 
 

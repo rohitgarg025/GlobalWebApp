@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../layout/nav_destination.dart';
 import '../services/auth_service.dart';
+import 'voice_agent/notifications.dart';
 
 const Color _kBrand = Color(0xFF0066CC);
 
@@ -67,6 +68,9 @@ class DashboardScreen extends StatelessWidget {
                 const SizedBox(height: 16),
                 const _NoProjectsNotice(),
               ],
+              // new notifications in Task Management, for people who have the module
+              if (AuthService.instance.modules.contains('voice_agent'))
+                TaskUpdatesCard(onOpen: () => onNavigate('voice_agent')),
               SizedBox(height: gap),
               _buildSectionTitle('Active Modules'),
               const SizedBox(height: 16),
