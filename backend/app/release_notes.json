@@ -1,6 +1,30 @@
 [
   {
     "date": null,
+    "title": "Sub-project master: blocks and buildings under each project",
+    "area": "Project Master",
+    "summary": "A project can now have one or more sub-projects: its blocks, buildings or phases. Project Master has a new Sub-projects tab that lists them all with their ERP codes. A project with a single building, or no block distinction, has one sub-project that carries the project's own name.",
+    "sections": [
+      {
+        "heading": "How it works",
+        "points": [
+          "Every existing project was given a sub-project with its own name, and new projects get one when they are created. If the project is renamed, it is renamed too.",
+          "Add blocks to a project, edit their name and code, archive or delete them. A project always keeps at least one active sub-project.",
+          "Everyone sees the sub-projects of the projects they may open; project admins and owners change them. Codes are unique across the company."
+        ]
+      },
+      {
+        "heading": "Import from the ERP",
+        "points": [
+          "Global admins can upload the ERP's Sub Project Master Excel. A preview shows what will be added, changed or left out before anything is saved.",
+          "For a project the app doesn't have, choose to create it, link it to an existing project, or leave it out.",
+          "Rows marked Delete in the ERP are not added, and are archived if the app already has them. Importing a newer file later only applies the differences."
+        ]
+      }
+    ]
+  },
+  {
+    "date": null,
     "title": "Task Management: notifications for boards and tasks",
     "area": "Task Management",
     "summary": "You now hear about what happens to you in Task Management: being added to a board, a task given to you, your request to join answered, and updates on your tasks. A bell in Task Management shows them, the Dashboard shows how many are new, and an email goes out too where email is set up.",

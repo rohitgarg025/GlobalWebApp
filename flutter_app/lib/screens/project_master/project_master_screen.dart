@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import '../../services/auth_service.dart';
 import '../../services/project_api.dart';
 import 'project_members_dialog.dart';
+import 'sub_projects_tab.dart';
 
 const Color _kBrand = Color(0xFF0066CC);
 const Color _kError = Color(0xFFD32F2F);
@@ -19,6 +20,10 @@ class _ProjectMasterScreenState extends State<ProjectMasterScreen> {
   bool _loading = false;
   String? _error;
   bool _showArchived = false;
+
+  /// The Sub-projects tab is open, showing one project's or (null) every project's.
+  bool _subProjects = false;
+  Project? _subProjectsOf;
 
   /// Global admins create, edit, archive and delete projects; project admins and owners
   /// manage their own projects' members and floors.
@@ -51,8 +56,38 @@ class _ProjectMasterScreenState extends State<ProjectMasterScreen> {
     return Column(
       children: [
         _buildHeader(),
+        _buildTabs(),
         Expanded(child: _buildBody()),
       ],
+    );
+  }
+
+  Widget _buildTabs() {
+    Widget tab(String label, bool subProjects) {
+      final on = _subProjects == subProjects;
+      return InkWell(
+        onTap: () => setState(() {
+          _subProjects = subProjects;
+          _subProjectsOf = null;
+        }),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+          decoration: BoxDecoration(
+            border: Border(bottom: BorderSide(width: 2, color: on ? _kBrand : Colors.transparent)),
+          ),
+          child: Text(label,
+              style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: on ? FontWeight.w700 : FontWeight.w500,
+                  color: on ? _kBrand : Colors.grey.shade700)),
+        ),
+      );
+    }
+
+    return Container(
+      color: Colors.white,
+      padding: const EdgeInsets.symmetric(horizontal: 8),
+      child: Row(children: [tab('Projects', false), tab('Sub-projects', true)]),
     );
   }
 
@@ -92,7 +127,7 @@ class _ProjectMasterScreenState extends State<ProjectMasterScreen> {
                   _load();
                 },
               ),
-              if (_isAdmin) ...[
+              if (_isAdmin && !_subProjects) ...[
                 const SizedBox(width: 12),
                 ElevatedButton.icon(
                   style: ElevatedButton.styleFrom(
@@ -127,6 +162,15 @@ class _ProjectMasterScreenState extends State<ProjectMasterScreen> {
             ElevatedButton(onPressed: _load, child: const Text('Retry')),
           ],
         ),
+      );
+    }
+    if (_subProjects) {
+      return SubProjectsTab(
+        projects: _projects,
+        includeArchived: _showArchived,
+        project: _subProjectsOf,
+        onProjectChanged: (p) => setState(() => _subProjectsOf = p),
+        onImported: _load,
       );
     }
     if (_projects.isEmpty) {
@@ -165,7 +209,7 @@ class _ProjectMasterScreenState extends State<ProjectMasterScreen> {
             2: FlexColumnWidth(1.5),
             3: FlexColumnWidth(1.8),
             4: FixedColumnWidth(90),
-            5: FixedColumnWidth(200),
+            5: FixedColumnWidth(232),
           },
           children: [
             _tableHeader(['Project Name', 'Code', 'Location', 'Client', 'Status', 'Actions']),
@@ -239,6 +283,15 @@ class _ProjectMasterScreenState extends State<ProjectMasterScreen> {
                 icon: Icons.group_outlined,
                 tooltip: 'Members',
                 onTap: () => _showMembersDialog(p),
+              ),
+              const SizedBox(width: 4),
+              _IconBtn(
+                icon: Icons.account_tree_outlined,
+                tooltip: 'Sub-projects',
+                onTap: () => setState(() {
+                  _subProjects = true;
+                  _subProjectsOf = p;
+                }),
               ),
               const SizedBox(width: 4),
               _IconBtn(

@@ -14,7 +14,9 @@ from app.db.models import (
     PmCodeCounter,
     Drawing,
     MprReport,
+    SubProject,
 )
+from app.services import sub_project_service
 
 
 def project_to_dict(p: Project) -> dict:
@@ -77,6 +79,8 @@ def create_project(
         created_by=created_by,
     )
     db.add(proj)
+    db.flush()
+    sub_project_service.add_default(db, proj, created_by)
     db.commit()
     db.refresh(proj)
     return project_to_dict(proj)
@@ -99,7 +103,8 @@ def update_project(
         clash = db.query(Project).filter(Project.name == name, Project.id != project_id).first()
         if clash:
             raise HTTPException(400, f"Project '{name}' already exists")
-        proj.name = name
+        old_name, proj.name = proj.name, name
+        sub_project_service.follow_project_rename(db, proj, old_name)
     if code is not None:
         code = code.strip() or None
         if code:
@@ -140,6 +145,7 @@ def delete_project(db: Session, project_id: int) -> None:
             409,
             "Project has related data. Archive it instead of deleting.",
         )
+    db.query(SubProject).filter_by(project_id=project_id).delete()
     db.query(PmCodeCounter).filter_by(project_id=project_id).delete()
     db.delete(proj)
     db.commit()

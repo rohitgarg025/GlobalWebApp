@@ -10,6 +10,7 @@ from app.routers.quantity_sheet import router as qs_router
 from app.routers.auth import router as auth_router
 from app.routers.users import router as users_router
 from app.routers.projects import router as projects_router
+from app.routers.sub_projects import router as sub_projects_router
 from app.routers.project_schedule import router as schedule_router
 from app.routers.hindrance_register import router as hindrance_router
 from app.routers.quantity_takeoff import router as takeoff_router
@@ -63,6 +64,7 @@ async def health():
 app.include_router(auth_router)
 app.include_router(users_router)
 app.include_router(projects_router)
+app.include_router(sub_projects_router)
 app.include_router(router, dependencies=[Depends(require_module(MODULE_REPORT_TRANSFORMER))])
 app.include_router(qs_router, dependencies=[Depends(require_module(MODULE_QUANTITY_SHEET))])
 app.include_router(schedule_router)

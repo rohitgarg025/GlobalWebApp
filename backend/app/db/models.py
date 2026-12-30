@@ -58,6 +58,20 @@ class ProjectMember(Base):
     __table_args__ = (UniqueConstraint("project_id", "user_id"),)
 
 
+class SubProject(Base):
+    """A block, building or phase of a project. Every project keeps at least one; a project with
+    a single building has one that carries the project's own name."""
+    __tablename__ = "sub_projects"
+    id = Column(Integer, primary_key=True)
+    project_id = Column(Integer, ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True)
+    name = Column(String, nullable=False)
+    code = Column(String, unique=True)  # the ERP's sub-project code
+    status = Column(String, nullable=False, default="active")  # active | archived
+    created_at = Column(DateTime, default=datetime.utcnow)
+    created_by = Column(String)
+    __table_args__ = (UniqueConstraint("project_id", "name"),)
+
+
 class QsActivity(Base):
     __tablename__ = "qs_activities"
     id = Column(Integer, primary_key=True)

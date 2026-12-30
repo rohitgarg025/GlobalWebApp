@@ -147,6 +147,19 @@ class MigrationTests(unittest.TestCase):
                                             "ORDER BY id")).all(),
                              [(1, None, None, None, None), (2, 1, "Tower A", 12.5, "ok")])
 
+    def test_existing_projects_get_a_sub_project_with_their_name(self):
+        from alembic import command
+
+        eng = self._use("subs.db")
+        database.init_db()
+        command.downgrade(database._alembic_config(), "0024")
+        with eng.begin() as c:
+            c.execute(text("INSERT INTO projects (id, name, status) VALUES (1, 'P1', 'active'), (2, 'P2', 'archived')"))
+        database.init_db()
+        with eng.connect() as c:
+            self.assertEqual(c.execute(text("SELECT project_id, name, code, status FROM sub_projects ORDER BY id")).all(),
+                             [(1, "P1", None, "active"), (2, "P2", None, "active")])
+
     def test_sqlite_foreign_keys_enforced(self):
         eng = self._use("fk.db")
         database.init_db()
