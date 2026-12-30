@@ -11,8 +11,12 @@ import 'ticket_pickers.dart';
 import 'voice_common.dart';
 import 'voice_composer.dart';
 
-/// Create: listen → read what was said → a dialog listing each task (TASK, DESCRIPTION, ASSIGNEE,
-/// DEADLINE, PRIORITY) to check and edit → OK makes the tickets. Returns them, or null if cancelled.
+/// Create: two ways in.
+/// * Speak: listen → read what was said → a dialog listing each task (TASK, DESCRIPTION, ASSIGNEE,
+///   DEADLINE, PRIORITY) to check and edit → OK makes the tickets.
+/// * Type ("Type instead", or a browser without speech): the same fields open empty and the user
+///   fills them in; Create makes the tickets straight away, with no AI.
+/// Returns the tickets made, or null if cancelled.
 ///
 /// [claude] is true when Claude reads the tasks on the server; otherwise the on-device model
 /// ([VoiceAI]) is used where it's ready, and the server's rules otherwise.
@@ -27,12 +31,21 @@ Future<List<Ticket>?> createTicketsByVoice(
   List<Board> boards = const [],
   int? boardId,
 }) async {
-  final spoken = await showDialog<_Spoken>(
-    context: context,
-    barrierDismissible: false,
-    builder: (_) => const _ListenDialog(),
-  );
+  final spoken = SpeechDictation.isSupported
+      ? await showDialog<_Spoken>(
+          context: context,
+          barrierDismissible: false,
+          builder: (_) => const _ListenDialog(),
+        )
+      : const _Spoken.form();
   if (spoken == null || !context.mounted) return null;
+  if (spoken.form) {
+    return showDialog<List<Ticket>>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => _TypedDialog(team: team, boards: boards, boardId: boardId),
+    );
+  }
   return showDialog<List<Ticket>>(
     context: context,
     barrierDismissible: false,
@@ -43,8 +56,13 @@ Future<List<Ticket>?> createTicketsByVoice(
 
 class _Spoken {
   final String text;
-  final Dictation? dictation; // null when typed
-  const _Spoken(this.text, this.dictation);
+  final Dictation? dictation; // null when typed (an answer typed in the review dialog)
+  final bool form; // "Type instead": open the empty ticket form, no AI
+  const _Spoken(this.text, this.dictation) : form = false;
+  const _Spoken.form()
+      : text = '',
+        dictation = null,
+        form = true;
 }
 
 // ─── 1. Listening ─────────────────────────────────────────────────────────────
@@ -58,18 +76,16 @@ class _ListenDialog extends StatefulWidget {
 
 class _ListenDialogState extends State<_ListenDialog> with SingleTickerProviderStateMixin {
   final _speech = SpeechDictation();
-  final _typed = TextEditingController();
   late final AnimationController _pulse =
       AnimationController(vsync: this, duration: const Duration(milliseconds: 1100))..repeat(reverse: true);
   Timer? _tick;
-  bool _typing = !SpeechDictation.isSupported;
   bool _stopping = false;
   String? _error;
 
   @override
   void initState() {
     super.initState();
-    if (!_typing) WidgetsBinding.instance.addPostFrameCallback((_) => _listen());
+    WidgetsBinding.instance.addPostFrameCallback((_) => _listen());
   }
 
   @override
@@ -77,7 +93,6 @@ class _ListenDialogState extends State<_ListenDialog> with SingleTickerProviderS
     _tick?.cancel();
     if (_speech.isListening) _speech.cancel();
     _pulse.dispose();
-    _typed.dispose();
     super.dispose();
   }
 
@@ -96,19 +111,11 @@ class _ListenDialogState extends State<_ListenDialog> with SingleTickerProviderS
         if (mounted) setState(() {});
       });
     } catch (e) {
-      setState(() {
-        _error = friendlyError(e);
-        _typing = true;
-      });
+      setState(() => _error = '${friendlyError(e)} You can type the task instead.');
     }
   }
 
   Future<void> _done() async {
-    if (_typing) {
-      final t = _typed.text.trim();
-      if (t.isNotEmpty) Navigator.pop(context, _Spoken(t, null));
-      return;
-    }
     setState(() => _stopping = true);
     _tick?.cancel();
     final d = await _speech.stop();
@@ -123,14 +130,11 @@ class _ListenDialogState extends State<_ListenDialog> with SingleTickerProviderS
     Navigator.pop(context, _Spoken(d.text, d));
   }
 
+  /// "Type instead": stop listening and open the empty ticket form.
   void _switchToTyping() {
-    final heard = [_speech.finalText, _speech.interimText].where((s) => s.isNotEmpty).join(' ');
     _tick?.cancel();
     if (_speech.isListening) _speech.cancel();
-    setState(() {
-      _typing = true;
-      _typed.text = heard;
-    });
+    Navigator.pop(context, const _Spoken.form());
   }
 
   @override
@@ -149,26 +153,12 @@ class _ListenDialogState extends State<_ListenDialog> with SingleTickerProviderS
         width: 520,
         child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
           Text(
-            _typing
-                ? 'Type the work to be done. Say who does it and by when, if you know.'
-                : 'Say what needs doing, who does it and by when. For example: '
-                    '“Rahul should finish the BBS for the 4th floor beams by Friday.”',
+            'Say what needs doing, who does it and by when. For example: '
+            '“Rahul should finish the BBS for the 4th floor beams by Friday.”',
             style: TextStyle(fontSize: 13, height: 1.45, color: Colors.grey.shade700),
           ),
           const SizedBox(height: 18),
-          if (_typing)
-            TextField(
-              controller: _typed,
-              autofocus: true,
-              minLines: 4,
-              maxLines: 10,
-              onChanged: (_) => setState(() {}),
-              decoration: InputDecoration(
-                hintText: 'e.g. Diya to send the revised GFC drawings to the client by Monday',
-                border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
-              ),
-            )
-          else ...[
+          ...[
             Center(
               child: GestureDetector(
                 onTap: listening || _stopping ? null : _listen,
@@ -232,19 +222,274 @@ class _ListenDialogState extends State<_ListenDialog> with SingleTickerProviderS
       ),
       actions: [
         TextButton(onPressed: _stopping ? null : () => Navigator.pop(context), child: const Text('Cancel')),
-        if (!_typing)
-          TextButton.icon(
-            onPressed: _stopping ? null : _switchToTyping,
-            icon: const Icon(Icons.keyboard_outlined, size: 18),
-            label: const Text('Type instead'),
-          ),
+        TextButton.icon(
+          onPressed: _stopping ? null : _switchToTyping,
+          icon: const Icon(Icons.keyboard_outlined, size: 18),
+          label: const Text('Type instead'),
+        ),
         FilledButton.icon(
           style: FilledButton.styleFrom(backgroundColor: kBrand),
-          onPressed: _stopping || (_typing ? _typed.text.trim().isEmpty : (heard.isEmpty && interim.isEmpty)) ? null : _done,
+          onPressed: _stopping || (heard.isEmpty && interim.isEmpty) ? null : _done,
           icon: const Icon(Icons.check_rounded, size: 18),
           label: const Text('Done'),
         ),
       ],
+    );
+  }
+}
+
+// ─── Typed: the ticket form, filled in by hand ────────────────────────────────
+
+/// One task in the typed form. Only the task itself is required.
+class _TypedTask {
+  final title = TextEditingController();
+  final details = TextEditingController();
+  String? assignee; // a name, or an email when names repeat (as the picker gives it)
+  DateTime? deadline;
+  String? priority;
+  List<PickedFile> files = const [];
+  bool missingTitle = false;
+
+  void dispose() {
+    title.dispose();
+    details.dispose();
+  }
+}
+
+/// "Type instead": the same fields as the review dialog (BOARD, TASK, DESCRIPTION, ASSIGNEE,
+/// DEADLINE, PRIORITY, ATTACHMENTS), empty. Create saves each task as a ticket right away, with
+/// no AI, then attaches its files. Returns the tickets made.
+class _TypedDialog extends StatefulWidget {
+  final List<TeamMember> team;
+  final List<Board> boards;
+  final int? boardId;
+  const _TypedDialog({required this.team, required this.boards, required this.boardId});
+
+  @override
+  State<_TypedDialog> createState() => _TypedDialogState();
+}
+
+class _TypedDialogState extends State<_TypedDialog> {
+  final List<_TypedTask> _tasks = [_TypedTask()];
+  final List<Ticket> _made = [];
+  late int? _boardId = widget.boardId;
+  bool _saving = false;
+  String? _error;
+
+  @override
+  void dispose() {
+    for (final t in _tasks) {
+      t.dispose();
+    }
+    super.dispose();
+  }
+
+  /// Takes task [i] out of the form; its text boxes are disposed once they've left the screen.
+  void _drop(int i) {
+    final t = _tasks.removeAt(i);
+    WidgetsBinding.instance.addPostFrameCallback((_) => t.dispose());
+  }
+
+  Future<void> _create() async {
+    var ok = true;
+    for (final t in _tasks) {
+      t.missingTitle = t.title.text.trim().isEmpty;
+      if (t.missingTitle) ok = false;
+    }
+    setState(() => _error = ok ? null : 'Add what needs doing in each TASK box.');
+    if (!ok) return;
+    setState(() => _saving = true);
+    var failedFiles = 0;
+    // tickets are made one by one; one already made leaves the form, so a retry never repeats it
+    while (_tasks.isNotEmpty) {
+      final t = _tasks.first;
+      try {
+        final ticket = await VoiceAgentApi.createTicket({
+          'title': t.title.text.trim(),
+          'details': t.details.text.trim().isEmpty ? null : t.details.text.trim(),
+          'assignee': t.assignee,
+          'deadline': t.deadline == null ? null : isoDate(t.deadline!),
+          'priority': t.priority,
+          'board_id': _boardId,
+        });
+        _made.add(ticket);
+        if (t.files.isNotEmpty) {
+          try {
+            await VoiceAgentApi.attachFiles(ticket.id, t.files);
+          } catch (_) {
+            failedFiles += t.files.length;
+          }
+        }
+        setState(() => _drop(0));
+      } catch (e) {
+        if (!mounted) return;
+        setState(() {
+          _saving = false;
+          _error = _made.isEmpty
+              ? friendlyError(e)
+              : '${_made.length} made. The rest weren\'t: ${friendlyError(e)}';
+        });
+        return;
+      }
+    }
+    if (!mounted) return;
+    if (failedFiles > 0) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text('Tickets made, but $failedFiles file${failedFiles == 1 ? '' : 's'} didn\'t attach. '
+            'Open the ticket to attach ${failedFiles == 1 ? 'it' : 'them'} again.'),
+      ));
+    }
+    Navigator.pop(context, _made);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final narrow = MediaQuery.sizeOf(context).width < 600;
+    final n = _tasks.length;
+    return AlertDialog(
+      backgroundColor: Colors.white,
+      surfaceTintColor: Colors.white,
+      insetPadding: EdgeInsets.symmetric(horizontal: narrow ? 10 : 40, vertical: 24),
+      titlePadding: const EdgeInsets.fromLTRB(24, 20, 24, 0),
+      contentPadding: const EdgeInsets.fromLTRB(24, 12, 24, 4),
+      title: Text(n > 1 ? 'New tickets' : 'New ticket',
+          style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700, color: kInk)),
+      content: SizedBox(
+        width: 620,
+        child: SingleChildScrollView(
+          child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, mainAxisSize: MainAxisSize.min, children: [
+            Text('Fill in the task. Only TASK is needed; add the rest if you know it.',
+                style: TextStyle(fontSize: 13, color: Colors.grey.shade700)),
+            const SizedBox(height: 12),
+            _BoardField(
+              boards: widget.boards,
+              value: _boardId,
+              busy: _saving,
+              onChanged: (v) => setState(() => _boardId = v),
+            ),
+            const SizedBox(height: 12),
+            for (var i = 0; i < n; i++) _form(i),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton.icon(
+                onPressed: _saving ? null : () => setState(() => _tasks.add(_TypedTask())),
+                icon: const Icon(Icons.add, size: 18),
+                label: const Text('Add another task'),
+              ),
+            ),
+            if (_error != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 4, bottom: 4),
+                child: Text(_error!, style: const TextStyle(fontSize: 12.5, color: Color(0xFFB42318))),
+              ),
+          ]),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: _saving ? null : () => Navigator.pop(context, _made.isEmpty ? null : _made),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          style: FilledButton.styleFrom(backgroundColor: kBrand),
+          onPressed: _saving ? null : _create,
+          child: _saving
+              ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+              : Text(n > 1 ? 'Create $n' : 'Create'),
+        ),
+      ],
+    );
+  }
+
+  Widget _form(int i) {
+    final t = _tasks[i];
+    final n = _tasks.length;
+    return Container(
+      key: ObjectKey(t),
+      margin: const EdgeInsets.only(bottom: 12),
+      padding: const EdgeInsets.fromLTRB(14, 10, 14, 12),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: Colors.grey.shade300),
+      ),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        if (n > 1)
+          Row(children: [
+            Text('TICKET ${i + 1}',
+                style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, letterSpacing: 0.8, color: Colors.grey.shade500)),
+            const Spacer(),
+            TextButton(
+              onPressed: _saving ? null : () => setState(() => _drop(i)),
+              style: TextButton.styleFrom(visualDensity: VisualDensity.compact, textStyle: const TextStyle(fontSize: 12)),
+              child: const Text('Remove'),
+            ),
+          ]),
+        _Labeled('TASK', TextField(
+          controller: t.title,
+          enabled: !_saving,
+          autofocus: i == 0,
+          maxLines: null,
+          onChanged: (_) {
+            if (t.missingTitle) setState(() => t.missingTitle = false);
+          },
+          style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: kInk),
+          decoration: _DraftForm._box(hint: 'What needs doing? e.g. Send revised GFC drawings to the client')
+              .copyWith(errorText: t.missingTitle ? 'Add the task' : null),
+        )),
+        _Labeled('DESCRIPTION', TextField(
+          controller: t.details,
+          enabled: !_saving,
+          minLines: 1,
+          maxLines: 5,
+          style: const TextStyle(fontSize: 13.5, color: kInk),
+          decoration: _DraftForm._box(hint: 'Add details (optional)'),
+        )),
+        LayoutBuilder(builder: (context, c) {
+          final assignee = _Labeled('ASSIGNEE', _PickField(
+            text: t.assignee ?? 'Who? (optional)',
+            icon: Icons.person_outline,
+            onTap: _saving
+                ? null
+                : () async {
+                    final who = await pickAssignee(context, widget.team, current: t.assignee);
+                    if (who != null) setState(() => t.assignee = who.trim().isEmpty ? null : who);
+                  },
+          ));
+          final deadline = _Labeled('DEADLINE', _PickField(
+            text: t.deadline == null ? 'By when? (optional)' : fmtDeadline(t.deadline!),
+            icon: Icons.event_outlined,
+            onTap: _saving
+                ? null
+                : () async {
+                    final d = await pickDeadline(context,
+                        current: t.deadline, onClear: () => setState(() => t.deadline = null));
+                    if (d != null) setState(() => t.deadline = d);
+                  },
+          ));
+          final priority = _Labeled('PRIORITY', _PriorityField(
+            value: t.priority,
+            onChanged: _saving ? null : (p) => setState(() => t.priority = (p == null || p.isEmpty) ? null : p),
+          ));
+          if (c.maxWidth < 480) return Column(children: [assignee, deadline, priority]);
+          return Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Expanded(flex: 4, child: assignee),
+            const SizedBox(width: 10),
+            Expanded(flex: 4, child: deadline),
+            const SizedBox(width: 10),
+            Expanded(flex: 3, child: priority),
+          ]);
+        }),
+        _Labeled('ATTACHMENTS', PendingFiles(
+          files: t.files,
+          busy: _saving,
+          onAdd: () async {
+            final picked = await pickTicketFiles(context);
+            if (picked != null) setState(() => t.files = [...t.files, ...picked]);
+          },
+          onRemove: (k) => setState(() => t.files = [...t.files]..removeAt(k)),
+        )),
+      ]),
     );
   }
 }
